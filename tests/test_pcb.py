@@ -1,6 +1,9 @@
 """Stage 3 PCB verification: KiCad DRC (with schematic parity & JLCPCB rules),
 courtyard/edge/silk checks, 4-layer stackup, AFE keepout, and mechanical datum parity."""
 import json
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -157,3 +160,13 @@ def test_dru_contains_jlc_and_hv_rules():
     assert "0.092mm" in dru
     assert "0.30mm" in dru
     assert "/CH1_TIP" in dru and "/CH2_TIP" in dru and "0.40mm" in dru
+
+
+def test_routing_has_no_jogs_left_to_straighten(built_board):
+    """hw/tools/tidy.sh ran after the last routing change: the straightening pass finds next to nothing."""
+    kpy(HW / "tools" / "tidy_extract.py")
+    r = subprocess.run([sys.executable, str(HW / "tools" / "tidy_routes.py"), "--dry-run"],
+                       capture_output=True, text=True, cwd=ROOT)
+    m = re.search(r"cost saved ([\d.]+)", r.stdout)
+    assert m, r.stdout[-2000:] + r.stderr[-2000:]
+    assert float(m.group(1)) < 2.0, "the routing has jogs and staircases left: run hw/tools/tidy.sh\n" + r.stdout[-1500:]

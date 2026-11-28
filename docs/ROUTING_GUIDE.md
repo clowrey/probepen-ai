@@ -113,7 +113,11 @@ locally are used; no paid or hosted routing service.
 6. `hw/tools/stitch_islands.py` gives stranded outer-layer ground pour pieces a via to their plane.
 7. `hw/route.py --freeze` writes the board's copper to `hw/routes.py`; `hw/route.py` rebuilds the
    board from it.
-8. `hw/tools/tidy_routes.py` straightens what the router left crooked, in `hw/routes.py` directly. It
+8. `hw/tools/tidy.sh` (the last step of `run.sh`, and required after any other routing change: a touch-up,
+   a local re-route, hand-drawn segments) runs `hw/tools/tidy_routes.py`, rebuilds the board and checks
+   it with DRC; a net whose straightened run cuts a pour piece off is held back in `hw/tidy_keep.txt`.
+   `tests/test_pcb.py` fails when the committed routing still has jogs left to straighten.
+   `hw/tools/tidy_routes.py` straightens what the router left crooked, in `hw/routes.py` directly. It
    splits each net into runs between pads, vias and branches and replaces any part of a run with a
    straight or 45-degree path when that is shorter or has fewer bends and keeps clear of everything
    else (other nets' copper, holes, keep-outs, fixed pours, the board edge). A run that ends in a pad

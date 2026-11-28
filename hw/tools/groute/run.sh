@@ -5,6 +5,7 @@
 # 2. route the signal groups in several orders in parallel (order.sh), keep the order with fewest open nets
 # 3. supplies and grounds (finish.sh), pour-piece stitching (hw/tools/stitch_islands.py)
 # 4. copy the result into hw/probepen_ai.kicad_pcb and freeze it into hw/routes.py
+# 5. straighten what the router left crooked (hw/tools/tidy.sh)
 set -uo pipefail
 D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../../.." && pwd)
 WORK=${GROUTE_WORK:-/tmp/groute}; export GROUTE_WORK=$WORK; mkdir -p "$WORK"
@@ -53,3 +54,5 @@ done
 "$KPY" hw/route.py --freeze
 "$KPY" hw/gen_pcb.py
 "$KPY" hw/route.py
+# the router leaves staircases and jogs: straighten them (DRC-checked)
+"$D/../tidy.sh"

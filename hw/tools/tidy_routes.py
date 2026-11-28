@@ -10,6 +10,9 @@ KiCad's DRC checks the result afterwards (hw/route.py, then kicad-cli).
 
 Run: python3 hw/tools/tidy_routes.py [--dry-run] [--skip NET,...]
 Needs hw/out/tidy_obstacles.json from `kicad-python hw/tools/tidy_extract.py` on the routed board.
+Usually run through hw/tools/tidy.sh, which rebuilds the board, checks it with DRC and holds back (in
+hw/tidy_keep.txt) any net whose straightened run cuts a pour piece off. Nets listed in hw/tidy_keep.txt
+are always left as routed.
 """
 from __future__ import annotations
 
@@ -33,7 +36,11 @@ EDGE_CLR = 0.31
 BEND = 0.45           # mm of track a bend is worth
 MIN_GAIN = 0.05
 CORE_NETS = {"+3V3_DIG", "+1V1_CORE", "GND"}
-FIXED_ZONES = ("regulator ", "B +3V3_DIG under MCU")
+# Pours new tracks must not cross. Only the regulator copper: the other pours (the B.Cu +3V3_DIG pour under
+# the MCU included) refill around tracks, so tracks inside their outline can still be straightened; a run
+# whose new path cuts a pour piece off shows up in DRC and hw/tools/tidy.sh holds that net back.
+FIXED_ZONES = ("regulator ",)
+KEEP_FILE = ROOT / "hw" / "tidy_keep.txt"
 EPS = 1e-4
 CELL = 1.0
 DEBUG = __import__("os").environ.get("TIDY_DEBUG")
@@ -360,9 +367,13 @@ def runs(bd, net, lay):
                     frozen.add(u)
                     tee.add(k)
 
+    # a frozen track stays exactly as drawn, but only that track: its ends become fixed points and the
+    # stretches on either side of it are still tidied
+    frozen_ends = {key(bd.tracks[u][4][i]) for u in frozen for i in (0, -1)}
+
     def anchor(k):
         ts = ends[k]
-        if len(ts) != 2 or k in tee:
+        if len(ts) != 2 or k in tee or k in frozen_ends:
             return True
         w = max(bd.tracks[t][2] for t in ts)
         if any(dist(k, c) < r + w / 2 for c, r in vias):
@@ -593,6 +604,8 @@ def main():
     skip = set()
     if "--skip" in sys.argv:
         skip = set(sys.argv[sys.argv.index("--skip") + 1].split(","))
+    if KEEP_FILE.is_file():
+        skip |= {ln.split("#")[0].strip() for ln in KEEP_FILE.read_text().splitlines()} - {""}
     spec = importlib.util.spec_from_file_location("routes", ROOT / "hw/routes.py")
     routes = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(routes)

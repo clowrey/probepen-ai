@@ -52,3 +52,6 @@ Work in stages, and get each one passing before the next:
 
 Read `docs/ROUTING_GUIDE.md` before placing or routing anything: it holds the layout rules for this board
 (inner layers, vias, widths, critical nets) and the scripted routing flow.
+After any change to the routing (a router run, a touch-up, a local re-route, hand-drawn segments) run
+`hw/tools/tidy.sh` before committing: routers leave staircases and double jogs, and that pass straightens
+them and checks the result with DRC. `tests/test_pcb.py` fails if it was skipped.

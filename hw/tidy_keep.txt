@@ -1,0 +1,1 @@
+LCD_BLK_GATE_N  # straightening it cut a pour piece off (hw/tools/tidy.sh, 2026-11-28)
