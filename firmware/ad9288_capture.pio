@@ -1,9 +1,11 @@
 ; AD9288 dual 8-bit ADC capture (RP2354B PIO0, GPIO base 16)
 ; Pins (hw/design.py GPIO):
 ;   IN  = GPIO16..47 read as one 32-bit word per sample:
-;         bits  0..7  = GPIO16..23 = ADCA_D7..D0 (bit-reversed: byte A = rbit8(word & 0xFF))
+;         bit   0     = GPIO16 = ADC_CLK itself (read back, ignored)
+;         bits  1..8  = GPIO17..24 = ADCA_D7..D0 (bit-reversed: byte A = rbit8(word >> 1))
 ;         bits 16..23 = GPIO32..39 = ADCB_D0..D7
-;   Side-set = GPIO24 (ADC_CLK = ENCA). ENCB has its own pin, GPIO28 (ADC_CLKB), driven by ad9288_encb
+;   Side-set = GPIO16 (ADC_CLK = ENCA). ENCB has its own pin, GPIO40 (ADC_CLKB), driven by ad9288_encb
+;   (each clock is the outermost lane of its bus on the board, beside D7)
 ;   below in lockstep: in phase, both channels sample together; one cycle late, they interleave.
 ; Two PIO cycles per sample: the clock rises, then both buses are read while it is low. The AD9288 data
 ; outputs change a few ns after the rising edge, so they are settled by the falling edge.
@@ -44,20 +46,21 @@
 #include "hardware/pio.h"
 
 #define AD9288_GPIO_BASE 16u
-#define AD9288_CLK_PIN   24u
+#define AD9288_CLK_PIN   16u
+#define AD9288_A_BASE    17u     /* GPIO17..24 = ADCA_D7..D0 */
 
 /* Call pio_set_gpio_base(pio, AD9288_GPIO_BASE) BEFORE pio_add_program(): the SDK refuses to move the
  * GPIO base of a PIO block that already holds instructions. Pin numbers below are absolute GPIOs. */
 static inline void ad9288_capture_program_init(PIO pio, uint sm, uint offset, float clkdiv) {
     pio_sm_config c = ad9288_capture_program_get_default_config(offset);
-    for (uint pin = 16; pin < 24; ++pin) {
+    for (uint pin = AD9288_A_BASE; pin < AD9288_A_BASE + 8u; ++pin) {
         pio_gpio_init(pio, pin);
     }
     for (uint pin = 32; pin < 40; ++pin) {
         pio_gpio_init(pio, pin);
     }
     pio_gpio_init(pio, AD9288_CLK_PIN);
-    pio_sm_set_consecutive_pindirs(pio, sm, 16, 8, false);
+    pio_sm_set_consecutive_pindirs(pio, sm, AD9288_A_BASE, 8, false);
     pio_sm_set_consecutive_pindirs(pio, sm, 32, 8, false);
     pio_sm_set_consecutive_pindirs(pio, sm, AD9288_CLK_PIN, 1, true);
     sm_config_set_in_pins(&c, AD9288_GPIO_BASE);
@@ -69,7 +72,7 @@ static inline void ad9288_capture_program_init(PIO pio, uint sm, uint offset, fl
 }
 
 /* Deep record: a byte-wide reader (see the programs above); side_set selects the leader's ADC_CLK. */
-#define AD9288_CLKB_PIN  28u
+#define AD9288_CLKB_PIN  40u
 
 /* ENCB's own pin: output, fast edges, driven by side-set from whichever state machine clocks channel B */
 static inline void ad9288_encb_pin_init(PIO pio, uint sm) {

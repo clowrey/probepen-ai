@@ -330,9 +330,10 @@ static uint8_t rbit8(uint8_t v) {
 }
 
 static uint32_t pio_word(uint8_t raw_a, uint8_t raw_b) {
-    /* ADCA_D7..D0 on GPIO16..23 (bit-reversed), ADCB_D0..D7 on GPIO32..39; bits 8..15 and 24..31 are
-     * other pins (ADC_CLK, LCD, gain switches): set some, as the firmware must mask them off */
-    return (uint32_t)rbit8(raw_a) | ((uint32_t)raw_b << 16) | 0x5A00A500u;
+    /* ADC_CLK on GPIO16 (bit 0), ADCA_D7..D0 on GPIO17..24 (bits 1..8, bit-reversed), ADCB_D0..D7 on
+     * GPIO32..39; bits 9..15 and 24..31 are other pins (LCD, gain switches): set some, as the firmware must
+     * mask them off */
+    return ((uint32_t)rbit8(raw_a) << 1) | ((uint32_t)raw_b << 16) | 0x5A00A401u;
 }
 
 /* ---- logic pod --------------------------------------------------------------------------------- */
@@ -624,7 +625,7 @@ static void sim_deep_start(double now_ms) {
         if (g_app.deep_mask == 2u) {
             g_deep[i] = b;
         } else {
-            g_deep[i] = rbit8(a);             /* channel A is bit-reversed on GPIO16..23 */
+            g_deep[i] = rbit8(a);             /* channel A is bit-reversed on GPIO17..24 */
             if (both) {
                 g_deep[n + i] = b;
             }

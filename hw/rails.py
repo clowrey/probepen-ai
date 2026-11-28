@@ -16,10 +16,13 @@ _MCU_X, _MCU_Y = (float(v) for v in _DATUM["rp2354b_xy"])
 # them (TIE_VIAS); the 5 V and reference rails pass as narrow tracks at the board edge.
 IN2_RAILS = {
     # digital 3.3 V: a rail along each long edge, tied by one cross-bar tail-side of the LCD flex pads,
-    # and two fingers under the ADC body for its digital supply pins 28 / 33
-    "+3V3_DIG": [(66.0, 6.0, _MCU_X - 5.2, 7.0), (107.0, 6.0, 119.0, 7.0), (107.0, -7.0, 108.0, 7.0),
+    # and two fingers under the ADC body for its digital supply pins 28 / 33. The south rail between the ADC and
+    # the MCU is 0.6 mm wide, leaving a row at y = 7.0 for GND vias between it and the +3V0_REF rail
+    "+3V3_DIG": [(66.0, 6.0, _MCU_X - 5.2, 6.6), (107.0, 6.0, 119.0, 7.0), (107.0, -7.0, 108.0, 7.0),
                  (_ADC_X - 2.2, -7.0, _MCU_X - 5.2, -6.0), (_MCU_X + 6.0, -7.0, 108.0, -6.0), (81.0, -7.0, 82.0, 7.0),
-                 (_ADC_X + 2.2, -2.9, 81.0, -1.5), (_ADC_X + 2.2, 1.5, 81.0, 2.9)],
+                 (_ADC_X + 2.2, -2.9, 81.0, -1.5), (_ADC_X + 2.2, 1.5, 81.0, 2.9),
+                 # stubs from the edge rails to the tie vias in the corners beside the MCU's ADC-facing side
+                 (_MCU_X - 5.95, -7.0, _MCU_X - 5.45, -4.35), (_MCU_X - 5.95, 4.35, _MCU_X - 5.45, 7.0)],
     # analog 3.3 V: north rail from the LDO, a centre rail under the gain-stage ICs, a rail over the
     # button row (south of the analog ground island, so the island's pads can drop vias to AGND), cross-bars at the clamps and at the LDO, and a finger to the ADC's analog supply pins
     "+3V3_ANA": [(26.8, -7.0, _ADC_X - 3.0, -6.0), (26.8, 4.7, _ADC_X + 0.4, 5.5), (37.5, -7.0, 39.3, 5.5),
@@ -38,7 +41,9 @@ EXTRA_STUBS = [("+3V0_REF", "TP_3V0R"), ("+3V0_REF", "R23")]
 # +3V3_DIG pour on B.Cu under the MCU and its decoupling rows (CellKeeper feeds the IOVDD pins this way,
 # through vias inside the pad ring). It overlaps the south +3V3_DIG rail, where TIE_VIAS join the two.
 B_POUR_3V3 = (_MCU_X - 6.2, -8.3, _MCU_X + 7.0, 8.3)
-TIE_VIAS = [("+3V3_DIG", _MCU_X - 5.7, 6.5), ("+3V3_DIG", _MCU_X - 5.7, -6.5), ("+3V3_DIG", _MCU_X + 6.5, -6.5)]
+# The two west ties sit in the free corners beside the MCU's ADC-facing pin row (y = +-4.6), not under the
+# data-bus lanes, which pass between there and the board edge.
+TIE_VIAS = [("+3V3_DIG", _MCU_X - 5.7, 4.6), ("+3V3_DIG", _MCU_X - 5.7, -4.6), ("+3V3_DIG", _MCU_X + 6.5, -6.5)]
 
 
 def segments():

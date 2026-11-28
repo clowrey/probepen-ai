@@ -51,7 +51,7 @@ firmware change but no hardware change.
 | **Bandwidth** | About 25 MHz expected: the 31 MHz anti-alias filter (51 Ω × 100 pF) in front of the ADC together with the gain stage's feedback pole (1.5 kΩ ∥ 2.2 pF, 48 MHz, on the ±5 V range; it was 23 MHz with 4.7 pF). The 250 MHz RS8752 amplifiers are not the limit. Not yet measured |
 | **Maximum sample rate** | 75 MS/s on each channel at once (150 MHz system clock ÷ 2 PIO cycles per sample) |
 | **Overclocked build** | `cmake -DPROBEPEN_SYS_MHZ=250`: the RP2354B at 250 MHz (core voltage raised to 1.20 V at boot) and the AD9288 at up to **125 MS/s** per channel, beyond the AD9288-80's 80 MS/s rating. Every rate in the firmware follows from the clock (`firmware/include/probepen_clock.h`): sample rates are 125 MHz ÷ an integer, peak detect runs at 4.2 MS/s, and bus decoding gets 5/3 the CPU time. Neither the core, the flash (its clock follows the system clock) nor the ADC has been run this fast on this board; the simulator has a build for each clock |
-| **One channel faster?** | Not yet in firmware. Showing one channel does not raise the rate. The board gives channel B its own encode clock pin (GPIO28, `ADC_CLKB`), so a firmware mode can clock the two channels 180° apart and interleave them: **150 MS/s on one signal** (250 MS/s in the 250 MHz build), with both probe tips on the same point. Today the firmware clocks the two channels in phase. Interleaving doubles the sample density, not the bandwidth (the 31 MHz anti-alias filter stays), and needs the two channels' gain, offset and timing matched by calibration |
+| **One channel faster?** | Not yet in firmware. Showing one channel does not raise the rate. The board gives channel B its own encode clock pin (GPIO40, `ADC_CLKB`), so a firmware mode can clock the two channels 180° apart and interleave them: **150 MS/s on one signal** (250 MS/s in the 250 MHz build), with both probe tips on the same point. Today the firmware clocks the two channels in phase. Interleaving doubles the sample density, not the bandwidth (the 31 MHz anti-alias filter stays), and needs the two channels' gain, offset and timing matched by calibration |
 | **Sample rate per timebase** | At 150 MHz: 100 ns/div to 1 µs/div: 75 MS/s. 2 µs: 25 MS/s. 5 µs: 10.7 MS/s. 10 µs: 5 MS/s. 20 µs: 2.4 MS/s. All rates are 75 MHz ÷ an integer, so there is no clock jitter from fractional dividers |
 | **Peak detect** | At 50 µs/div and slower, the ADC keeps running at 2.5 MS/s (4.2 MS/s at 250 MHz). Every 4 to 2048 samples are reduced to a minimum and a maximum, so pulses of 0.4 µs or longer still show at 50 ms/div |
 | **Record length (screen)** | 4096 samples per channel per capture (16 KB DMA buffer). Each capture holds about 4 screen widths, used for the trigger search: 512 samples (6.8 µs) at 100 ns/div, 3000 samples (40 µs) at 1 µs/div, about 2000 samples at slower timebases (0.8 ms at 20 µs/div, 0.4 s at 10 ms/div), and 4096 samples (1.7 s) at 50 ms/div |
@@ -181,9 +181,12 @@ pen then waits up to 2 minutes instead of 8 s), `AI CLEAR`, `AI TITLE text`, `AI
 
 The signal runs nose to tail. The two probe inputs enter at the WAGO terminal (`J5`), pass the
 high-voltage dividers, clamps and buffers on the analog ground island, and reach the ADC (`U2`) at
-x ≈ 71 mm. Its two 8-bit data buses run to the MCU (`U1`, x ≈ 94.5 mm) in pin order, so they never
-cross. The LCD bus, buttons, sense lines and logic pod connect to the MCU's other sides, and USB-C
-sits at the tail.
+x ≈ 71 mm. Its two 8-bit data buses run to the MCU (`U1`, x ≈ 89.5 mm, 18.5 mm centre to centre) in pin
+order, so they never cross, each with its encode clock as the outermost lane along the board edge. The
+MCU's ADC-facing side holds the bus ends, the crystal and the LCD lines, which drop through vias just inside
+the MCU's pin ring (as on CellKeeper) to the LCD flex pads right below; buttons, sense lines and the logic
+pod connect to its other sides, and USB-C sits at the tail. RUN has no external parts: the RP2350 has an
+on-chip pull-up on it and it may be left floating.
 
 - **Front end.** 0 V at a tip sits at ADC mid-scale on both ranges, because the gain stages pivot on
   the same voltage the dividers rest at (`REF_MID`). The input buffer accepts 0.05 to 2.2 V, which
@@ -191,18 +194,18 @@ sits at the tail.
   sits at about +1 V (the divider bias) but reads 0 V, and a grounded tip sources about 1 µA into the
   circuit under test. The full wiring list is
   [`hardware/SCHEMATIC_WIRING_SPEC.md`](hardware/SCHEMATIC_WIRING_SPEC.md), generated from `hw/design.py`.
-- **ADC capture.** `ADCA_D7..D0` are on GPIO16..23 (bit-reversed, to keep the bus uncrossed) and
+- **ADC capture.** `ADCA_D7..D0` are on GPIO17..24 (bit-reversed, to keep the bus uncrossed) and
   `ADCB_D0..D7` on GPIO32..39, so with the PIO GPIO base at 16 a single `in pins, 32` reads both
-  channels. `ADC_CLK` (GPIO24, ENCA) is driven by side-set, and channel B's encode clock `ADC_CLKB` (GPIO28, ENCB) by a second state machine in lockstep: in phase today, 180° apart for a future interleaved mode (150 MS/s, or 250 MS/s in the 250 MHz build).
-- **Data-line resistors.** Each of the 16 data lines has 33 Ω (`R60`–`R67`, `R70`–`R77`, 0402) right beside
-  the ADC, in two staggered columns per bus. They slow the edges and limit the current that charging the
-  lines and the MCU pins draws through the AD9288's own supply and ground: the datasheet says the length
-  of the output lines and their loads "must be minimized to reduce transients within the AD9288". ADI's
-  evaluation board uses 47 Ω here, the ToolTop ET829 33 Ω and the Hantek 2D72 22 Ω (both MXT2088/AD9288).
+  channels (channel A is bits 1..8 of the word). `ADC_CLK` (GPIO16, ENCA) is driven by side-set, and
+  channel B's encode clock `ADC_CLKB` (GPIO40, ENCB) by a second state machine in lockstep: in phase today,
+  180° apart for a future interleaved mode (150 MS/s, or 250 MS/s in the 250 MHz build).
+- **Encode clocks run with their data.** On the AD9288, ENCA and ENCB sit on the outer side of the data
+  pins, so each clock has the MCU pin just past its bus's D7 (GPIO16 beside D7A, GPIO40 beside D7B) and runs
+  as the outermost lane of its bus: no crossing, no vias, and the same length as the data it clocks.
 - **MODE is also BOOTSEL.** `D6` (1N4148WS) and `R21` (1 kΩ) pull `QSPI_SS` low when MODE is held at
   power-up. A small-signal diode (about 2 pF, nA leakage) is used because a power Schottky (about 100 pF)
   couples every flash chip-select edge onto the MODE line.
-- **DC sense.** Each channel's gain-stage output also feeds an RP2354B ADC input (GPIO40, GPIO42)
+- **DC sense.** Each channel's gain-stage output also feeds an RP2354B ADC input (GPIO41, GPIO42)
   through 10 kΩ and 10 nF, for a slow DC reading. `VBUS_SENSE` is on GPIO46.
 
 ## Circuit board
@@ -354,7 +357,7 @@ To check on the first board:
 - `DECODE` against a real UART and a real CAN FD node, and how fast live decoding keeps up (`LOST=`).
 - ADC capture at 75 MS/s (`TB 0`) with a known ramp. The PIO reads the bus through the input
   synchronisers about two system clocks late, so look for bit errors. If there are any, try input
-  sync bypass on GPIO16-23 and 32-39 or a slower top rate.
+  sync bypass on GPIO17-24 and 32-39 or a slower top rate.
 - `OVR` on the screen (or `OVR=YES` in `MEAS?`): the capture lost samples, either a stalled PIO FIFO
   or peak detect falling behind its DMA ring.
 - The RP2354 stepping. On A2 parts, erratum E9 can latch a pad with its pull-down on, so the firmware
@@ -364,14 +367,13 @@ To check on the first board:
 
 | GPIO | Signal | GPIO | Signal |
 |---|---|---|---|
-| 0..3 | POD_CH0..3 | 24 | ADC_CLK (ENCA, side-set) |
-| 5 | BTN_ASK_AI_N | 25, 26, 27 | LCD_CS_N, LCD_RST_N, LCD_DC |
-| 9 | LCD_BLK_GATE_N | 30, 31 | LCD_SCK, LCD_MOSI (SPI1) |
-| 10, 13 | CH1_GAIN_LO, CH2_GAIN_LO | 32..39 | ADCB_D0..D7 |
-| 14, 15 | ADC_S1, ADC_S2 | 40, 42 | CH1_DC_SENSE, CH2_DC_SENSE (ADC0, ADC2) |
-| 28 | ADC_CLKB (ENCB, side-set) | | |
-| 16..23 | ADCA_D7..D0 | 43, 44, 45 | BTN_DOWN_N, BTN_UP_N, BTN_MODE_N |
-| | | 46 | VBUS_SENSE (ADC6) |
+| 0..3 | POD_CH0..3 | 25, 27, 28 | LCD_CS_N, LCD_RST_N, LCD_DC |
+| 5 | BTN_ASK_AI_N | 30, 31 | LCD_SCK, LCD_MOSI (SPI1) |
+| 9 | LCD_BLK_GATE_N | 32..39 | ADCB_D0..D7 |
+| 10, 13 | CH1_GAIN_LO, CH2_GAIN_LO | 40 | ADC_CLKB (ENCB, side-set) |
+| 14, 15 | ADC_S1, ADC_S2 | 41, 42 | CH1_DC_SENSE, CH2_DC_SENSE (ADC1, ADC2) |
+| 16 | ADC_CLK (ENCA, side-set) | 43, 44, 45 | BTN_DOWN_N, BTN_UP_N, BTN_MODE_N |
+| 17..24 | ADCA_D7..D0 | 46 | VBUS_SENSE (ADC6) |
 
 ## Ordering
 

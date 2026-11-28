@@ -58,7 +58,7 @@ def rbit8(v):
 
 def word(a, b):
     """PIO word for tip codes a, b (the front end inverts; channel A is bit-reversed)."""
-    return rbit8(255 - a) | ((255 - b) << 16) | 0x5A00A500
+    return (rbit8(255 - a) << 1) | ((255 - b) << 16) | 0x5A00A401
 
 
 def test_plan_picks_divider_and_averaging(core):

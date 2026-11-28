@@ -80,7 +80,7 @@ void stream_push_words(stream_t *s, const uint32_t *words, size_t n, stream_emit
     size_t cap = STREAM_PAYLOAD_MAX - (STREAM_PAYLOAD_MAX % nch);
     for (size_t i = 0u; i < n; ++i) {
         uint32_t w = words[i];
-        s->acc[0] += 255u - rbit8((uint8_t)w);                 /* the gain stage inverts */
+        s->acc[0] += 255u - rbit8((uint8_t)(w >> 1u));         /* GPIO17..24; the gain stage inverts */
         s->acc[1] += 255u - ((w >> 16) & 0xFFu);
         if (++s->nacc < s->avg) {
             continue;

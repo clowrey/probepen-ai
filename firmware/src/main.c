@@ -223,7 +223,7 @@ static int g_cap_dma = -1;
 static int g_deep_dma_b = -1;
 static int g_lead_offset = -1;
 static int g_encb_offset = -1;
-#define ENCB_SM 3u   /* PIO0 state machine that clocks channel B (GPIO28) next to the 32-bit capture */
+#define ENCB_SM 3u   /* PIO0 state machine that clocks channel B (GPIO40) next to the 32-bit capture */
 
 /* ENCB follows SM0's divider; started together with it, so both encode clocks rise on the same cycle */
 static void encb_prepare(uint32_t clkdiv) {
@@ -493,7 +493,7 @@ static void deep_capture_start(uint8_t chmask, uint32_t n, uint32_t clkdiv) {
     bool both = chmask == 3u;
     pio_sm_config lead = ad9288_byte_lead_program_get_default_config((uint)g_lead_offset);
     sm_config_set_sideset_pins(&lead, chmask == 2u ? AD9288_CLKB_PIN : AD9288_CLK_PIN);   /* clock the channel it reads */
-    ad9288_byte_init(pio0, DEEP_SM_LEAD, (uint)g_lead_offset, lead, chmask == 2u ? 32u : 16u, clkdiv);
+    ad9288_byte_init(pio0, DEEP_SM_LEAD, (uint)g_lead_offset, lead, chmask == 2u ? 32u : AD9288_A_BASE, clkdiv);
     pio_sm_clear_fifos(pio0, DEEP_SM_LEAD);
     deep_dma((uint)g_cap_dma, DEEP_SM_LEAD, buf, words);
     uint32_t mask = 1u << DEEP_SM_LEAD;
@@ -531,7 +531,7 @@ static bool deep_poll(void) {
     uint8_t *ch1 = (g_app.deep_mask & 1u) ? buf : NULL;
     uint8_t *ch2 = (g_app.deep_mask == 3u) ? buf + n : ((g_app.deep_mask == 2u) ? buf : NULL);
     if (ch1) {
-        deep_decode(ch1, n, true);     /* channel A's bus is bit-reversed on GPIO16..23 */
+        deep_decode(ch1, n, true);     /* channel A's bus is bit-reversed on GPIO17..24 */
     }
     if (ch2) {
         deep_decode(ch2, n, false);
@@ -657,7 +657,7 @@ static void decode_poll(void) {
         if (g_dec.src == DEC_SRC_CH2) {
             deep_decode(buf, n, false);
         } else {
-            deep_decode(buf, n, true);          /* channel A's bus is bit-reversed on GPIO16..23 */
+            deep_decode(buf, n, true);          /* channel A's bus is bit-reversed on GPIO17..24 */
             if (g_dec.src == DEC_SRC_DIFF) {
                 uint8_t *b = buf + n;
                 deep_decode(b, n, false);

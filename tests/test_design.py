@@ -58,7 +58,7 @@ def test_rp2354b_pin_completeness():
     # Verify crystal, SWD, RUN, and core decoupling are present
     assert design.pin_net("U1", "30") == "XIN"
     assert design.pin_net("R20", "1") == "XOUT_RAW"
-    assert design.pin_net("R22", "2") == "RUN_N"
+    assert ("U1", "35") in design.NC_PINS      # RUN: on-chip pull-up, no reset button in this revision
     assert design.pin_net("TP_BOOT", "1") == "BOOT_KEY"
     # Every power supply domain on U1 has decoupling caps
     iovdd_caps = [
@@ -142,7 +142,7 @@ def test_pio_and_adc_gpio_windows():
     # AD9288 buses sit in one 32-GPIO PIO window (GPIOBASE = 16): channel A bit-reversed on
     # GPIO16..23, channel B on GPIO32..39, clock on GPIO24
     for i in range(8):
-        assert design.GPIO[f"ADCA_D{i}"] == 23 - i
+        assert design.GPIO[f"ADCA_D{i}"] == 24 - i
         assert design.GPIO[f"ADCB_D{i}"] == 32 + i
     assert 16 <= design.GPIO["ADC_CLK"] <= 47
     # Expansion pins on 5 V tolerant GPIO0..3 (GPIO40..47 are the ADC pins and are not)

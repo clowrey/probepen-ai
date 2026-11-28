@@ -550,7 +550,7 @@ void dec_push_words(dec_t *d, const uint32_t *words, size_t n, dec_emit_fn emit,
         size_t m = n > CHUNK ? CHUNK : n;
         for (size_t i = 0u; i < m; ++i) {
             uint32_t w = words[i];
-            uint8_t a = lut_a[w & 0xFFu];
+            uint8_t a = lut_a[(w >> 1u) & 0xFFu];   /* GPIO17..24 */
             uint8_t b = (uint8_t)(255u - ((w >> 16) & 0xFFu));
             if (d->src == DEC_SRC_CH1) {
                 buf[i] = a;

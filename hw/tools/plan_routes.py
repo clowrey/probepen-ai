@@ -83,10 +83,10 @@ NOSE_NETS = {"CH1_TIP", "CH1_HV_MID", "CH1_VDIV", "CH2_TIP", "CH2_HV_MID", "CH2_
              "LED1_A", "LED2_A", "+3V0_REF", "AGND", "+3V3_ANA"}
 FANOUT_NETS = (           # MCU pins that leave by a via just outside the chip (docs/ROUTING_GUIDE.md, fan-out)
     "LCD_BLK_GATE_N", "CH2_GAIN_LO", "ADC_S1", "ADC_S2",
-    "LCD_CS_N", "LCD_SCK", "LCD_MOSI", "LCD_DC", "LCD_RST_N", "RUN_N", "CH1_GAIN_LO",
+    "CH1_GAIN_LO",
     "CH1_DC_SENSE", "QSPI_SS_N", "BTN_ASK_AI_N",
 )
-FANOUT_FIRST = ("LCD_CS_N",)   # boxed in by the planned ADC clock trace: placed before every other fan-out
+FANOUT_FIRST = ()   # (the LCD lines are fixed escapes in hw/escapes.py: vias inside the pin ring)
 MAX_JUMPER = 8.0         # mm: longest signal run allowed on an inner layer (docs/ROUTING_GUIDE.md, section 2)
 FAST_NETS = {"USB_DP", "USB_DM", "USB_CONN_DP", "USB_CONN_DM", "ADC_CLK", "ADC_CLK_MCU", "ADC_ENCA", "ADC_ENCB",
              "LCD_SCK", "LCD_MOSI", "XIN", "XOUT_RAW", "XOUT_XTAL",
@@ -117,10 +117,10 @@ PLAN: list[tuple] = [
     ("REF_MID", dict(w=0.15, clr=0.14, layers="FB", via=8.0)),
     # Core regulator, crystal, USB: short and on the top layer
     # ADC data buses, innermost lane first, top layer only (over solid ground)
+    # (each encode clock is its bus's outermost lane, drawn as fixed copper along the board edge: hw/escapes.py)
     (_bus("ADCA_D"), dict(w=0.13, clr=0.14, layers="F", margin=5.0)),
     (_bus("ADCB_D"), dict(w=0.13, clr=0.14, layers="F", margin=5.0)),
     (["ADC_ENCA", "ADC_ENCB"], dict(w=0.15, clr=0.14, layers="F")),
-    ("ADC_CLK_MCU", dict(w=0.15, clr=0.14, layers="FB", via=3.0)),
     ("+1V1_CORE", dict(w=0.22, clr=0.14, layers="FB", via=3.0)),
     ("ADC_AVDD", dict(w=0.20, clr=0.14, layers="FB")),
     ("STUBS", dict(refs=("U1", "U2"))),               # supply-pin vias of the fine-pitch parts
@@ -131,7 +131,6 @@ PLAN: list[tuple] = [
     ("USB_DM", dict(w=0.15, clr=0.11, layers="F")),
     ("USB_DP", dict(w=0.15, clr=0.11, layers="F", hug="USB_DM")),
     # Everything else
-    (["LCD_SCK", "LCD_MOSI", "LCD_CS_N", "LCD_DC", "LCD_RST_N"], dict(w=0.15, clr=0.14, layers="FB", via=2.0)),
     (["LCD_BLK_GATE_N", "LCD_BLK_SW"], dict(w=0.15, clr=0.14, layers="FB", via=2.0)),
     ("LCD_LEDA", dict(w=0.25, clr=0.14, layers="FB", via=2.0)),
     (["ADC_S1", "ADC_S2", "CH1_GAIN_LO", "CH2_GAIN_LO"], dict(w=0.15, clr=0.14, layers="FB", via=2.0)),
@@ -924,7 +923,7 @@ CRITICAL_NETS = (
     "ADCA_INP", "ADCB_INP", "ADC_VREF", "CH1_VBUF", "CH2_VBUF", "REF_T1", "REF_T2", "REF_MID",
     "XIN", "XOUT_RAW", "XOUT_XTAL", "USB_DM", "USB_DP",
     "USB_CONN_DP", "USB_CONN_DM", "ADC_AVDD",
-    *_bus("ADCA_D"), *_bus("ADCB_D"), "ADC_ENCA", "ADC_ENCB", "ADC_CLK_MCU",
+    *_bus("ADCA_D"), *_bus("ADCB_D"), "ADC_ENCA", "ADC_ENCB",
     "LED1_A", "LED2_A",                        # nose: planned, so the autorouter has nothing to do there
 )
 

@@ -135,12 +135,14 @@ def test_pio_programs_syntax_and_pin_widths():
     assert ".program ad9288_capture" in adc
     assert ".side_set 1" in adc
     assert "in pins, 32" in adc
-    # the PIO window GPIO16..47 must hold both 8-bit buses and the clock pin
+    # the PIO window GPIO16..47 must hold both 8-bit buses and both encode clocks; each clock sits beside its
+    # bus's D7 (the outermost lane on the board)
     a = [design.GPIO[f"ADCA_D{i}"] for i in range(8)]
     b = [design.GPIO[f"ADCB_D{i}"] for i in range(8)]
-    assert sorted(a) == list(range(16, 24)) and a == [23 - i for i in range(8)]
+    assert sorted(a) == list(range(17, 25)) and a == [24 - i for i in range(8)]
     assert b == list(range(32, 40))
-    assert design.GPIO["ADC_CLK"] == 24
+    assert design.GPIO["ADC_CLK"] == 16 and design.GPIO["ADC_CLKB"] == 40
+    assert "#define AD9288_CLK_PIN   16u" in adc and "#define AD9288_CLKB_PIN  40u" in adc
     assert ".program pod_capture" in pod
     assert "in pins, 4" in pod
     # SDK 2.x rejects pio_set_gpio_base() once a program is loaded: main.c must set it first
@@ -201,7 +203,7 @@ def test_scope_capture_unpack_measure_and_decimate(core_lib):
 
     # one PIO word per sample: channel A bit-reversed in bits 0..7, channel B in bits 16..23
     a_codes, b_codes = [0x01, 0x80, 0x5A], [0x00, 0xFF, 0x3C]
-    w = (ctypes.c_uint32 * 3)(*((bv << 16) | rbit8(av) | (1 << 8) for av, bv in zip(a_codes, b_codes)))
+    w = (ctypes.c_uint32 * 3)(*((bv << 16) | (rbit8(av) << 1) | (1 << 9) | 1 for av, bv in zip(a_codes, b_codes)))
     out_a = (ctypes.c_uint16 * 3)()
     out_b = (ctypes.c_uint16 * 3)()
     assert core_lib.scope_unpack_ad9288(w, 3, out_a, out_b, 3) == 3
@@ -411,7 +413,7 @@ def test_peak_detect(core_lib):
     raw_a = [100] * 10 + [250] + [100] * 9
     raw_b = [30] * 5 + [200] * 15
     ring = (ctypes.c_uint32 * 8)()
-    words = [rbit8(a) | (b << 16) for a, b in zip(raw_a, raw_b)]
+    words = [(rbit8(a) << 1) | (b << 16) for a, b in zip(raw_a, raw_b)]
     big = (ctypes.c_uint32 * 20)(*words)
     out_a = (ctypes.c_uint16 * 2)()
     out_b = (ctypes.c_uint16 * 2)()

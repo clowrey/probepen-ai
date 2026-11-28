@@ -375,7 +375,7 @@ def test_push_words_matches_codes(core):
     for c in codes:   # CAN_H = 128 + diff / 2, CAN_L = 128 - diff / 2
         diff = c - 128
         a, b = 128 + diff // 2, 128 - (diff - diff // 2)
-        words.append(rbit8(255 - a) | ((255 - b) << 16) | 0x5A00A500)
+        words.append((rbit8(255 - a) << 1) | ((255 - b) << 16) | 0x5A00A401)
     got = []
     emit = EMIT(lambda p, _: got.append(Rec.from_buffer_copy(p.contents)))
     arr = (ctypes.c_uint32 * len(words))(*words)

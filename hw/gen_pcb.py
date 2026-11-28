@@ -185,63 +185,44 @@ PLACE: dict[str, tuple] = {
     "C42B": (63.70, 4.1, 180),
     "U2":   (*DATUM["ad9288_xy"], 0),
     "C46": (66.90, -5.6, 180),
-    "R36A": (66.90, -6.8, 0),
+    "R36A": (67.70, -7.95, 180),   # MCU side east: ADC_CLK leaves along the edge, outside the A bus
     "C47": (66.90, 5.6, 180),
-    "R36B": (66.90, 6.8, 0),
+    "R36B": (67.70, 7.95, 180),
     "C52A": (69.10, -6.2, 0),
     "C52B": (69.10, 6.2, 0),
-    "C49": (77.50, -0.5, 90),
-    "C52C": (77.50, 2.0, 90),
-    # 33R data-line resistors beside the ADC: two staggered columns, one row per bit (D7 outermost), so each
-    # line passes the other column between two pads
-    "R67": (79.50, -7.75, 0),
-    "R66": (77.60, -7.20, 0),
-    "R65": (79.50, -6.65, 0),
-    "R64": (77.60, -6.10, 0),
-    "R63": (79.50, -5.55, 0),
-    "R62": (77.60, -5.00, 0),
-    "R61": (79.50, -4.45, 0),
-    "R60": (77.60, -3.90, 0),
-    "R77": (80.40, 7.70, 0),
-    "R76": (78.50, 7.15, 0),
-    "R75": (80.40, 6.60, 0),
-    "R74": (78.50, 6.05, 0),
-    "R73": (80.40, 5.50, 0),
-    "R72": (78.50, 4.95, 0),
-    "R71": (80.40, 4.40, 0),
-    "R70": (78.50, 3.85, 0),
-    "R16": (79.55, -0.98, 0),
+    "C49": (77.65, -0.25, 90),
+    "C52C": (77.65, 1.95, 90),
+    "R16": (76.65, -1.25, 90),    # AGND-GND tie right at the ADC's AGND pin 32 and GND pin 34
     "J4":   (*DATUM["lcd_fpc_xy"], 180, "B"),
 
-    # LCD backlight switch and LCD supply cap, south-west of the ADC
-    "R48": (82.2, -4.6, 180),
-    "Q1": (85.8, -4.8, 180),
-    "R47": (88.45, -5.5, 270),
-    "C58": (69.10, 7.9, 0),
+    # LCD backlight switch: tail-side of the MCU, by its GPIO9 pin
+    "R48": (104.4, -5.4, 90),
+    "Q1": (101.6, -5.4, 180),
+    "R47": (99.0, -7.0, 0),
+    "C58": (104.20, 1.5, 0),    # LCD supply bulk cap (any +3V3_DIG point will do): off the ENCB edge lane
 
-    # ---- MCU (x = 93..113): crystal on the ADC side at pins 30/31, regulator on the tail side ---
-    "Y1": (86.3, 0.0, 180),
-    "C30": (86.3, -2.25, 180),   # GND pad under the crystal's GND pad 2
-    "C31": (85.0, 2.25, 0),
-    "R20": (87.6, 2.6, 180),   # below the ABM8: XOUT_RAW comes down between the crystal and U1
-    "R22": (84.9, 3.4, 0),
+    # ---- MCU (x = 84..108): crystal on the ADC side at pins 30/31, regulator on the tail side ---
+    "Y1": (80.3, 0.0, 180),
+    "C30": (82.9, -0.9, 270),    # XIN load cap stood up between the crystal and U1 (the A bus needs the lane below)
+    "C31": (79.2, 2.35, 0),
+    "R20": (81.7, 2.6, 180),     # below the ABM8: XOUT_RAW comes down between the crystal and U1
     "U1":   (*DATUM["rp2354b_xy"], 270),
-    "C14": (96.7, -6.7, 90),
-    "C15": (92.90, -7.9, 0),
-    "C16": (96.4, 8.0, 0),
-    "C17": (101.20, -3.4, 0),
-    "C26": (94.7, -6.7, 90),
-    "C28": (94.7, 6.7, 270),
-    "C20": (98.4, 8.0, 0),
-    "C29": (98.4, 7.0, 0),
-    "R23": (101.0, 7.8, 0),
+    "C14": (91.7, -6.7, 90),
+    "C15": (88.25, -7.95, 0),
+    "C16": (91.4, 8.0, 180),
+    "C17": (96.2, -3.4, 0),
+    "C26": (89.7, -6.7, 90),
+    "C28": (89.42, 6.7, 270),
+    "C20": (93.4, 8.0, 0),
+    "C29": (93.4, 7.0, 0),
+    "R23": (96, 7.8, 0),
     "C41": (59.0, -5.7, 0),
     "C41B": (65.7, 7.9, 0),
     # Core regulator, copied from the owner's proven RP2354B layout (offsets from U1's centre)
-    "R21": (101.20, -1.8, 0),
-    "D6": (103.10, -3.95, 90),
-    "R13": (105.8, 1.35, 180),
-    "R12": (105.8, -0.25, 180),
+    "R21": (96.2, -1.8, 0),
+    "D6": (98.1, -3.95, 90),
+    "R13": (100.8, 1.35, 180),
+    "R12": (100.8, -0.25, 180),
 
     # ---- Tail (x = 107..132): side header + protection, digital LDO, USB protection, USB-C -----
     "J3":   (*_jst_kicad_xy(), 180),
@@ -268,7 +249,7 @@ PLACE: dict[str, tuple] = {
 
     # ---- Bottom-side DNP test pads (outside the LCD glass / FPC, x = 32..80) -------------------
     "TP_5V": (116.80, 4.4, 0, "B"),
-    "TP_GND1": (84.0, 7.6, 0, "B"),
+    "TP_GND1": (81.2, 7.6, 0, "B"),   # east of the back-mounted LCD (x > 80)
     "TP_3V3D": (109.00, 4.4, 0, "B"),
     "TP_BOOT": (114.20, 4.4, 0, "B"),
     "TP_1V1": (111.60, 4.4, 0, "B"),

@@ -17,7 +17,7 @@ size_t scope_unpack_ad9288(const uint32_t *words, size_t n_words, uint16_t *out_
     for (size_t i = 0u; i < n; ++i) {
         uint32_t w = words[i];
         if (out_a) {
-            out_a[i] = rbit8((uint8_t)(w & 0xFFu));           /* GPIO16..23 = ADCA_D7..D0 */
+            out_a[i] = rbit8((uint8_t)(w >> 1u));             /* GPIO17..24 = ADCA_D7..D0 (bit 0: ADC_CLK) */
         }
         if (out_b) {
             out_b[i] = (uint16_t)((w >> 16u) & 0xFFu);       /* GPIO32..39 = ADCB_D0..D7 */
@@ -41,7 +41,7 @@ void scope_peak_group(const uint32_t *ring, size_t ring_len, size_t start, size_
     size_t a_imin = 0u, a_imax = 0u, b_imin = 0u, b_imax = 0u;
     for (size_t k = 0u; k < m; ++k) {
         uint32_t w = ring[(start + k) % ring_len];
-        uint8_t a = lut_a[w & 0xFFu];
+        uint8_t a = lut_a[(w >> 1u) & 0xFFu];
         uint8_t b = (uint8_t)(SCOPE_CODE_MAX - ((w >> 16u) & 0xFFu));
         if (a < a_min) { a_min = a; a_imin = k; }
         if (a > a_max) { a_max = a; a_imax = k; }

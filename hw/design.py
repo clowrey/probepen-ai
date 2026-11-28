@@ -44,9 +44,13 @@ class Comp:
 # U1 is placed rotated -90 deg (regulator / USB side toward the tail), so its pins 16..48 face the
 # ADC. One PIO block sees 32 consecutive GPIOs (GPIOBASE = 16 covers GPIO16..47): a 2-instruction
 # `in pins, 32` loop captures both AD9288 channels in one word per sample, clocked by side-set.
-#   word bits  0..7  = GPIO16..23 = ADCA_D7..D0 (bit-reversed: byte = __rbit(word) >> 24)
+#   word bit   0     = GPIO16 = ADC_CLK (ENCA, an output: read back, ignored)
+#   word bits  1..8  = GPIO17..24 = ADCA_D7..D0 (bit-reversed: byte A = rbit8(word >> 1))
 #   word bits 16..23 = GPIO32..39 = ADCB_D0..D7
-# The pin order follows the board so the two 8-bit buses reach the MCU without crossing.
+# The pin order follows the board so the two 8-bit buses reach the MCU without crossing, and each encode
+# clock is the outermost lane of its own bus (ENCA beside D7A on GPIO16, ENCB beside D7B on GPIO40): the
+# AD9288's ENCA / ENCB pins sit on the outer side of its data pins, so the clocks run with their data, the
+# same length and without crossing it.
 # RP2354B ADC0..ADC7 are GPIO40..47 (not 5 V tolerant): DC sense and VBUS sense; three buttons use
 # GPIO43..45 as plain inputs (the pins on the button side of the board), the fourth GPIO5 on the north side.
 # POD_CH0..3 sit on 5 V tolerant GPIO0..3, the pins facing the side header (PIO1, GPIOBASE = 0).
@@ -61,19 +65,22 @@ GPIO = {
     "CH2_GAIN_LO": 13,
     "ADC_S1": 14,
     "ADC_S2": 15,
-    **{f"ADCA_D{i}": 23 - i for i in range(8)},
-    "ADC_CLK": 24,        # ENCA (and ENCB through ADC_CLKB when both channels sample together)
-    # LCD: in the same top-to-bottom order as the LCD flex pads (CS, RST, DC above the crystal, SCK and MOSI
-    # below the debug pins), so the bus reaches J4 without crossing itself
+    "ADC_CLK": 16,        # ENCA: outermost lane of the A bus
+    **{f"ADCA_D{i}": 24 - i for i in range(8)},
+    # LCD on the ADC-facing side, in the same top-to-bottom order as the LCD flex pads under it (CS, RST, DC,
+    # SCK, MOSI), each pin skipping a neighbour: every one drops through a via just inside the pin ring
+    # (as on CellKeeper) and runs a few mm west on B.Cu to its pad (hw/escapes.py)
     "LCD_CS_N": 25,
-    "LCD_RST_N": 26,
-    "LCD_DC": 27,
-    "ADC_CLKB": 28,       # ENCB on its own pin: in phase for 2 x 75 MS/s, 180 deg apart for 150 MS/s interleaved
+    "LCD_RST_N": 27,
+    "LCD_DC": 28,
     "LCD_SCK": 30,        # SPI1 SCK
     "LCD_MOSI": 31,       # SPI1 TX
+
     **{f"ADCB_D{i}": 32 + i for i in range(8)},
-    "CH1_DC_SENSE": 40,   # ADC0
-    "CH2_DC_SENSE": 42,   # ADC2 (GPIO41 left free beside the core-supply pin)
+    "ADC_CLKB": 40,       # ENCB on its own pin, outermost lane of the B bus: in phase for 2 x 75 MS/s, 180 deg
+                          # apart for 150 MS/s interleaved
+    "CH1_DC_SENSE": 41,   # ADC1
+    "CH2_DC_SENSE": 42,   # ADC2
     "BTN_DOWN_N": 43,     # buttons: on the MCU side that faces the button edge of the board
     "BTN_UP_N": 44,
     "BTN_MODE_N": 45,
@@ -118,7 +125,7 @@ def _rp2354b_pins() -> dict[str, str]:
         "31": "XOUT_RAW",
         "33": "NC",         # SWCLK: no debug pads in this revision (programmed over USB)
         "34": "NC",         # SWDIO
-        "35": "RUN_N",
+        "35": "NC",         # RUN: on-chip ~50k pull-up to IOVDD, may be left floating (RP2350 datasheet)
         "59": "ADC_AVDD",   # +3V0_REF through R23 (3.000 V >= 2.97 V min for full ADC spec)
         "61": "VREG_AVDD",
         "62": "GND",        # VREG_PGND
@@ -192,7 +199,7 @@ COMPONENTS: list[Comp] = [
     C("C7", "c_1u_0402", {"1": "+3V0_REF", "2": "AGND"}, block="power"),
 
     # Star ground bridge (AGND <-> GND) and VBUS 1:2 divider for ADC2
-    C("R16", "r_0r_0603", {"1": "AGND", "2": "GND"}, block="power"),
+    C("R16", "r_0r_0402", {"1": "AGND", "2": "GND"}, block="power"),
     C("R17", "r_100k_0402", {"1": "+5V_VBUS", "2": "VBUS_SENSE"}, block="power"),
     C("R18", "r_100k_0402", {"1": "VBUS_SENSE", "2": "GND"}, block="power"),
     C("C12", "c_100n_0402", {"1": "VBUS_SENSE", "2": "GND"}, block="power"),
@@ -241,7 +248,6 @@ COMPONENTS: list[Comp] = [
     # BOOTSEL (hold MODE while plugging USB-C), RUN pull-up, SWD test pads
     C("R21", "r_1k_0402", {"1": "QSPI_SS_N", "2": "BOOT_KEY"}, block="mcu"),
     C("D6", "d_1n4148ws", {"1": "BTN_MODE_N", "2": "BOOT_KEY"}, block="mcu"),  # 1=K, 2=A
-    C("R22", "r_10k_0402", {"1": "+3V3_DIG", "2": "RUN_N"}, block="mcu"),
     _tp("TP_BOOT", "BOOT_KEY", "mcu"),
     # No SWD / RUN test pads in this revision: the MCU is programmed over USB (BOOT_KEY), and the pads had no room
     # on the MCU's nose side beside the crystal and the LCD lines. SWCLK / SWDIO stay unconnected (internal pulls).
@@ -355,14 +361,14 @@ COMPONENTS: list[Comp] = [
         "14": "ADC_ENCB", # ENCB
         "15": "+3V3_DIG", # VDD
         "16": "GND",      # GND (digital side)
-        "17": "ADCB_D7_O",  # D7B (MSB)
-        "18": "ADCB_D6_O",  # D6B
-        "19": "ADCB_D5_O",  # D5B
-        "20": "ADCB_D4_O",  # D4B
-        "21": "ADCB_D3_O",  # D3B
-        "22": "ADCB_D2_O",  # D2B
-        "23": "ADCB_D1_O",  # D1B
-        "24": "ADCB_D0_O",  # D0B (LSB)
+        "17": "ADCB_D7",  # D7B (MSB)
+        "18": "ADCB_D6",  # D6B
+        "19": "ADCB_D5",  # D5B
+        "20": "ADCB_D4",  # D4B
+        "21": "ADCB_D3",  # D3B
+        "22": "ADCB_D2",  # D2B
+        "23": "ADCB_D1",  # D1B
+        "24": "ADCB_D0",  # D0B (LSB)
         "25": "NC",
         "26": "NC",
         "27": "GND",      # GND
@@ -375,30 +381,24 @@ COMPONENTS: list[Comp] = [
         "34": "GND",      # GND
         "35": "NC",
         "36": "NC",
-        "37": "ADCA_D0_O",  # D0A (LSB)
-        "38": "ADCA_D1_O",  # D1A
-        "39": "ADCA_D2_O",  # D2A
-        "40": "ADCA_D3_O",  # D3A
-        "41": "ADCA_D4_O",  # D4A
-        "42": "ADCA_D5_O",  # D5A
-        "43": "ADCA_D6_O",  # D6A
-        "44": "ADCA_D7_O",  # D7A (MSB)
+        "37": "ADCA_D0",  # D0A (LSB)
+        "38": "ADCA_D1",  # D1A
+        "39": "ADCA_D2",  # D2A
+        "40": "ADCA_D3",  # D3A
+        "41": "ADCA_D4",  # D4A
+        "42": "ADCA_D5",  # D5A
+        "43": "ADCA_D6",  # D6A
+        "44": "ADCA_D7",  # D7A (MSB)
         "45": "GND",      # GND
         "46": "+3V3_DIG", # VDD
         "47": "ADC_ENCA", # ENCA
         "48": "+3V3_ANA", # VD
     }, value="AD9288BSTZ-80 DNP", symbol="ppa:AD9288", footprint="Package_QFP:LQFP-48_7x7mm_P0.5mm",
       dnp=True, block="adc"),
-    # 16-bit data bus to RP2354B over L2 GND plane; R36A/R36B damp the two encode clocks. ENCB has its
+    # Direct 16-bit data bus to RP2354B over L2 GND plane; R36A/R36B damp the two encode clocks. ENCB has its
     # own MCU pin (GPIO28), so the firmware can clock channel B in phase or 180 deg out of phase (interleaved)
     C("R36A", "r_33r_0402", {"1": "ADC_CLK_MCU", "2": "ADC_ENCA"}, block="adc"),
     C("R36B", "r_33r_0402", {"1": "ADC_CLKB_MCU", "2": "ADC_ENCB"}, block="adc"),
-    # 33R in series with every data output, beside the ADC: they slow the edges and limit the current that
-    # charging 16 lines draws through the AD9288's own supply and ground ("the length of the output data lines
-    # and loads placed on them must be minimized to reduce transients within the AD9288", datasheet; ADI's
-    # evaluation board uses 47R arrays, the ToolTop ET829 33R, the Hantek 2D72 22R with the MXT2088/AD9288)
-    *[C(f"R{60 + i}", "r_33r_0402", {"1": f"ADCA_D{i}_O", "2": f"ADCA_D{i}"}, block="adc") for i in range(8)],
-    *[C(f"R{70 + i}", "r_33r_0402", {"1": f"ADCB_D{i}_O", "2": f"ADCB_D{i}"}, block="adc") for i in range(8)],
     # AD9288 reference & consolidated supply decoupling (4-layer power/ground planes)
     C("C44", "c_1u_0402", {"1": "ADC_VREF", "2": "AGND"}, block="adc"),
     C("C46", "c_100n_0402", {"1": "+3V3_ANA", "2": "AGND"}, block="adc"),
