@@ -131,6 +131,12 @@ void pio_sm_exec(PIO pio, uint sm, uint instr);
 void pio_sm_set_clkdiv_int_frac(PIO pio, uint sm, uint16_t div_int, uint8_t div_frac);
 uint pio_get_dreq(PIO pio, uint sm, bool is_tx);
 uint pio_encode_jmp(uint addr);
+enum pio_src_dest { pio_pins = 0, pio_x = 1, pio_y = 2, pio_null = 3, pio_pindirs = 4, pio_exec_mov = 5,
+                    pio_status = 6, pio_pc = 7, pio_isr = 8, pio_osr = 9, pio_exec_out = 10 };
+uint pio_encode_pull(bool if_empty, bool block);
+uint pio_encode_mov(enum pio_src_dest dest, enum pio_src_dest src);
+void pio_sm_put(PIO pio, uint sm, uint32_t data);
+int pio_sm_set_config(PIO pio, uint sm, const pio_sm_config *config);
 
 /* hardware/flash, hardware/sync, addressmap */
 #define XIP_BASE 0x10000000u

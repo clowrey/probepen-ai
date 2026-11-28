@@ -72,6 +72,29 @@ def test_plan_picks_divider_and_averaging(core):
     assert not core.stream_plan(ctypes.byref(s), 1e3, 4, 75e6, 0)
 
 
+def test_adc_never_clocked_below_its_1_msps_minimum(core):
+    """AD9288 minimum conversion rate 1 MS/s: slower rates keep the encode clock at >= 1 MS/s and read one
+    conversion in m (the *_decim PIO programs), so enc * m is the divider every planner reports."""
+    U = ctypes.c_uint32
+    core.adc_clock_split.argtypes = [U, ctypes.c_float, ctypes.POINTER(U), ctypes.POINTER(U)]
+    core.adc_clock_split.restype = U
+    enc, m = U(), U()
+    for adc_max in (75e6, 125e6):
+        kmax = int(adc_max / 1e6)
+        for k in [*range(1, 400), 750, 977, 62500, 65535, 300000]:
+            got = core.adc_clock_split(k, adc_max, ctypes.byref(enc), ctypes.byref(m))
+            assert got == enc.value * m.value and 1 <= enc.value <= kmax
+            assert (m.value == 1) == (k <= kmax) and (m.value == 1 or m.value >= 2)
+            assert abs(got - k) <= max(1, 0.015 * k), (k, got)
+            assert core.adc_clock_split(got, adc_max, None, None) == got        # stable: main.c re-splits it
+    assert core.adc_clock_split(62500, 75e6, ctypes.byref(enc), ctypes.byref(m)) == 62500 and enc.value == 50
+    s = Stream()
+    for rate in (1.0, 100.0, 1e3, 9600.0, 100e3, 999e3, 1e6, 75e6):
+        assert core.stream_plan(ctypes.byref(s), rate, 3, 75e6, 0)
+        assert core.adc_clock_split(s.clkdiv, 75e6, ctypes.byref(enc), None) == s.clkdiv
+        assert 75e6 / enc.value >= 1e6 and abs(s.rate_hz / rate - 1) < 0.01, (rate, s.clkdiv, s.rate_hz)
+
+
 def test_blocks_decode_with_the_host_decoder(core):
     s = Stream()
     core.stream_plan(ctypes.byref(s), 1e6, 3, 75e6, 0x04)

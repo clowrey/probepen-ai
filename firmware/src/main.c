@@ -223,6 +223,8 @@ static int g_cap_dma = -1;
 static int g_deep_dma_b = -1;
 static int g_lead_offset = -1;
 static int g_encb_offset = -1;
+static int g_adc_decim_offset = -1;    /* below 1 MS/s: the ADC keeps converting, one conversion in m is read */
+static int g_byte_decim_offset = -1;
 #define ENCB_SM 3u   /* PIO0 state machine that clocks channel B (GPIO40) next to the 32-bit capture */
 
 /* ENCB follows SM0's divider; started together with it, so both encode clocks rise on the same cycle */
@@ -231,6 +233,21 @@ static void encb_prepare(uint32_t clkdiv) {
     pio_sm_set_clkdiv_int_frac(pio0, ENCB_SM, (uint16_t)clkdiv, 0u);
     pio_sm_restart(pio0, ENCB_SM);
     pio_sm_exec(pio0, ENCB_SM, pio_encode_jmp((uint)g_encb_offset));
+}
+
+/* SM0 (the 32-bit capture) and ENCB for one sample every clkdiv ADC-clock periods: the plain program when the
+ * AD9288 may run that slowly, else the decimating one with the encode clock at 1 MS/s or more
+ * (adc_clock_split). Returns the program offset to start from. */
+static uint adc_sm0_prepare(uint32_t clkdiv) {
+    uint32_t enc, m;
+    adc_clock_split(clkdiv, APP_ADC_MAX_HZ, &enc, &m);
+    pio_sm_set_enabled(pio0, 0u, false);
+    uint offset = (uint)(m > 1u ? g_adc_decim_offset : g_adc_offset);
+    pio_sm_config c = m > 1u ? ad9288_capture_decim_program_get_default_config(offset)
+                             : ad9288_capture_program_get_default_config(offset);
+    ad9288_capture_init(pio0, 0u, offset, c, enc, m);
+    encb_prepare(enc);
+    return offset;
 }
 static bool g_cap_logic;
 static size_t g_cap_words;
@@ -277,22 +294,21 @@ static void capture_start(void) {
     uint32_t k = app_clkdiv(&g_app);
     PIO pio = g_cap_logic ? pio1 : pio0;
     uint sm = 0u;
+    uint adc_offset = (uint)g_adc_offset;
     g_peak_m = g_cap_logic ? 0u : app_peak_factor(&g_app);
     if (g_cap_logic) {
         /* one PIO cycle per pod sample; APP_CLKDIV_MAX keeps 2k inside the 16-bit divider */
         pio_sm_set_clkdiv_int_frac(pio, sm, (uint16_t)(2u * k), 0u);
         g_cap_words = (n + 7u) / 8u;
     } else if (g_peak_m) {
-        pio_sm_set_clkdiv_int_frac(pio, sm, (uint16_t)APP_PEAK_CLKDIV, 0u);
-        encb_prepare(APP_PEAK_CLKDIV);
+        adc_offset = adc_sm0_prepare(APP_PEAK_CLKDIV);
         g_peak_groups = n / 2u;
         g_peak_out = 0u;
         g_peak_done = 0u;
         g_peak_overrun = false;
         g_cap_words = g_peak_groups * g_peak_m;
     } else {
-        pio_sm_set_clkdiv_int_frac(pio, sm, (uint16_t)k, 0u);   /* two PIO cycles per ADC sample */
-        encb_prepare(k);
+        adc_offset = adc_sm0_prepare(k);   /* two PIO cycles per ADC sample */
         g_cap_words = n;
     }
     gpio_put(PIN_CH1_GAIN_LO, g_app.range[0] == AFE_RANGE_10X);
@@ -307,7 +323,7 @@ static void capture_start(void) {
     pio_sm_set_enabled(pio, sm, false);
     pio_sm_clear_fifos(pio, sm);
     pio_sm_restart(pio, sm);
-    pio_sm_exec(pio, sm, pio_encode_jmp((uint)(g_cap_logic ? g_pod_offset : g_adc_offset)));
+    pio_sm_exec(pio, sm, pio_encode_jmp(g_cap_logic ? (uint)g_pod_offset : adc_offset));
     pio->fdebug = 1u << (PIO_FDEBUG_RXSTALL_LSB + sm);   /* clear the stall flag (write 1) */
     dma_channel_configure((uint)g_cap_dma, &c, g_words, &pio->rxf[sm], g_cap_words, true);
     if (g_cap_logic) {
@@ -344,12 +360,16 @@ static void capture_init(void) {
     hard_assert(rc == PICO_OK);
     (void)rc;
     g_adc_offset = pio_add_program(pio0, &ad9288_capture_program);
-    ad9288_capture_program_init(pio0, 0u, (uint)g_adc_offset, 2.0f);
+    g_adc_decim_offset = pio_add_program(pio0, &ad9288_capture_decim_program);
+    ad9288_capture_pins_init(pio0, 0u);
+    ad9288_capture_init(pio0, 0u, (uint)g_adc_offset, ad9288_capture_program_get_default_config((uint)g_adc_offset),
+                        2u, 1u);
     g_pod_offset = pio_add_program(pio1, &pod_capture_program);
     pod_capture_program_init(pio1, 0u, (uint)g_pod_offset, 2.0f);
     g_cap_dma = dma_claim_unused_channel(true);
     g_deep_dma_b = dma_claim_unused_channel(true);
     g_lead_offset = pio_add_program(pio0, &ad9288_byte_lead_program);
+    g_byte_decim_offset = pio_add_program(pio0, &ad9288_byte_decim_program);
     g_encb_offset = pio_add_program(pio0, &ad9288_encb_program);
     ad9288_encb_pin_init(pio0, ENCB_SM);
     ad9288_encb_init(pio0, ENCB_SM, (uint)g_encb_offset, 2u);
@@ -399,11 +419,10 @@ static void stream_start(void) {
     g_stream = g_app.stream_plan;      /* the plan app.c made when it accepted the command */
     gpio_put(PIN_CH1_GAIN_LO, g_app.range[0] == AFE_RANGE_10X);
     gpio_put(PIN_CH2_GAIN_LO, g_app.range[1] == AFE_RANGE_10X);
-    pio_sm_set_clkdiv_int_frac(pio0, 0u, (uint16_t)g_stream.clkdiv, 0u);   /* two PIO cycles per sample */
-    encb_prepare(g_stream.clkdiv);
+    uint offset = adc_sm0_prepare(g_stream.clkdiv);
     pio_sm_clear_fifos(pio0, 0u);
     pio_sm_restart(pio0, 0u);
-    pio_sm_exec(pio0, 0u, pio_encode_jmp((uint)g_adc_offset));
+    pio_sm_exec(pio0, 0u, pio_encode_jmp(offset));
     stream_dma_start();
     pio_enable_sm_mask_in_sync(pio0, 1u | (1u << ENCB_SM));
     g_app.streaming = true;
@@ -491,16 +510,20 @@ static void deep_capture_start(uint8_t chmask, uint32_t n, uint32_t clkdiv) {
     uint8_t *buf = (uint8_t *)g_words;
     uint32_t words = n / 4u;
     bool both = chmask == 3u;
-    pio_sm_config lead = ad9288_byte_lead_program_get_default_config((uint)g_lead_offset);
+    uint32_t enc, m;   /* below 1 MS/s the ADC keeps converting and one conversion in m is kept */
+    adc_clock_split(clkdiv, APP_ADC_MAX_HZ, &enc, &m);
+    uint offset = (uint)(m > 1u ? g_byte_decim_offset : g_lead_offset);
+    pio_sm_config lead = m > 1u ? ad9288_byte_decim_program_get_default_config(offset)
+                                : ad9288_byte_lead_program_get_default_config(offset);
+    pio_sm_config fol = lead;
     sm_config_set_sideset_pins(&lead, chmask == 2u ? AD9288_CLKB_PIN : AD9288_CLK_PIN);   /* clock the channel it reads */
-    ad9288_byte_init(pio0, DEEP_SM_LEAD, (uint)g_lead_offset, lead, chmask == 2u ? 32u : AD9288_A_BASE, clkdiv);
+    ad9288_byte_init(pio0, DEEP_SM_LEAD, offset, lead, chmask == 2u ? 32u : AD9288_A_BASE, enc, m);
     pio_sm_clear_fifos(pio0, DEEP_SM_LEAD);
     deep_dma((uint)g_cap_dma, DEEP_SM_LEAD, buf, words);
     uint32_t mask = 1u << DEEP_SM_LEAD;
     if (both) {
-        pio_sm_config fol = ad9288_byte_lead_program_get_default_config((uint)g_lead_offset);
         sm_config_set_sideset_pins(&fol, AD9288_CLKB_PIN);   /* channel B's own encode clock, in phase */
-        ad9288_byte_init(pio0, DEEP_SM_FOLLOW, (uint)g_lead_offset, fol, 32u, clkdiv);
+        ad9288_byte_init(pio0, DEEP_SM_FOLLOW, offset, fol, 32u, enc, m);
         pio_sm_clear_fifos(pio0, DEEP_SM_FOLLOW);
         deep_dma((uint)g_deep_dma_b, DEEP_SM_FOLLOW, buf + n, words);
         mask |= 1u << DEEP_SM_FOLLOW;
@@ -590,11 +613,10 @@ static void decode_start(void) {
     } else {   /* live: both channels run into the stream ring, as for STREAM */
         gpio_put(PIN_CH1_GAIN_LO, g_app.range[0] == AFE_RANGE_10X);
         gpio_put(PIN_CH2_GAIN_LO, g_app.range[1] == AFE_RANGE_10X);
-        pio_sm_set_clkdiv_int_frac(pio0, 0u, (uint16_t)g_dec.clkdiv, 0u);
-        encb_prepare(g_dec.clkdiv);
+        uint offset = adc_sm0_prepare(g_dec.clkdiv);
         pio_sm_clear_fifos(pio0, 0u);
         pio_sm_restart(pio0, 0u);
-        pio_sm_exec(pio0, 0u, pio_encode_jmp((uint)g_adc_offset));
+        pio_sm_exec(pio0, 0u, pio_encode_jmp(offset));
         stream_dma_start();
         g_dec_consumed = 0u;
         pio_enable_sm_mask_in_sync(pio0, 1u | (1u << ENCB_SM));

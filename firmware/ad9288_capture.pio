@@ -5,31 +5,63 @@
 ;         bits  1..8  = GPIO17..24 = ADCA_D7..D0 (bit-reversed: byte A = rbit8(word >> 1))
 ;         bits 16..23 = GPIO32..39 = ADCB_D0..D7
 ;   Side-set = GPIO16 (ADC_CLK = ENCA). ENCB has its own pin, GPIO40 (ADC_CLKB), driven by ad9288_encb
-;   (each clock is the outermost lane of its bus on the board, beside D7)
-;   below in lockstep: in phase, both channels sample together; one cycle late, they interleave.
-; Two PIO cycles per sample: the clock rises, then both buses are read while it is low. The AD9288 data
-; outputs change a few ns after the rising edge, so they are settled by the falling edge.
-; sysclk 150 MHz with clkdiv 1.875 -> 40 MSPS; clkdiv 1.0 -> 75 MSPS (AD9288-80 is rated to 80 MSPS).
+;   below in lockstep, so both channels sample together. (Each clock is the outermost lane of its bus on
+;   the board.)
+; sysclk 150 MHz with clkdiv k -> 75 MS/s / k (two PIO cycles per conversion; AD9288-80 is rated to 80 MS/s).
+;
+; Read point: the bus is read by the instruction that raises ADC_CLK. The GPIO input synchronizer delays
+; what `in` sees by two sysclk cycles (13.3 ns), so the bus is really sampled 13.3 ns before that rising
+; edge. The AD9288's outputs change from about 4 ns to 10 ns after each rising edge (tV and tPD plus pad,
+; R36 and trace delays). At 75 MS/s the sample point lands on the previous rising edge: 3.3 ns after the
+; bus settled and 4 ns before it changes again. At every slower divider it is 3.3 ns or more after the
+; bus settled (the margin grows with k). Reading on the falling-edge instruction instead put the sample
+; point 6.7 ns after a rising edge at k = 1 and k = 3, inside the change window.
+;
+; Below 1 MS/s (the AD9288's slowest rated conversion rate) the *_decim programs keep the encode clock at
+; 1 MS/s or more and read only one conversion in m. Each conversion is still two PIO cycles, so ENCB
+; (ad9288_encb at the same divider) stays in phase. Y = m - 2, loaded by ad9288_sm_init.
 
 .program ad9288_capture
 .side_set 1
 
 .wrap_target
-    nop             side 1    ; ADC_CLK high: the ADC starts a conversion, data of an earlier sample appears
-    in pins, 32     side 0    ; ADC_CLK low: read both 8-bit buses (autopush every 32 bits = one sample)
+    in pins, 32     side 1    ; ADC_CLK rises; read both 8-bit buses (autopush every 32 bits = one sample)
+    nop             side 0
+.wrap
+
+.program ad9288_capture_decim
+.side_set 1
+
+.wrap_target
+    in pins, 32     side 1    ; conversion 1 of m: read, as above
+    mov x, y        side 0
+skip:
+    nop             side 1    ; conversions 2..m: clock only
+    jmp x-- skip    side 0
 .wrap
 
 ; Deep record: one byte per sample and channel. Each bus gets its own state machine running this program,
-; side-setting its own channel's encode pin (GPIO24 for A, GPIO28 for B) and reading its own bus (in base
-; GPIO16 = A, GPIO32 = B). Started together (pio_enable_sm_mask_in_sync) with the same divider they stay
+; side-setting its own channel's encode pin (GPIO16 for A, GPIO40 for B) and reading its own bus (in base
+; GPIO17 = A, GPIO32 = B). Started together (pio_enable_sm_mask_in_sync) with the same divider they stay
 ; in lockstep. Autopush every 32 bits, shifting right: 4 samples per word, the first in the low byte.
 
 .program ad9288_byte_lead
 .side_set 1
 
 .wrap_target
+    in pins, 8      side 1
+    nop             side 0
+.wrap
+
+.program ad9288_byte_decim
+.side_set 1
+
+.wrap_target
+    in pins, 8      side 1
+    mov x, y        side 0
+skip:
     nop             side 1
-    in pins, 8      side 0
+    jmp x-- skip    side 0
 .wrap
 
 ; ENCB alone, for the 32-bit capture and the stream (which read both buses on ENCA's timing).
@@ -51,8 +83,7 @@
 
 /* Call pio_set_gpio_base(pio, AD9288_GPIO_BASE) BEFORE pio_add_program(): the SDK refuses to move the
  * GPIO base of a PIO block that already holds instructions. Pin numbers below are absolute GPIOs. */
-static inline void ad9288_capture_program_init(PIO pio, uint sm, uint offset, float clkdiv) {
-    pio_sm_config c = ad9288_capture_program_get_default_config(offset);
+static inline void ad9288_capture_pins_init(PIO pio, uint sm) {
     for (uint pin = AD9288_A_BASE; pin < AD9288_A_BASE + 8u; ++pin) {
         pio_gpio_init(pio, pin);
     }
@@ -63,12 +94,34 @@ static inline void ad9288_capture_program_init(PIO pio, uint sm, uint offset, fl
     pio_sm_set_consecutive_pindirs(pio, sm, AD9288_A_BASE, 8, false);
     pio_sm_set_consecutive_pindirs(pio, sm, 32, 8, false);
     pio_sm_set_consecutive_pindirs(pio, sm, AD9288_CLK_PIN, 1, true);
+}
+
+/* pio_sm_init, then for a decimating program (m > 1 conversions per sample read) the skip count m - 2
+ * into Y. Y goes in through the TX FIFO, which the RX join takes away, so the join is put back
+ * afterwards (which also empties the FIFOs). pio_sm_restart leaves Y alone. */
+static inline void ad9288_sm_init(PIO pio, uint sm, uint offset, pio_sm_config c, uint32_t m) {
+    if (m > 1u) {
+        sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_NONE);
+    }
+    pio_sm_init(pio, sm, offset, &c);
+    if (m > 1u) {
+        pio_sm_put(pio, sm, m - 2u);
+        pio_sm_exec(pio, sm, pio_encode_pull(false, false));
+        pio_sm_exec(pio, sm, pio_encode_mov(pio_y, pio_osr));
+        sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+        pio_sm_set_config(pio, sm, &c);
+    }
+}
+
+/* The 32-bit capture (ad9288_capture or ad9288_capture_decim, by c), encode divider clkdiv, m conversions
+ * per word */
+static inline void ad9288_capture_init(PIO pio, uint sm, uint offset, pio_sm_config c, uint32_t clkdiv, uint32_t m) {
     sm_config_set_in_pins(&c, AD9288_GPIO_BASE);
     sm_config_set_sideset_pins(&c, AD9288_CLK_PIN);
     sm_config_set_in_shift(&c, false, true, 32);
     sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
-    sm_config_set_clkdiv(&c, clkdiv);
-    pio_sm_init(pio, sm, offset, &c);
+    sm_config_set_clkdiv_int_frac(&c, (uint16_t)clkdiv, 0u);
+    ad9288_sm_init(pio, sm, offset, c, m);
 }
 
 /* Deep record: a byte-wide reader (see the programs above); side_set selects the leader's ADC_CLK. */
@@ -87,11 +140,12 @@ static inline void ad9288_encb_init(PIO pio, uint sm, uint offset, uint32_t clkd
     pio_sm_init(pio, sm, offset, &c);
 }
 
-static inline void ad9288_byte_init(PIO pio, uint sm, uint offset, pio_sm_config c, uint in_base, uint32_t clkdiv) {
+static inline void ad9288_byte_init(PIO pio, uint sm, uint offset, pio_sm_config c, uint in_base, uint32_t clkdiv,
+                                    uint32_t m) {
     sm_config_set_in_pins(&c, in_base);
     sm_config_set_in_shift(&c, true, true, 32);
     sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
     sm_config_set_clkdiv_int_frac(&c, (uint16_t)clkdiv, 0u);
-    pio_sm_init(pio, sm, offset, &c);
+    ad9288_sm_init(pio, sm, offset, c, m);
 }
 %}

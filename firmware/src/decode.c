@@ -133,13 +133,13 @@ bool dec_plan(dec_t *d, uint8_t proto, uint8_t src, float rate, float data_rate,
         k = k4 < 4.0 ? k4 : 4.0;
     }
     if (k > 65535.0) {
-        k = 65535.0;   /* the PIO's integer divider: 1144 S/s, still 10 samples per bit at 110 baud */
+        k = 65535.0;   /* 1144 S/s, still 10 samples per bit at 110 baud */
     }
     d->proto = proto;
     d->src = src;
     d->rate = rate;
     d->data_rate = data_rate;
-    d->clkdiv = (uint32_t)k;
+    d->clkdiv = adc_clock_split((uint32_t)k, adc_max_hz, NULL, NULL);   /* ADC at 1 MS/s or more */
     d->fs = adc_max_hz / (float)d->clkdiv;
     d->spb_arb = d->fs / rate;
     d->spb_data = d->fs / data_rate;

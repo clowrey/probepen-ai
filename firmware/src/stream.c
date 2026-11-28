@@ -3,6 +3,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "probepen_clock.h"
 #include "probepen_usb.h"
 
 static uint8_t rbit8(uint8_t b) {
@@ -30,7 +31,7 @@ bool stream_plan(stream_t *s, float want_hz, uint8_t chmask, float adc_max_hz, u
         k = (double)STREAM_CLKDIV_MAX;
     }
     s->chmask = chmask;
-    s->clkdiv = (uint32_t)k;
+    s->clkdiv = adc_clock_split((uint32_t)k, adc_max_hz, NULL, NULL);   /* ADC at 1 MS/s or more */
     s->avg = avg;
     s->raw_hz = adc_max_hz / (float)s->clkdiv;
     s->rate_hz = s->raw_hz / (float)avg;

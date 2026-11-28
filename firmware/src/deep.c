@@ -2,6 +2,8 @@
 
 #include <math.h>
 
+#include "probepen_clock.h"
+
 uint32_t deep_max_samples(uint8_t chmask) {
     if (chmask < 1u || chmask > 3u) {
         return 0u;
@@ -29,11 +31,12 @@ bool deep_plan(uint32_t want_n, uint8_t chmask, float want_hz, float adc_max_hz,
     if (n_out) {
         *n_out = n;
     }
+    uint32_t kk = adc_clock_split((uint32_t)k, adc_max_hz, NULL, NULL);   /* ADC at 1 MS/s or more */
     if (clkdiv_out) {
-        *clkdiv_out = (uint32_t)k;
+        *clkdiv_out = kk;
     }
     if (rate_out) {
-        *rate_out = adc_max_hz / (float)k;
+        *rate_out = adc_max_hz / (float)kk;
     }
     return true;
 }

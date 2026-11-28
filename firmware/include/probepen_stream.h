@@ -30,7 +30,7 @@ extern "C" {
 #define STREAM_HDR_BYTES     10u
 #define STREAM_PAYLOAD_MAX   1024u
 #define STREAM_BLOCK_MAX     (STREAM_HDR_BYTES + STREAM_PAYLOAD_MAX + 2u)
-#define STREAM_CLKDIV_MAX    65535u     /* PIO integer divider: 75 MHz / 65535 = 1144 S/s raw, slowest */
+#define STREAM_CLKDIV_MAX    65535u     /* raw samples kept: 75 MHz / 65535 = 1144 S/s, slowest; slower rates average */
 #define STREAM_FLAG_LOST     0x01u
 #define STREAM_FLAG_CH1_10X  0x02u
 #define STREAM_FLAG_CH2_10X  0x04u
@@ -40,7 +40,7 @@ typedef void (*stream_emit_fn)(const uint8_t *block, size_t len, void *ctx);
 typedef struct {
     /* plan */
     uint8_t chmask;          /* 1, 2 or 3 */
-    uint32_t clkdiv;         /* PIO divider: raw rate = adc_max_hz / clkdiv */
+    uint32_t clkdiv;         /* raw rate = adc_max_hz / clkdiv (adc_clock_split: the ADC itself at 1 MS/s or more) */
     uint32_t avg;            /* raw samples per output sample */
     float raw_hz;
     float rate_hz;           /* output samples per second, per channel */

@@ -26,6 +26,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(PROBEPEN_SYS_MHZ 150 CACHE STRING "System clock, MHz (150 stock, 250 overclocked)")
 
 add_library(probepen_core STATIC
+    src/adc_clock.c
     src/afe_cal.c
     src/scope_capture.c
     src/logic_probe.c
