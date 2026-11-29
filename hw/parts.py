@@ -151,10 +151,12 @@ _LIST = [
         },
     ),
     Part(
-        "button", "C393942", "ppa:SW_Side_TS24CA",
-        "ppa:SW_Push_Side_TS24CA",
-        "TS24CA", mpn="TS24CA", basic=False, per_board=4, rotation=0,
-        extra={"notes": "SHOU HAN TS24CA 4.7x3.5x1.9 mm pure-SMD right-angle tactile switch (1.6 N, Ask AI / Mode / Up / Down)"},
+        "button", "C110293", "ppa:SW_Side_SKRT",
+        "ppa:SW_Push_Side_SKRTLAE010",
+        "SKRTLAE010", mpn="SKRTLAE010", basic=False, per_board=4, rotation=0,
+        extra={"notes": "ALPS SKRTLAE010 4.5x3.4x3.3 mm side-push tactile switch (1.6 N, 100k cycles, guide pegs; "
+                         "Ask AI / Mode / Up / Down): the front shell tabs sit 0.3 mm inside the edge, the plunger "
+                         "stands 0.25 mm proud"},
     ),
     Part(
         "wago_2060_3p", "C2765056", "Connector_Generic:Conn_01x03",

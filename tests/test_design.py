@@ -200,7 +200,7 @@ def test_buttons_and_lcd_pinout():
         ("SW3", "BTN_UP_N"),
         ("SW4", "BTN_DOWN_N"),
     ):
-        assert design.comp(sw).pins == {"1": net, "2": "GND", "3": "GND", "4": "GND"}
+        assert design.comp(sw).pins == {"1": net, "2": "GND", "MP": "GND"}
     j4 = design.comp("J4")
     assert j4.dnp is True
     assert j4.pins == {

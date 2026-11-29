@@ -139,6 +139,18 @@ def ts24ca(pads):
     return parts
 
 
+def skrt(pads):
+    """ALPS SKRTLAE010: 4.5 x 2.56 body, 3.3 tall, round 2.0 plunger (centre 1.7 high) out of the +y face."""
+    parts = [fbox(-2.25, -1.35, 2.25, 1.21, 0.0, 3.1, BLACK),
+             fbox(-2.3, -1.4, 2.3, 1.26, 3.1, 3.3, SILVER, "frame")]
+    parts.append(fbox(-1.0, 1.21, 1.0, 2.04, 0.7, 2.7, (0.85, 0.85, 0.85), "plunger"))
+    for p in pads:
+        if p["num"] in ("1", "2", "MP"):
+            parts.append(fbox(p["x"] - p["w"] * 0.35, p["y"] - p["h"] * 0.35, p["x"] + p["w"] * 0.35,
+                              p["y"] + p["h"] * 0.35, 0.0, 0.12, TIN, "term"))
+    return parts
+
+
 def led_xl3806(pads):
     parts = [fbox(-1.9, -0.5, 1.9, 0.5, 0.0, 0.6, WHITE),
              fbox(-1.3, -0.52, 1.3, -0.40, 0.08, 0.52, YELLOW, "lens")]           # emits towards -y
@@ -207,7 +219,7 @@ def model_for(name: str, pads: list):
         "Crystal_SMD_2520-4Pin_2.5x2.0mm": crystal_2520,
         "Crystal_SMD_3225-4Pin_3.2x2.5mm": crystal_3225,
         "JST_SH_SM06B-SRSS-TB_1x06-1MP_P1.00mm_Horizontal": lambda: jst_sh6_horizontal(pads),
-        "SW_Push_Side_TS24CA": lambda: ts24ca(pads),
+        "SW_Push_Side_SKRTLAE010": lambda: skrt(pads),
         "LED_Side_XL3806_3.8x1.0mm": lambda: led_xl3806(pads),
         "C_Trimmer_Knowles_JZ100_4.5x3.2mm": jz100,
         "Nose_WAGO2060_KF381_ProbePads": wago_2060_3p,

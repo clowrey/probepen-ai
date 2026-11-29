@@ -17,11 +17,11 @@ CUSTOM_SYMBOLS = {  # symbol -> footprint (ppa: or standard KiCad)
     "74LVC2G66": "Package_SO:TSSOP-8_3x3mm_P0.65mm",
     "RT9013-33GB": "Package_TO_SOT_SMD:SOT-23-5",
     "BAV199": "Package_TO_SOT_SMD:SOT-23",
-    "SW_Side_TS24CA": "ppa:SW_Push_Side_TS24CA",
+    "SW_Side_SKRT": "ppa:SW_Push_Side_SKRTLAE010",
 }
 CUSTOM_FOOTPRINTS = [
     "LCD_FPC_13P_P0.70mm_Solder",
-    "SW_Push_Side_TS24CA",
+    "SW_Push_Side_SKRTLAE010",
     "Nose_WAGO2060_KF381_ProbePads",
     "C_Trimmer_Knowles_JZ100_4.5x3.2mm",
     "LED_Side_XL3806_3.8x1.0mm",

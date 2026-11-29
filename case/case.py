@@ -9,7 +9,7 @@ What the case does, part by part:
   - Nose: a front window over the WAGO 2060 wire entries and the two B-side work-light LEDs, and a window in
     the top over the terminal's release push-buttons.
   - LCD: mounted on B.Cu, so the viewing window is in the bottom shell floor, with a ledge under the glass rim.
-  - Buttons: four TS24CA side-actuated switches whose plungers stick out of the -Y board edge. Each gets a
+  - Buttons: four ALPS SKRTLAE010 side-push switches whose plungers stick out of the -Y board edge. Each gets a
     flexure tab in the top shell's -Y wall (two vertical slots, thinned outside, a pocket inside over the plunger).
   - Trimmers CT1/CT2 (B side): screwdriver holes in the bottom floor.
   - J3 pod connector (+Y side) and J1 USB-C (tail): cut-outs from their plug envelopes.
@@ -71,10 +71,10 @@ WAGO_PUSHER_X = (0.0, 6.1)     # top release push-buttons, relative to J5 x
 WAGO_PUSHER_HALF_Y = 5.5
 WIRE_ENTRY_Z = Z_SPLIT + 2.0   # wire entry height (centre) above the board
 
-# TS24CA side buttons (plunger 2.0 mm wide, tip 2.425 mm from the switch centre, body 1.9 mm tall)
+# SKRTLAE010 side buttons (round 2.0 mm plunger, tip 2.04 mm from the footprint origin, body 3.3 mm tall)
 BTN_PLUNGER_HALF_X = 1.0
-BTN_PLUNGER_REACH = 2.425
-BTN_BODY_H = 1.9
+BTN_PLUNGER_REACH = 2.04
+BTN_BODY_H = 3.3
 TAB_HALF_X = 2.4         # flexure tab half-width
 TAB_SLOT = 0.6           # slot width either side of the tab
 TAB_TOP_Z = Z_SPLIT + 4.4
@@ -152,11 +152,11 @@ def build_pcb_solid(feat: dict | None = None) -> Part:
 
 
 def button_plungers(feat: dict) -> list[Part]:
-    """Envelope of each TS24CA plunger beyond the switch body (CAD -Y side)."""
+    """Envelope of each SKRTLAE010 plunger beyond the switch body (CAD -Y side)."""
     out = []
     for bx, by in feat["buttons"]:
         tip = by - BTN_PLUNGER_REACH
-        out.append(_slot_box(bx - BTN_PLUNGER_HALF_X, tip, Z_SPLIT + 0.3, bx + BTN_PLUNGER_HALF_X, by - 1.225,
+        out.append(_slot_box(bx - BTN_PLUNGER_HALF_X, tip, Z_SPLIT + 0.3, bx + BTN_PLUNGER_HALF_X, by - 1.21,
                              Z_SPLIT + BTN_BODY_H - 0.3))
     return out
 

@@ -10,7 +10,7 @@ Datasheet sources:
   RT9013-33GB         Richtek RT9013 (DS9013-10), SOT-23-5
   BAV199              Nexperia BAV199 (2020-09-01), SOT-23
   LCD_FPC_13P_Solder  1.14" 135x240 ST7789 / 0.96" 80x160 ST7735S 13P 0.70 mm solder FPC
-  TS24CA              SHOU HAN TS24CA (C393942) 4.7x3.5x1.9 mm side-actuated SMD tactile switch
+  SW_Side_SKRT        ALPS SKRTLAE010 (C110293) 4.5x3.4x3.3 mm side-push SMD tactile switch (KiCad's land pattern, pads trimmed off the peg holes)
   Nose_WAGO2060_KF381 WAGO 2060-453/998-404 3P 4.0 mm SMD + DNP KF250NH-3.81-3P THT + 14x2.8 mm F/B via-stitched probe pads
   JZ100               Knowles Voltronics JZ100 trimmer capacitor (5.5 mm span, 2.0 mm gap, 4.0 mm pad height)
   LED_Side_XL3806     XINGLIGHT XL-3806UWC (C2843778) 3.8x1.0x0.6 mm side-emitting white LED (1=K, 2=A)
@@ -209,18 +209,17 @@ def symbols() -> str:
         (-5.08, -5.08, 5.08, 5.08), pins, g,
     ))
 
-    # 6. SW_Side_TS24CA (SHOU HAN TS24CA / C393942 4-pad side-actuated SMD tactile switch)
+    # 6. SW_Side_SKRT (ALPS SKRTLAE010 / C110293 side-push SMD tactile switch, 2 guide pegs)
     g_sw = _poly([(-2.54, 1.27), (2.54, 2.54)]) + _poly([(-2.54, -2.54), (2.54, -2.54)])
     pins = [
         ("1", "A", "passive", -7.62, 1.27, 0),
         ("2", "B", "passive", 7.62, 1.27, 180),
-        ("3", "SH", "passive", 7.62, -2.54, 180),
-        ("4", "SH", "passive", -7.62, -2.54, 0),
+        ("MP", "SH", "passive", 7.62, -2.54, 180),
     ]
     out.append(_symbol(
-        "SW_Side_TS24CA", "SW", "TS24CA",
-        "SHOU HAN TS24CA right-angle SMD tactile push button (1=A, 2=B, 3/4=shield)",
-        "ppa:SW_Push_Side_TS24CA",
+        "SW_Side_SKRT", "SW", "SKRTLAE010",
+        "ALPS SKRTLAE010 side-push SMD tactile switch, 4.5 x 3.4 x 3.3 mm, 1.6 N, guide pegs (1=A, 2=B, MP=shell)",
+        "ppa:SW_Push_Side_SKRTLAE010",
         (-5.08, -3.81, 5.08, 3.81), pins, g_sw,
     ))
 
@@ -331,12 +330,17 @@ def fp_lcd_fpc_13p():
         fp.Add(s)
     # Placement guide on silk (lands on B.SilkS): 1.14" glass outline (kept 0.35 mm inside the board edge),
     # FPC tail up to the pads, corner marks of the visible area, ticks where the 0.96" glass ends
-    _rect(fp, pcbnew.F_SilkS, -46.00, -8.45, -15.40, 8.45, 0.15)
+    # (on the board's button edge, local -y once J4 is flipped onto B.Cu, the short edges stop 2.15 mm in and the
+    # corner marks are left out: the side buttons' guide-peg holes come through the board there)
+    for sy in (-8.45, 8.45):
+        _line(fp, pcbnew.F_SilkS, -46.00, sy, -15.40, sy, 0.15)
+    for sx in (-46.00, -15.40):
+        _line(fp, pcbnew.F_SilkS, sx, 8.45, sx, 6.30, 0.15)
     for sy in (-6.20, 6.20):
         _line(fp, pcbnew.F_SilkS, -15.40, sy, -2.10, sy, 0.15)
     ax0, ax1, ay = -44.60, -19.69, 7.43
     for cx, dx in ((ax0, 1.5), (ax1, -1.5)):
-        for cy, dy in ((-ay, 1.5), (ay, -1.5)):
+        for cy, dy in ((ay, -1.5),):
             _line(fp, pcbnew.F_SilkS, cx, cy, cx + dx, cy, 0.12)
             _line(fp, pcbnew.F_SilkS, cx, cy, cx, cy + dy, 0.12)
     for sy in (-1, 1):
@@ -360,26 +364,6 @@ def fp_lcd_fpc_13p():
     _rect(fp, pcbnew.F_CrtYd, -1.75, -4.65, 1.75, 4.65, 0.05)
     fp.Reference().SetPosition(_v(2.8, 0.0))
     fp.Value().SetPosition(_v(-30.0, 0.0))
-    return fp
-
-
-def fp_sw_ts24ca():
-    """SHOU HAN TS24CA (C393942) 4.7x3.5x1.9 mm pure-SMD side-actuated tactile switch (plunger faces -Y at rot=0)."""
-    fp = _new_fp(
-        "SW_Push_Side_TS24CA",
-        "SHOU HAN TS24CA right-angle SMD tactile push button (LCSC C393942)",
-    )
-    _smd(fp, 1, -1.700, 0.975, 0.600, 1.200, ratio=0.1)
-    _smd(fp, 2, 1.700, 0.975, 0.600, 1.200, ratio=0.1)
-    _smd(fp, 3, 2.125, -0.975, 1.050, 1.300, ratio=0.1)
-    _smd(fp, 4, -2.125, -0.975, 1.050, 1.300, ratio=0.1)
-    _rect(fp, pcbnew.F_Fab, -2.275, -1.225, 2.275, 1.075, 0.10)
-    _rect(fp, pcbnew.F_Fab, -1.000, -2.425, 1.000, -1.225, 0.10)  # plunger
-    _line(fp, pcbnew.F_SilkS, -1.10, 1.25, 1.10, 1.25, 0.12)
-    _line(fp, pcbnew.F_SilkS, -1.10, 0.70, -1.10, 1.25, 0.12)  # pin 1 tick
-    _rect(fp, pcbnew.F_CrtYd, -2.90, -2.55, 2.90, 1.80, 0.05)
-    fp.Reference().SetPosition(_v(0, 2.5))
-    fp.Value().SetPosition(_v(0, -3.1))
     return fp
 
 
@@ -438,6 +422,26 @@ def fp_nose_wago2060_kf381_probe():
     return fp
 
 
+def fp_sw_skrt():
+    """ALPS SKRTLAE010 (C110293) side-push switch: KiCad's land pattern with the pads trimmed on the guide-peg side,
+    so each keeps 0.25 mm from the 0.9 mm peg holes (KiCad's keeps 0.075 mm at the signal pads and 0.15 mm at the
+    shell tabs, under JLC's hole-to-copper minimum). Plunger +y at rot 0; the shell tabs end 1.5 mm in front."""
+    lib = os.path.join(os.environ.get("KICAD10_FOOTPRINT_DIR", "/usr/share/kicad/footprints"), "Button_Switch_SMD.pretty")
+    fp = pcbnew.FootprintLoad(lib, "SW_Push_1P1T-MP_NO_Horizontal_Alps_SKRTLAE010")
+    fp.SetFPID(pcbnew.LIB_ID("ppa", "SW_Push_Side_SKRTLAE010"))
+    fp.Value().SetText("SW_Push_Side_SKRTLAE010")
+    for p in fp.Pads():
+        x, y = pcbnew.ToMM(p.GetPosition().x), pcbnew.ToMM(p.GetPosition().y)
+        if p.GetNumber() == "1":                     # outer signal pads: 0.75 -> 0.55 wide, inner edge kept
+            sx = 1.0 if x > 0 else -1.0
+            p.SetSize(pcbnew.PADSTACK.ALL_LAYERS, _v(0.55, 1.8))
+            p.SetPosition(_v(x - sx * 0.10, y))
+        elif p.GetNumber() == "MP":                  # shell tabs: 0.9 -> 0.75 deep, front edge kept
+            p.SetSize(pcbnew.PADSTACK.ALL_LAYERS, _v(1.3, 0.75))
+            p.SetPosition(_v(x, y + 0.075))
+    return fp
+
+
 def fp_jz100():
     """Knowles Voltronics JZ100 trimmer capacitor (5.5 mm outer span, 2.0 mm gap, 4.0 mm pad height)."""
     fp = _new_fp(
@@ -481,7 +485,7 @@ def main():
         shutil.rmtree(PRETTY)
     PRETTY.mkdir()
     io = pcbnew.PCB_IO_KICAD_SEXPR()
-    for f in (fp_lcd_fpc_13p(), fp_sw_ts24ca(), fp_nose_wago2060_kf381_probe(), fp_jz100(), fp_led_xl3806()):
+    for f in (fp_lcd_fpc_13p(), fp_sw_skrt(), fp_nose_wago2060_kf381_probe(), fp_jz100(), fp_led_xl3806()):
         io.FootprintSave(str(PRETTY), f)
     print("wrote", SYM, "and", sorted(os.listdir(PRETTY)))
 

@@ -28,10 +28,12 @@ PCB = {
     "afe_cutout_x": (1.0, 26.2),         # Layer-2/3 pour keepout under nose & 1 MOhm HV dividers
     "afe_cutout_y": (-6.0, 6.0),
     "mount_hole_front_xy": (29.0, 0.0),  # Unplated 2.2 mm M2 NPTH mounting hole #1 (front waist)
-    "btn_ask_ai_xy": (34.0, 6.8),        # Side-actuated TS24CA #1 (KiCad +Y edge, plunger out +Y)
-    "btn_mode_xy": (42.5, 6.8),          # Side-actuated TS24CA #2 (Mode / BOOTSEL)
-    "btn_up_xy": (51.0, 6.8),            # Side-actuated TS24CA #3 (Up / +)
-    "btn_down_xy": (59.5, 6.8),          # Side-actuated TS24CA #4 (Down / -)
+    # ALPS SKRTLAE010 side-push switches at the KiCad +Y edge, plunger out +Y: the front shell tabs end 1.5 mm
+    # in front of the footprint origin, so y = 8.8 - 0.3 (copper to edge) - 1.5 = 7.0; plunger tip 9.04
+    "btn_ask_ai_xy": (34.0, 7.0),        # #1 Ask AI
+    "btn_mode_xy": (42.5, 7.0),          # #2 Mode / BOOTSEL
+    "btn_up_xy": (51.0, 7.0),            # #3 Up / +
+    "btn_down_xy": (59.5, 7.0),          # #4 Down / -
     "lcd_side": "B",                     # 1.14"/0.96" 13P solder-on LCD mounted flat on B.Cu
     "lcd_glass_x": (32.0, 63.0),         # 1.14" 135x240 glass 17.60 x 31.00 x 1.60 mm (0.96" sits 35.05..63.0)
     "lcd_glass_width": 17.60,            # exact match to PCB main body width

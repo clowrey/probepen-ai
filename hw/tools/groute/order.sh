@@ -14,7 +14,7 @@ for g in $(echo $ORD | grep -o .); do
     B) KO="62 -9 102 0.5 84 0.5 102 2.5" "$D"/step.sh $prev.kicad_pcb $out.kicad_pcb "$O" "$OC" BTN_UP_N RUN_N ;;
     K) "$D"/step.sh $prev.kicad_pcb $out.kicad_pcb "$O" "$OC" BTN_ASK_AI_N ;;
     A) "$D"/step.sh $prev.kicad_pcb $out.kicad_pcb "$O" "$OC" ADC_S1 ADC_S2 ;;
-    G) KO="62 0.5 92 9" "$D"/step.sh $prev.kicad_pcb $out.kicad_pcb "$O" "$OC" CH1_GAIN_LO CH2_GAIN_LO ADC_S1 ADC_S2 ;;
+    G) KO="62 0.5 92 9" "$D"/step.sh $prev.kicad_pcb $out.kicad_pcb "$O" "$OC" CH1_GAIN_LO CH2_GAIN_LO ADC_S1 ADC_S2 CH1_RNG_DIV CH1_RNG_X3 CH2_RNG_DIV CH2_RNG_X3 CH1_OFS_PWM CH2_OFS_PWM ;;
     D) "$D"/step.sh $prev.kicad_pcb $out.kicad_pcb "$O" "$OC" QSPI_SS_N BOOT_KEY LCD_BLK_GATE_N LCD_BLK_SW LCD_LEDA BTN_ASK_AI_N ;;
     L) "$D"/step.sh $prev.kicad_pcb $out.kicad_pcb "$O" "$OC" LCD_SCK LCD_MOSI LCD_CS_N LCD_DC LCD_RST_N ;;
     P) "$D"/step.sh $prev.kicad_pcb $out.kicad_pcb "$O" "$OC" POD_CH0 POD_CH1 POD_CH2 POD_CH3 POD_CH0_RAW POD_CH1_RAW POD_CH2_RAW POD_CH3_RAW +3V3_POD ;;

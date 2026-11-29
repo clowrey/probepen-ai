@@ -494,10 +494,10 @@ COMPONENTS: list[Comp] = [
     C("C58", "c_1u_0402", {"1": "+3V3_DIG", "2": "GND"}, block="lcd"),
 
     # ---- User Interface: 4x side buttons + 2x front XL-3806UWC worklight LEDs (ui) --------
-    C("SW1", "button", {"1": "BTN_ASK_AI_N", "2": "GND", "3": "GND", "4": "GND"}, value="ASK_AI", block="ui"),
-    C("SW2", "button", {"1": "BTN_MODE_N", "2": "GND", "3": "GND", "4": "GND"}, value="MODE", block="ui"),
-    C("SW3", "button", {"1": "BTN_UP_N", "2": "GND", "3": "GND", "4": "GND"}, value="UP", block="ui"),
-    C("SW4", "button", {"1": "BTN_DOWN_N", "2": "GND", "3": "GND", "4": "GND"}, value="DOWN", block="ui"),
+    C("SW1", "button", {"1": "BTN_ASK_AI_N", "2": "GND", "MP": "GND"}, value="ASK_AI", block="ui"),
+    C("SW2", "button", {"1": "BTN_MODE_N", "2": "GND", "MP": "GND"}, value="MODE", block="ui"),
+    C("SW3", "button", {"1": "BTN_UP_N", "2": "GND", "MP": "GND"}, value="UP", block="ui"),
+    C("SW4", "button", {"1": "BTN_DOWN_N", "2": "GND", "MP": "GND"}, value="DOWN", block="ui"),
     # Always-on DC white worklight LEDs on B.Cu nose tip (220R ~8-9 mA each; DNP hand-solder).
     # They are fed from the filtered analog 5 V and return to AGND: a constant current, so no
     # digital supply or ground has to run under the high-impedance input section.
