@@ -68,64 +68,102 @@ def test_rp2354b_pin_completeness():
     assert len(iovdd_caps) == 4  # Consolidated 4-layer plane decoupling across U1 edges
 
 
+def _val(ref):
+    """A resistor's or capacitor's value in ohms / farads from the catalogue text (e.g. '1.5k 1%', '12pF C0G')."""
+    v = PARTS[design.comp(ref).part].value.split()[0]
+    mult = {"R": 1, "k": 1e3, "M": 1e6, "pF": 1e-12, "nF": 1e-9, "uF": 1e-6}
+    for suf, f in mult.items():
+        if v.endswith(suf):
+            return float(v[: -len(suf)]) * f
+    raise AssertionError(v)
+
+
 def test_reference_string_math():
-    """REF_MID (gain-stage pivot and ADC ~AINx) equals the dividers' resting voltage to within 1 mV."""
-    r_up, r_dn, r_tip = 100.0e3, 51.0e3, 940.0e3
-    r_par = r_dn * r_tip / (r_dn + r_tip)
-    v_rest = 3.000 * r_par / (r_up + r_par)
-    v_mid = 3.000 * 1.0e3 / (2.0e3 + 33.0 + 33.0 + 1.0e3)
-    assert abs(v_mid - v_rest) < 1.0e-3
-    assert PARTS[design.comp("R7").part].value == "2k 1%"
-    assert PARTS[design.comp("R7B").part].value == "33R"
-    assert PARTS[design.comp("R7C").part].value == "33R"
-    assert PARTS[design.comp("R8").part].value == "1k"
+    """REF_SET = 0.9785 V, buffered by U7A onto REF_MID_DRV (milliamp loads) and through 22R onto REF_MID."""
+    v_set = 3.000 * _val("R8") / (_val("R7") + _val("R7B") + _val("R7C") + _val("R8"))
+    assert abs(v_set - 0.9785) < 1e-3
     assert design.pin_net("R7", "1") == "+3V0_REF"
-    assert design.pin_net("R7C", "2") == "REF_MID"
-    assert design.pin_net("R8", "1") == "REF_MID"
-    assert design.pin_net("R8", "2") == "AGND"
-    # local decoupling at both ADC inverting inputs and at the gain stage
-    for cap in ("C36", "C37A", "C37B"):
+    assert design.pin_net("R7C", "2") == "REF_SET" and design.pin_net("R8", "1") == "REF_SET"
+    assert set(design.comp("C36").pins.values()) == {"REF_SET", "AGND"}
+    # U7A is a follower of REF_SET; U7B is tied off as a follower of REF_MID
+    assert design.comp("U7").pins == {
+        "1": "REF_MID_DRV", "2": "REF_MID_DRV", "3": "REF_SET", "4": "AGND",
+        "5": "REF_MID", "6": "REFBUF_B", "7": "REFBUF_B", "8": "+3V3_ANA",
+    }
+    assert design.comp("R33").pins == {"1": "REF_MID_DRV", "2": "REF_MID"} and _val("R33") == 22
+    for cap in ("C37A", "C37B"):
         assert set(design.comp(cap).pins.values()) == {"REF_MID", "AGND"}
+    # nothing that draws more than microamps hangs on REF_MID: only the divider legs, the leg-A switches and
+    # the ADC's ~AINx pins (high impedance); U3's gain resistors return to REF_MID_DRV
+    loads = {(r, p) for r, p in design.NETS["REF_MID"]}
+    allowed = {"R26", "R26B", "R33", "C37A", "C37B", "U2", "U7", "U8", "U11", "TP_REFM"}
+    assert {r for r, _ in loads} <= allowed, {r for r, _ in loads} - allowed
+    assert design.pin_net("U8", "5") == "REF_MID_DRV" and design.pin_net("U11", "5") == "REF_MID_DRV"
 
 
-def test_afe_gain_and_single_supply_math():
-    # Single-supply level-shifted divider: R1+R2=940k, R_up=100k (+3V0_REF), R_dn=51k (AGND)
-    r_up, r_dn = 100.0, 51.0
-    r_th = (r_up * r_dn) / (r_up + r_dn)
-    div_ratio = r_th / (940.0 + r_th)
-    r_par_940 = (r_dn * 940.0) / (r_dn + 940.0)
-    v0 = 3.000 * r_par_940 / (r_up + r_par_940)
-    assert 0.96 <= v0 <= 1.00
+def _ranges():
+    """All eight hardware ranges as (V/div at the tip, divider ratio, U3 gain, U4 gain), from part values."""
+    r_top = _val("R1") + _val("R2")
+    leg_c, leg_a = _val("R26"), _val("R27")
+    ratio_c = (r_top + leg_c) / leg_c
+    leg_ca = leg_c * leg_a / (leg_c + leg_a)
+    ratio_ca = (r_top + leg_ca) / leg_ca
+    ron = 7.0                                   # 74LVC2G66 at 3.3 V, 6..9 R
+    u3 = (1.0, 1.0 + _val("R28") / (_val("R29") + ron))
+    rf, rg, rlo = _val("R5A"), _val("R4A"), _val("R6A")
+    u4 = (rf / rg, (rf * (rlo + ron) / (rf + rlo + ron)) / rg)
+    out = []
+    for ratio in (ratio_c, ratio_ca):
+        for g3 in u3:
+            for g4 in u4:
+                out.append((0.128 / (g3 * g4 / ratio), ratio, g3, g4))
+    return sorted(out)
 
-    # 2 gain ranges via inverting RS8752XM (Rg=510R, Rf_hi=1.5k) + 74LVC2G66DP (Ron=6R, Rf_lo=330R)
-    g_hi = 1500.0 / 510.0
-    rf_lo_eff = (1500.0 * (330.0 + 6.0)) / (1500.0 + 330.0 + 6.0)
-    g_lo = rf_lo_eff / 510.0
-    v_fs_lo = 0.512 / g_lo / div_ratio
-    v_fs_hi = 0.512 / g_hi / div_ratio
-    assert 26.0 <= v_fs_lo <= 28.5
-    assert 4.7 <= v_fs_hi <= 5.3
 
-    # The input buffer (RS8752, 3.3 V supply) accepts 0.05..2.2 V. Both claimed ranges must fit:
-    # +/-5 V on the high range and +/-26 V on the low range.
-    for v_tip in (-26.0, -5.0, 5.0, 26.0):
-        assert 0.05 <= v0 + v_tip * div_ratio <= 2.2, v_tip
-    # 0 V at the tip lands within 2 ADC codes of mid-scale on the high range (4 mV per code)
-    v_mid = 3.000 * 1.0 / (2.0 + 0.033 + 0.033 + 1.0)
-    assert abs((v_mid - v0) * g_hi) < 0.008
+def test_afe_ranges():
+    rs = _ranges()
+    vdiv = [r[0] for r in rs]
+    # eight ranges from about 40 mV/div to about 7.5 V/div, no step wider than 3.3x (digital zoom covers it)
+    assert 0.035 < vdiv[0] < 0.045 and 7.0 < vdiv[-1] < 8.0, vdiv
+    assert len(set(round(v, 4) for v in vdiv)) == 8
+    assert max(b / a for a, b in zip(vdiv, vdiv[1:])) < 3.3, vdiv
+    # divider: /3.00 with leg C alone, about /31.5 with leg A switched in
+    assert abs(rs[0][1] - 3.0) < 0.01
+    assert 30.0 < max(r[1] for r in rs) < 33.0
+    # usable screen on every range: the input buffer takes 0.05..2.2 V and U3's output swings 0.05..3.25 V
+    # around REF_MID. One range (/3, x3.25, x0.538 = 0.22 V/div) reaches U3's lower limit 0.1 div before the
+    # bottom of the screen; every range keeps at least 3.8 of its 4 divisions each side of zero.
+    v0 = 0.9785
+    for v, ratio, g3, _ in rs:
+        lo_node = max(0.05, v0 + (0.05 - v0) / g3)
+        hi_node = min(2.2, v0 + (3.25 - v0) / g3)
+        div_neg = (v0 - lo_node) * ratio / v
+        div_pos = (hi_node - v0) * ratio / v
+        assert min(div_neg, 4.0) >= 3.8 and min(div_pos, 4.0) >= 3.8, (v, div_neg, div_pos)
+    # divider legs return to REF_MID, so 0 V at the tip rests exactly at mid-scale
+    for ch, legc, lega in (("CH1", "R26", "U8"), ("CH2", "R26B", "U11")):
+        assert design.comp(legc).pins == {"1": f"{ch}_VDIV", "2": "REF_MID"}
+        assert design.pin_net(lega, "1") == f"{ch}_LEGA" and design.pin_net(lega, "2") == "REF_MID"
 
-    for rup, rdn, rg, rf, rlo in (
-        ("R3U", "R3", "R4A", "R5A", "R6A"),
-        ("R3UB", "R3B", "R4B", "R5B", "R6B"),
-    ):
-        assert PARTS[design.comp(rup).part].value == "100k"
-        assert PARTS[design.comp(rdn).part].value == "51k 1%"
-        assert PARTS[design.comp(rg).part].value == "510R 1%"
-        assert PARTS[design.comp(rf).part].value == "1.5k 1%"
-        assert PARTS[design.comp(rlo).part].value == "330R 1%"
-    assert design.comp("CT1").dnp is True
-    assert design.comp("CT2").dnp is True
-    # Single-supply clamps to AGND / +3V3_ANA, and AD9288 ~AINx tied to REF_MID
+
+def test_afe_compensation_and_parts():
+    for sfx in ("", "B"):
+        # top capacitor: two 12 pF in series across the two 470k
+        assert PARTS[design.comp(f"C32{sfx}").part].value.startswith("12pF")
+        assert PARTS[design.comp(f"C35{sfx}").part].value.startswith("12pF")
+        c_top = 1 / (1 / _val(f"C32{sfx}") + 1 / _val(f"C35{sfx}"))
+        r_top = _val(f"R1{sfx}") + _val(f"R2{sfx}")
+        # leg A's capacitors set the /31.5 state's compensation: within 25 % of ideal with ~6 pF of stray
+        leg = 1 / (1 / _val(f"R26{sfx}") + 1 / _val(f"R27{sfx}"))
+        c_need = c_top * r_top / leg
+        c_have = _val(f"C45{sfx}") + _val(f"C48{sfx}") + _val(f"C43{sfx}") + 6e-12
+        assert abs(c_have / c_need - 1) < 0.25, (c_have, c_need)
+        assert design.comp(f"C50{sfx}").dnp, "tuning pad beside leg A stays DNP"
+        # offset pivot: PWM x R32 / (R30 + R31 + R32) covers REF_MID with room either side
+        k = _val(f"R32{sfx}") / (_val(f"R30{sfx}") + _val(f"R31{sfx}") + _val(f"R32{sfx}"))
+        assert 1.9 < 3.3 * k < 2.3
+    assert design.comp("CT1").dnp and design.comp("CT2").dnp
+    assert design.comp("C40A").dnp and design.comp("C40B").dnp
     assert design.comp("D4").pins == {"1": "AGND", "2": "+3V3_ANA", "3": "CH1_VDIV"}
     assert design.comp("D4B").pins == {"1": "AGND", "2": "+3V3_ANA", "3": "CH2_VDIV"}
     assert design.pin_net("U2", "3") == "REF_MID"
@@ -209,13 +247,18 @@ def test_power_rails_have_sources_and_test_pads():
 
 def test_rs8752_and_74lvc2g66_pinouts():
     assert design.comp("U3").pins == {
-        "1": "CH1_VBUF", "2": "CH1_VBUF", "3": "CH1_VDIV", "4": "AGND",
-        "5": "CH2_VDIV", "6": "CH2_VBUF", "7": "CH2_VBUF", "8": "+3V3_ANA",
+        "1": "CH1_VBUF", "2": "CH1_FB", "3": "CH1_VDIV", "4": "AGND",
+        "5": "CH2_VDIV", "6": "CH2_FB", "7": "CH2_VBUF", "8": "+3V3_ANA",
     }
     assert design.comp("U4").pins == {
-        "1": "CH1_OUT", "2": "CH1_INV", "3": "REF_MID", "4": "AGND",
-        "5": "REF_MID", "6": "CH2_INV", "7": "CH2_OUT", "8": "+3V3_ANA",
+        "1": "CH1_OUT", "2": "CH1_INV", "3": "CH1_PIVOT", "4": "AGND",
+        "5": "CH2_PIVOT", "6": "CH2_INV", "7": "CH2_OUT", "8": "+3V3_ANA",
     }
+    for sw, ch in (("U8", "CH1"), ("U11", "CH2")):
+        assert design.comp(sw).pins == {
+            "1": f"{ch}_LEGA", "2": "REF_MID", "3": f"{ch}_RNG_X3", "4": "AGND",
+            "5": "REF_MID_DRV", "6": f"{ch}_GSW", "7": f"{ch}_RNG_DIV", "8": "+3V3_ANA",
+        }
     assert design.comp("U6").pins == {
         "1": "CH1_SW_LO", "2": "CH1_OUT", "3": "CH2_GAIN_LO", "4": "AGND",
         "5": "CH2_OUT", "6": "CH2_SW_LO", "7": "CH1_GAIN_LO", "8": "+3V3_ANA",

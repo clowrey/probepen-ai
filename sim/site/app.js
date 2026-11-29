@@ -6,7 +6,7 @@
 const W = 240, H = 135;
 const MODES = ["CH1+2", "CH1", "CH2", "LOGIC", "METER", "DECODE", "AI"];
 const TB_NS = [100, 200, 500, 1e3, 2e3, 5e3, 1e4, 2e4, 5e4, 1e5, 2e5, 5e5, 1e6, 2e6, 5e6, 1e7, 2e7, 5e7];
-const GAIN = [9.803, 53.56];                      // tip volts per ADC volt, +-5 V and +-26 V ranges
+const GAIN = [10.71, 58.50];                      // tip volts per ADC volt, +-5.5 V and +-29 V ranges
 const LSB = GAIN.map((g) => (g * 1.024) / 256);   // volts per code
 const SIG_KINDS = [
   ["Grounded (0 V)", 0], ["DC", 1], ["Sine", 2], ["Square", 3], ["Triangle", 4], ["Sawtooth", 5],
@@ -184,7 +184,7 @@ const PRESETS = [
     dec: { proto: "UART", src: 1, rate: "1M" },
   },
   {
-    name: "12 V PWM", note: "CH1: 12 V, 20 kHz, 30 % duty motor PWM. Auto-range moves CH1 to the ±26 V range (214 mV per step). Press MODE until METER: DC level, AC RMS, and the pulse widths (+W 15 µs, −W 35 µs, duty 30 %).",
+    name: "12 V PWM", note: "CH1: 12 V, 20 kHz, 30 % duty motor PWM. Auto-range moves CH1 to the ±29 V range (234 mV per step). Press MODE until METER: DC level, AC RMS, and the pulse widths (+W 15 µs, −W 35 µs, duty 30 %).",
     sig: [{ kind: 6, vpp: 12, offset: 0, freq: 20e3, duty: 0.3, noise: 0.03 }, { kind: 0 }],
     cmds: ["MODE 1", "GAIN 0", "TB 7", "TRIG 150", "RUN 1"],
   },
@@ -199,7 +199,7 @@ const PRESETS = [
     cmds: ["MODE 0", "GAIN 1", "TB 13", "TRIG 150", "RUN 1"],
   },
   {
-    name: "Over-range", note: "CH1: a ±35 V sine, beyond the ±26 V limit of the input buffer: the tops clip flat. Keep real inputs inside ±26 V.",
+    name: "Over-range", note: "CH1: a ±35 V sine, beyond the ±29 V limit of the input buffer: the tops clip flat. Keep real inputs inside ±29 V.",
     sig: [{ kind: 2, vpp: 70, offset: 0, freq: 1e3, noise: 0.05 }, { kind: 0 }],
     cmds: ["MODE 1", "GAIN 0", "TB 11", "TRIG 128", "RUN 1"],
   },
@@ -338,7 +338,7 @@ function applyPreset(i) {
 function updateNow() {
   const s = info();
   const scope = s.mode !== "LOGIC" && s.mode !== "METER";
-  const rng = (r) => (r ? "±26 V (214 mV/step)" : "±5 V (39 mV/step)");
+  const rng = (r) => (r ? "±29 V (234 mV/step)" : "±5.5 V (43 mV/step)");
   const trigV = (s.trig_level - 128) * LSB[s.range[s.trig_src]];
   decodeStats(s);
   if (s.decoding) {
@@ -1217,7 +1217,7 @@ function showMeas(m) {
     const c = m[k];
     if (!c) return "";
     return `<span class="${cls}"><b class="${cls}">${k}</b> ${eng(c.VPP, "V")} p-p, ${eng(c.VMIN, "V")} to ${eng(c.VMAX, "V")}, ` +
-      `mean ${eng(c.VAVG, "V")}, ${c.F > 0 ? eng(c.F, "Hz") : "no frequency"}, range ${c.RANGE === "10X" ? "±26 V" : "±5 V"}, DC ${eng(c.DC, "V")}</span>`;
+      `mean ${eng(c.VAVG, "V")}, ${c.F > 0 ? eng(c.F, "Hz") : "no frequency"}, range ${c.RANGE === "10X" ? "±29 V" : "±5.5 V"}, DC ${eng(c.DC, "V")}</span>`;
   };
   $("meas").innerHTML = ch("CH1", "c1") + ch("CH2", "c2") +
     `<span>${eng(m.FS, "S/s")}, ${tbLabel(m.TB)}, trigger ${m.TRIG === "YES" ? "found" : "not found"}${m.OVR === "YES" ? ", OVERRUN" : ""}</span>`;

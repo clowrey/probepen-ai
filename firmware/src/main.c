@@ -28,6 +28,7 @@
 #include "hardware/gpio.h"
 #include "hardware/sync.h"
 #include "hardware/pio.h"
+#include "hardware/pwm.h"
 #include "hardware/spi.h"
 #include "pico/stdlib.h"
 #include "pico/stdio/driver.h"
@@ -160,6 +161,21 @@ static void lcd_init_hw(void) {
 
 /* ---- inputs ---------------------------------------------------------------------------------- */
 
+/* Offset pivot of each channel's gain stage: GPIO PWM -> 10k / 100n -> 1k -> CHx_PIVOT (20k to AGND, 100n),
+ * so the pivot is the PWM's mean x 20 / 31. 12-bit at clk_sys / 4096 (36.6 kHz at 150 MHz); the filter's two
+ * poles (159 Hz, 224 Hz) leave well under one ADC count of ripple. OFS_PWM_ZERO puts REF_MID (0.9785 V) on the
+ * pivot: zero offset. */
+#define OFS_PWM_WRAP 4095u
+#define OFS_PWM_ZERO ((uint16_t)(0.9785f / (3.3f * 20.0f / 31.0f) * (float)(OFS_PWM_WRAP + 1u) + 0.5f))
+
+static void ofs_pwm_init(uint pin) {
+    gpio_set_function(pin, GPIO_FUNC_PWM);
+    uint slice = pwm_gpio_to_slice_num(pin);
+    pwm_set_wrap(slice, (uint16_t)OFS_PWM_WRAP);
+    pwm_set_chan_level(slice, pwm_gpio_to_channel(pin), OFS_PWM_ZERO);
+    pwm_set_enabled(slice, true);
+}
+
 static void gpio_out(uint pin, bool level) {
     gpio_init(pin);
     gpio_set_dir(pin, GPIO_OUT);
@@ -179,8 +195,16 @@ static void hal_init(void) {
     stdio_set_translate_crlf(&stdio_usb, false);   /* binary wave frames go out on the same port */
     gpio_out(PIN_ADC_S1, 1);           /* AD9288 S1/S2 = 1/1: both channels running, outputs aligned */
     gpio_out(PIN_ADC_S2, 1);
-    gpio_out(PIN_CH1_GAIN_LO, 1);      /* high = +-25 V range, the safe default */
+    gpio_out(PIN_CH1_GAIN_LO, 1);      /* high = +-29 V range, the safe default */
     gpio_out(PIN_CH2_GAIN_LO, 1);
+    /* Divider leg A on (/31.5) and U3 at x1: the two ranges the firmware drives today. The /3 tap and U3's
+     * x3.25 step (six more ranges) are wired but not used yet. */
+    gpio_out(PIN_CH1_RNG_DIV, 1);
+    gpio_out(PIN_CH2_RNG_DIV, 1);
+    gpio_out(PIN_CH1_RNG_X3, 0);
+    gpio_out(PIN_CH2_RNG_X3, 0);
+    ofs_pwm_init(PIN_CH1_OFS_PWM);
+    ofs_pwm_init(PIN_CH2_OFS_PWM);
     gpio_out(PIN_LCD_BLK_GATE_N, 1);   /* backlight off until the panel is initialised */
     const uint8_t buttons[BTN_COUNT] = {PIN_BTN_ASK_AI_N, PIN_BTN_MODE_N, PIN_BTN_UP_N, PIN_BTN_DOWN_N};
     for (unsigned i = 0u; i < BTN_COUNT; ++i) {

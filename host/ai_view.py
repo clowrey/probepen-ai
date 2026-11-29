@@ -24,7 +24,7 @@ import os
 import urllib.error
 import urllib.request
 
-LSB = {"1X": 9.803 * 1.024 / 256, "10X": 53.56 * 1.024 / 256}   # tip volts per code
+LSB = {"1X": 10.71 * 1.024 / 256, "10X": 58.50 * 1.024 / 256}   # tip volts per code
 TB_NS = [100, 200, 500, 1e3, 2e3, 5e3, 1e4, 2e4, 5e4, 1e5, 2e5, 5e5, 1e6, 2e6, 5e6, 1e7, 2e7, 5e7]
 SURVEY_TB = [2, 6, 10, 14]   # 500 ns, 10 us, 200 us and 5 ms per division
 SURVEY_DEEP = (65536, 25e6)  # then a deep record of both channels: 2.6 ms at 25 MS/s (a CAN frame or two,
@@ -145,7 +145,7 @@ def analyse(snapshots: list[dict]) -> list[dict]:
             rng = (meas.get(name) or {}).get("RANGE", "1X")
             codes = s.get(name.lower()) or []
             feat = channel_features(codes, fs, rng)
-            feat["range"] = "+-26V" if rng == "10X" else "+-5V"
+            feat["range"] = "+-29V" if rng == "10X" else "+-5.5V"
             feat["meter"] = {k: (meas.get(name) or {}).get(k) for k in ("VPP", "F", "VRMS", "DUTY", "DC")}
             entry["channels"][name] = feat
             entry.setdefault("sketch", {})[name] = sketch(codes, rng) if codes else []
@@ -248,7 +248,7 @@ holding it. You get measurements of what its two probe tips touch, taken at seve
 made by simple rules. Decide the single most useful thing to show, and explain it briefly on the pen's
 screen.
 
-The pen: 2 channels, 8-bit, up to 75 MS/s (125 MS/s overclocked), ranges +-5 V (39 mV steps) and +-26 V
+The pen: 2 channels, 8-bit, up to 75 MS/s (125 MS/s overclocked), ranges +-5.5 V (43 mV steps) and +-29 V
 (214 mV steps). Views:
 - scope_dual, scope_ch1, scope_ch2: waveforms; pick timebase_index (0..17 = 100 ns, 200 ns, 500 ns, 1 us,
   2 us, 5 us, 10 us, 20 us, 50 us, 100 us, 200 us, 500 us, 1 ms, 2 ms, 5 ms, 10 ms, 20 ms, 50 ms per

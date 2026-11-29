@@ -10,7 +10,7 @@
  *   A5 5A flags chmask len_lo len_hi idx0 idx1 idx2 idx3 payload[len] crc_lo crc_hi
  *
  *   flags   bit0: samples were lost just before this block (the USB host did not keep up)
- *           bit1 / bit2: CH1 / CH2 on the +-26 V range (else +-5 V)
+ *           bit1 / bit2: CH1 / CH2 on the +-29 V range (else +-5.5 V)
  *   chmask  1 = CH1, 2 = CH2, 3 = both, interleaved CH1, CH2, CH1, CH2 ...
  *   idx     index of the block's first sample since the stream started (gaps show what was lost)
  *   crc     CRC-16/CCITT (0xFFFF start) over everything before it

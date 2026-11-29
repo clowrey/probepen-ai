@@ -296,7 +296,7 @@ static float sig_value(const sig_t *s, double t) {
 /* Component tolerances of this simulated unit: a zero offset at the ADC (after the range switch, as the
  * firmware's CAL assumes), in codes: +1.2 on CH1 and -0.8 on CH2, so +47 / -31 mV on the +-5 V range. */
 static const float FE_OFFSET_CODES[2] = {1.2f, -0.8f};
-#define FE_OFFSET_V(ch, r) (FE_OFFSET_CODES[ch] * (((r) == AFE_RANGE_10X) ? 53.56f : 9.803f) * 1.024f / 256.0f)
+#define FE_OFFSET_V(ch, r) (FE_OFFSET_CODES[ch] * (((r) == AFE_RANGE_10X) ? 58.50f : 10.71f) * 1.024f / 256.0f)
 #define FE_BUFFER_LIMIT_V 26.0f   /* the input buffer's common-mode range, referred to the tip */
 
 /* tip volts -> raw AD9288 code as the PIO reads it (before the firmware flips it: the gain stage
@@ -309,7 +309,7 @@ static uint8_t adc_code(int ch, float v, float *y_state, float alpha) {
         v = -FE_BUFFER_LIMIT_V;
     }
     v += FE_OFFSET_V(ch, r);
-    float gain = (r == AFE_RANGE_10X) ? 53.56f : 9.803f;
+    float gain = (r == AFE_RANGE_10X) ? 58.50f : 10.71f;
     *y_state += alpha * (v - *y_state);
     float code = 128.0f + *y_state / (gain * 1.024f / 256.0f) + 0.35f * gauss();
     long c = lroundf(code);
@@ -463,7 +463,7 @@ static uint16_t dc_raw(int ch, double t) {
         v = -FE_BUFFER_LIMIT_V;
     }
     afe_range_t r = g_app.range[ch];
-    float gain = (r == AFE_RANGE_10X) ? 53.56f : 9.803f;
+    float gain = (r == AFE_RANGE_10X) ? 58.50f : 10.71f;
     float v_pin = 0.978f - (v + FE_OFFSET_V(ch, r)) / gain;   /* the gain stage inverts */
     if (v_pin < 0.0f) {
         v_pin = 0.0f;

@@ -1237,7 +1237,7 @@ static void render_meter(const app_t *app, uint16_t *fb, const palette_t *p) {
         int y = HDR_H + 2 + c * row;
         snprintf(v, sizeof v, "CH%d", c + 1);
         lcd_fb_draw_text_scaled(fb, 2, y, v, 1, p->ch[c]);
-        lcd_fb_draw_text_scaled(fb, 2, y + LCD_GLYPH_H + 1, app->range[c] == AFE_RANGE_10X ? "+-26V" : "+-5V", 1, p->dim);
+        lcd_fb_draw_text_scaled(fb, 2, y + LCD_GLYPH_H + 1, app->range[c] == AFE_RANGE_10X ? "+-29V" : "+-5.5V", 1, p->dim);
         if (volts) {
             if (isfinite(m->dc)) {
                 snprintf(v, sizeof v, fabsf(m->dc) < 9.995f ? "%+.3fV" : "%+.2fV", (double)m->dc);
@@ -1382,7 +1382,7 @@ static void render_stream(const app_t *app, uint16_t *fb, const palette_t *p) {
         if (!(s->chmask & (1u << c))) {
             continue;
         }
-        snprintf(buf, sizeof buf, "CH%d %s", c + 1, app->range[c] == AFE_RANGE_10X ? "+-26V" : "+-5V");
+        snprintf(buf, sizeof buf, "CH%d %s", c + 1, app->range[c] == AFE_RANGE_10X ? "+-29V" : "+-5.5V");
         lcd_fb_draw_text_scaled(fb, 2 + c * ((int)LCD_WIDTH / 2), FOOT_Y, buf, 1, p->ch[c]);
     }
     lcd_fb_draw_text_scaled(fb, 2, FOOT_Y + LCD_GLYPH_H + 1, "any button: stop", 1, p->dim);

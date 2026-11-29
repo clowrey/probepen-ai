@@ -14,7 +14,7 @@ enum {
     ST_CAN_AFTER,       /* CRC done: CRC delimiter, ACK, EOF until the bus is idle */
 };
 
-#define MIN_SPAN_CODES 12   /* above the noise of a quiet line; a 3.3 V UART on the +-26 V range is 15 */
+#define MIN_SPAN_CODES 12   /* above the noise of a quiet line; a 3.3 V UART on the +-29 V range is 14 */
 #define CHUNK 256u
 
 /* ---- CRCs (shift register as in ISO 11898-1: the register is the CRC sequence) ------------------ */

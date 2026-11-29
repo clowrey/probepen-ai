@@ -95,7 +95,7 @@ def main() -> None:
     arrow([(780, 260), (780, 316), (867, 316), (867, 340)], "GPIO0-3", at=(840, 310))
 
     # Firmware + case strip
-    box(16, 424, 356, 56, ["Ranges ±26 V and ±5 V, USB-ground referenced", "LED1/LED2 front work-lights on the nose"], AFE_BOX)
+    box(16, 424, 356, 56, ["Ranges ±29 V and ±5.5 V (8 in hardware), USB-ground referenced", "LED1/LED2 front work-lights on the nose"], AFE_BOX)
     box(436, 424, 512, 56, ["C11 firmware: PIO + DMA capture, trigger, auto-range, LCD UI, USB CDC", "build123d two-piece pen case, M2 screws self-tap into the plastic"], DIG_BOX)
 
     svg = (

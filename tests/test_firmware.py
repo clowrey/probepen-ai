@@ -164,7 +164,7 @@ def test_afe_calibration_and_autorange(core_lib):
     code_rt = core_lib.afe_volts_to_code(cal_buf, 0, 1.25)
     assert abs(core_lib.afe_code_to_volts(cal_buf, 0, code_rt) - 1.25) < 0.01
 
-    assert core_lib.afe_autorange_select(0, 4.8, False) == 1
+    assert core_lib.afe_autorange_select(0, 5.0, False) == 1      # up above 90 % of +-5.48 V
     assert core_lib.afe_autorange_select(0, 4.0, False) == 0
     assert core_lib.afe_autorange_select(0, 0.5, True) == 1
     assert core_lib.afe_autorange_select(1, 4.0, False) == 1      # hysteresis
@@ -173,8 +173,8 @@ def test_afe_calibration_and_autorange(core_lib):
 
 def test_afe_scale_matches_front_end_resistors(core_lib):
     """Full scale from the divider and gain-stage resistor values in hw/design.py (as in test_design)."""
-    r_th = 100.0 * 51.0 / 151.0
-    div = r_th / (940.0 + r_th)
+    r_leg = 470.0 * 33.0 / 503.0            # leg C (470k) || leg A (33k, switched in): the /31.5 tap
+    div = r_leg / (940.0 + r_leg)
     g_hi = 1500.0 / 510.0
     g_lo = (1500.0 * 336.0 / 1836.0) / 510.0
     cal = (ctypes.c_float * 7)()
@@ -183,7 +183,7 @@ def test_afe_scale_matches_front_end_resistors(core_lib):
     fs_lo = core_lib.afe_code_to_volts(cal, 1, 255) - core_lib.afe_code_to_volts(cal, 1, 128)
     assert abs(fs_hi - 127 / 256 * 1.024 / (g_hi * div)) < 0.01
     assert abs(fs_lo - 127 / 256 * 1.024 / (g_lo * div)) < 0.05
-    assert 4.9 < 0.512 / (g_hi * div) < 5.1
+    assert 5.3 < 0.512 / (g_hi * div) < 5.7
 
     # DC sense reads the inverting gain stage's output: below REF_MID means a positive tip
     core_lib.afe_dc_sense_to_volts.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint16]
@@ -481,7 +481,7 @@ def test_calibration_record_round_trip(core_lib):
 
     # a version 1 record (one set for both channels, from older firmware) loads into both channels
     import struct
-    v1 = [3.0, 0.978, 0.978, 9.803, 0.05, 53.56, 0.0]
+    v1 = [3.0, 0.978, 0.978, 10.71, 0.05, 58.50, 0.0]
     body = struct.pack("<IHH7f", 0x50504341, 1, 7, *v1)
     crc = 0xFFFF
     for b in body:

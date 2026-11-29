@@ -29,7 +29,7 @@ local copy of the page (see [AI mode](#ai-mode)), since it needs an API key on y
 |---|---|
 | **MCU** | RP2354B (QFN-80, 0.4 mm pitch): dual Cortex-M33 at 150 MHz (or overclocked to 250 MHz, a build option), 2 MB stacked flash, 12 PIO state machines, on-chip 1.1 V core buck (layout copied from the owner's CellKeeper board), 12 MHz Abracon ABM8-272-T3 crystal (the one Raspberry Pi tuned the Pico 2 for: ESR ≤ 50 Ω, 15 pF load caps, 1 kΩ on XOUT) |
 | **Scope ADC** | AD9288 (LQFP-48, hand-soldered, not placed by the assembler): two 8-bit channels, read by one PIO program as one 32-bit word per sample, clocked by PIO side-set at up to 75 MSPS (150 MHz / 2 / integer divider, set by the timebase), or 125 MSPS in the 250 MHz build. Both buses are read by the instruction that raises the encode clock: after the GPIO synchronizer's two cycles, that samples them 13.3 ns before the edge, while they are steady at every divider. The ADC is never clocked below 1 MS/s, its rated minimum: slower rates keep it converting at 1 MS/s or more and read one conversion in m |
-| **Front end** | Per channel: 940 kΩ (2 × 470 kΩ, each bridged by 2.2 pF: 1.1 pF in all, 100 V) into a 100 kΩ / 51 kΩ divider biased from the 3.000 V reference (rests at 0.978 V), BAV199 clamp, RS8752 buffer, RS8752 inverting gain stage pivoting on REF_MID (0.978 V), 74LVC2G66 gain switch. High range about ±5 V, low range about ±26 V |
+| **Front end** | Per channel: 940 kΩ (2 × 470 kΩ, each bridged by 12 pF: 6 pF in all, 100 V) over two legs to REF_MID: 470 kΩ always (÷3) and 33 kΩ switched in by a 74LVC2G66 (÷31.5); BAV199 clamp; RS8752 buffer switchable ×1 / ×3.25; RS8752 inverting gain stage ×2.94 / ×0.538 (74LVC2G66) pivoting on a PWM-set offset; REF_MID (0.978 V) buffered by a third RS8752. Eight hardware ranges, 40 mV/div to 7.5 V/div; the firmware uses two of them so far: about ±5.5 V and ±29 V |
 | **References and supplies** | REF3030 (3.000 V), two RT9013-33 LDOs (`+3V3_DIG`, and `+3V3_ANA` behind a 600 Ω ferrite); the analog ground island joins digital ground at one 0 Ω link (R16) |
 | **Logic pod** | 6-pin JST-SH side connector on GPIO0..3 (the 5 V tolerant pins, while the pen is powered), 1 kΩ in each line, PTC-fused 3.3 V out, SRV05-4 ESD with its VP pin open (tied to VBUS, a live target would power the unplugged pen through it) |
 | **Display and buttons** | 1.14" 135 × 240 ST7789V IPS LCD (Wisevision N114-2413THBIG01-H13, LCSC C2890618), its 13-pin 0.7 mm flex soldered to pads on the bottom side (SPI1), AO3401A backlight switch; four side-actuated buttons (ASK, MODE/BOOTSEL, UP, DOWN); two front white work-light LEDs |
@@ -45,8 +45,8 @@ firmware change but no hardware change.
 | | |
 |---|---|
 | **Channels** | 2, sampled at the same instant (both AD9288 encode pins are driven from one MCU clock pin) |
-| **Resolution** | 8 bits. One step is 39 mV on the ±5 V range and 214 mV on the ±26 V range |
-| **Ranges** | ±5.0 V (high gain) and about ±26 V (low gain), chosen per channel, automatically or fixed. Auto-range switches up at 90 % of ±5 V or when the ADC reports over-range, and back down below 70 % |
+| **Resolution** | 8 bits. One step is 43 mV on the ±5.5 V range and 234 mV on the ±29 V range |
+| **Ranges** | ±5.5 V (high gain) and about ±29 V (low gain), chosen per channel, automatically or fixed. Auto-range switches up at 90 % of ±5.5 V or when the ADC reports over-range, and back down below 70 % |
 | **Input** | About 975 kΩ, DC coupled. The divider is compensated: 1.1 pF over 22 pF, plus the clamp, buffer and pads (about 5 pF), plus an optional 2–10 pF trimmer (`CT1`/`CT2`, on the bottom). The trimmer only adds capacitance; fit it and set it for a flat square wave |
 | **Bandwidth** | About 25 MHz expected: the 31 MHz anti-alias filter (51 Ω × 100 pF) in front of the ADC together with the gain stage's feedback pole (1.5 kΩ ∥ 2.2 pF, 48 MHz, on the ±5 V range; it was 23 MHz with 4.7 pF). The 250 MHz RS8752 amplifiers are not the limit. Not yet measured |
 | **Maximum sample rate** | 75 MS/s on each channel at once (150 MHz system clock ÷ 2 PIO cycles per sample) |
@@ -57,7 +57,7 @@ firmware change but no hardware change.
 | **Record length (screen)** | 4096 samples per channel per capture (16 KB DMA buffer). Each capture holds about 4 screen widths, used for the trigger search: 512 samples (6.8 µs) at 100 ns/div, 3000 samples (40 µs) at 1 µs/div, about 2000 samples at slower timebases (0.8 ms at 20 µs/div, 0.4 s at 10 ms/div), and 4096 samples (1.7 s) at 50 ms/div |
 | **Deep record** | `DEEP n [ch] [rate]`: one long record at 75 MS/s, or 75 MS/s ÷ an integer: **196,608 samples per channel with both channels (2.62 ms at 75 MS/s), or 393,216 with one (5.24 ms)**. Two PIO state machines run in lockstep, one per 8-bit bus, so each sample takes 1 byte (the screen capture spends a 32-bit word per sample pair). The 384 KB buffer is shared with the stream ring, the capture ring and the LCD framebuffer, since only one of them runs at a time. The firmware finds the trigger in the record, then sends it over USB in the stream's CRC-checked blocks: about 0.4 s for a full record at 1 MB/s. `host/probepen.py PORT deep [N] [CH] [RATE] [OUT]` saves it as CSV. Not yet run on a board |
 | **Trigger** | Software trigger on the captured record: rising or falling edge, on CH1 or CH2, with 3 codes of hysteresis. The trigger point sits a quarter of the way across the screen, so 25 % of the screen is pre-trigger. If no edge is found, the display free-runs (like *Auto*) and the trigger label turns grey |
-| **Trigger level** | Any 8-bit code, 0–255. Holding UP/DOWN moves it 4 codes at a time (157 mV on ±5 V, 0.86 V on ±26 V); the USB command `TRIG n` sets an exact code. It is drawn as a tick on the left edge and shown in volts in the header |
+| **Trigger level** | Any 8-bit code, 0–255. Holding UP/DOWN moves it 4 codes at a time (171 mV on ±5.5 V, 0.94 V on ±29 V); the USB command `TRIG n` sets an exact code. It is drawn as a tick on the left edge and shown in volts in the header |
 | **Trigger timing** | The trigger lands on the first sample past the level, with no interpolation between samples, so the trace can shift by up to one sample period (13.3 ns at 75 MS/s). Captures are taken back to back, and while a frame is being drawn and sent to the LCD (about 15–20 ms per frame, estimated), new edges are not seen. It is a display trigger, not a hardware trigger that catches every event |
 | **Timing accuracy** | Set by the ±30 ppm 12 MHz crystal. The frequency readout averages every crossing in the record, so its error is about one sample period divided by the record's duration |
 | **Voltage accuracy** | Offset: `CAL` with both tips on AGND zeroes both ranges of each channel separately, and the result is stored in flash. Gain: uncalibrated, the result depends on 1 % resistors, the 0.2 % REF3030 and the AD9288's own gain error, so expect a few percent. A two-point gain calibration routine exists (`afe_calibrate_two_point`) but no command is wired to it yet. Linearity is about ±½ LSB typical (AD9288 datasheet) |
@@ -88,7 +88,7 @@ below); the table after that sets out what the hardware allows for the rest.
   `DECODE END RECORDS= ERRORS= LOST= SAMPLES=` at the stop. The pen's screen shows the decoded text.
 - The ADC runs at 8 samples per bit of the fastest phase (4 when that would pass 18.75 MS/s). Two thresholds
   follow the signal's own high and low levels, so no level needs setting (the swing must be at least 12 codes:
-  0.47 V on the ±5 V range, 2.6 V on ±26 V), and the first long quiet run tells which level is idle (a TTL
+  0.51 V on the ±5.5 V range, 2.8 V on ±29 V), and the first long quiet run tells which level is idle (a TTL
   UART idles high, CAN_H and CH1 − CH2 idle low). Only edges cost real work: the time between two edges gives
   a whole number of bits, and the bit clock re-locks on every edge.
 - UART: 8N1, either polarity. CAN: classic and FD, base and extended IDs, destuffing, the bit-rate switch (at
@@ -131,7 +131,7 @@ state machine directly, without the CPU touching each sample.
 | **CAN 2.0** | 125 k–1 Mbit/s | CH1 = CAN_H, CH2 = CAN_L, AGND = bus ground; decode CH1 − CH2 (2 V dominant = 51 codes on ±5 V) | yes, at 4–8 MS/s: every frame | yes |
 | **CAN FD** | arbitration ≤ 1 Mbit/s, data 2, 5 or 8 Mbit/s | same | not at 2 Mbit/s and up: the data phase needs 16 MS/s or more (bursts instead: done) | **yes, up to 8 Mbit/s** (9.4 samples per bit at 75 MS/s; the 31 MHz input filter's 11 ns rise time is well inside a 125 ns bit). A 64-byte frame lasts about 0.2 ms at 5 Mbit/s (15 k samples) and 0.4 ms at 2 Mbit/s: a deep record holds several. The simulator's "CAN FD 500k / 2M" preset shows this |
 | **I²C** | 100 k, 400 k, 1 MHz (Fm+), 3.4 MHz (Hs) | CH1 = SDA, CH2 = SCL; also shows the pull-up rise times | 100–400 kHz yes; 1 MHz probably (about 10 MS/s) | all, including 3.4 MHz (22 samples per bit) |
-| **UART, RS-232, RS-485, LIN** | to 1 Mbaud live, about 10 Mbaud burst | one tip per line (RS-232's ±12 V and LIN's 12 V fit the ±26 V range); RS-485 as CH1 − CH2 | yes | yes |
+| **UART, RS-232, RS-485, LIN** | to 1 Mbaud live, about 10 Mbaud burst | one tip per line (RS-232's ±12 V and LIN's 12 V fit the ±29 V range); RS-485 as CH1 − CH2 | yes | yes |
 | **SPI, quad SPI** | to about 20 MHz | logic pod: CS, SCK, MOSI, MISO, read by PIO on the clock edges | yes (PIO) | yes |
 | **1-Wire, WS2812, DShot, IR, PWM, SENT, Manchester** | ≤ 1 Mbit/s | one tip or a pod line | yes | yes |
 
@@ -270,7 +270,7 @@ pan-head self-tapping screws hold it together through the board's mounting holes
 ## Input limits and safety
 
 The instrument is referenced to USB ground; it is not isolated. Keep both probe inputs within about
-±26 V on the low range and ±5 V on the high range, and never connect it to mains or to circuits that
+±29 V on the low range and ±5.5 V on the high range, and never connect it to mains or to circuits that
 are not referenced to the USB host's ground.
 
 ## Connectors and test pads

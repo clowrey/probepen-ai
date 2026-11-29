@@ -646,7 +646,7 @@ def test_wrong_rate_shows_the_rate_the_edges_have(sims):
 
 def test_differential_decode_puts_both_channels_on_one_range(core):
     app = ctypes.create_string_buffer(8192)
-    core.app_init(app)                                               # both channels start on +-26 V
+    core.app_init(app)                                               # both channels start on +-29 V
     reply = ctypes.create_string_buffer(512)
     core.app_usb_command(app, b"GAIN 0", reply, 512)
     n = 2000

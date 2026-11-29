@@ -39,11 +39,17 @@ extern stdio_driver_t stdio_usb;
 void stdio_set_translate_crlf(stdio_driver_t *driver, bool translate);
 
 /* hardware/gpio */
-enum gpio_function_rp2350 { GPIO_FUNC_SPI = 1, GPIO_FUNC_PIO0 = 6, GPIO_FUNC_PIO1 = 7, GPIO_FUNC_NULL = 0x1f };
+enum gpio_function_rp2350 { GPIO_FUNC_SPI = 1, GPIO_FUNC_PWM = 4, GPIO_FUNC_PIO0 = 6, GPIO_FUNC_PIO1 = 7, GPIO_FUNC_NULL = 0x1f };
 typedef enum gpio_function_rp2350 gpio_function_t;
 #define GPIO_OUT 1
 #define GPIO_IN 0
 void gpio_init(uint gpio);
+/* hardware/pwm (static inline in the SDK) */
+uint pwm_gpio_to_slice_num(uint gpio);
+uint pwm_gpio_to_channel(uint gpio);
+void pwm_set_wrap(uint slice_num, uint16_t wrap);
+void pwm_set_chan_level(uint slice_num, uint chan, uint16_t level);
+void pwm_set_enabled(uint slice_num, bool enabled);
 void gpio_set_function(uint gpio, gpio_function_t fn);
 void gpio_set_dir(uint gpio, bool out);
 void gpio_put(uint gpio, bool value);

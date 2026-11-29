@@ -11,9 +11,15 @@
 #define PIN_POD_CH1         1u
 #define PIN_POD_CH2         2u
 #define PIN_POD_CH3         3u
+#define PIN_CH2_RNG_X3      4u
 #define PIN_BTN_ASK_AI_N    5u
+#define PIN_CH1_OFS_PWM     6u
+#define PIN_CH2_OFS_PWM     7u
+#define PIN_CH1_RNG_DIV     8u
 #define PIN_LCD_BLK_GATE_N  9u
 #define PIN_CH1_GAIN_LO     10u
+#define PIN_CH1_RNG_X3      11u
+#define PIN_CH2_RNG_DIV     12u
 #define PIN_CH2_GAIN_LO     13u
 #define PIN_ADC_S1          14u
 #define PIN_ADC_S2          15u

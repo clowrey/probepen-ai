@@ -111,7 +111,7 @@ def test_blocks_decode_with_the_host_decoder(core):
     assert events[0] == ("line", "OK RATE=1") and events[-1] == ("line", "STREAM END")
     blocks = [e for e in events if e[0] == "block"]
     assert [e[3] for e in blocks] == [0, 512, 1024]                  # first-sample indices
-    assert all(e[1] == 0x04 and e[2] == 3 for e in blocks)          # CH2 on +-26 V, both channels
+    assert all(e[1] == 0x04 and e[2] == 3 for e in blocks)          # CH2 on +-29 V, both channels
     payload = b"".join(e[4] for e in blocks)
     assert list(payload[0::2]) == a and list(payload[1::2]) == b
     assert dec.crc_errors == 0 and dec.lost_samples == 0 and dec.samples == n
