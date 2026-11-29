@@ -837,6 +837,29 @@ fn run_astar(
                             }
                         }
                     }
+                    if v_cong < 1e5 && !opts.ignore_peer_occ && net.name == "AGND" {
+                        // In1 AGND has 0.40 mm clearance + 0.14 mm min_thickness (anti-pad r = 0.625 mm):
+                        // steer AGND plane-tap vias away from foreign In1 via anti-pads (0.34 + 0.45 = 0.79 mm)
+                        'agnd_ring: for dy in (-9isize..=9).step_by(2) {
+                            for dx in (-9isize..=9).step_by(2) {
+                                if dx * dx + dy * dy > 81 {
+                                    continue;
+                                }
+                                let nx = ix as isize + dx;
+                                let ny = iy as isize + dy;
+                                if nx < 0 || nx >= GW as isize || ny < 0 || ny >= GH as isize {
+                                    continue;
+                                }
+                                let vli = lidx(crate::model::LAYER_IN1, cidx(nx as usize, ny as usize));
+                                if scratch.local_occ_mark[vli] != log
+                                    && grid.foreign_occ_count(vli, net_id) > 0
+                                {
+                                    v_cong = v_cong.max(8.0 * opts.pres_factor.max(1.0) + 4.0);
+                                    break 'agnd_ring;
+                                }
+                            }
+                        }
+                    }
                     if v_cong < 1e5 {
                         let bus_via_pen = plan.via_penalty_mm(net_id, c);
                         let tap_cost = cur.g + (v_cost * 0.5 + v_cong + bus_via_pen) as f32;

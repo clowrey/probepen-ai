@@ -1243,5 +1243,17 @@ mod tests {
         assert!((slot_lens[1] - 0.60).abs() < 1e-3);
         assert!((slot_lens[2] - 1.10).abs() < 1e-3);
         assert!((slot_lens[3] - 1.10).abs() < 1e-3);
+
+        let l1_keepout = bm
+            .areas
+            .iter()
+            .find(|a| a.name == "regulator inductor no-pour")
+            .expect("regulator inductor no-pour area present");
+        assert!(l1_keepout.no_pour && l1_keepout.layers[crate::model::LAYER_F]);
+        assert!(!l1_keepout.polys.is_empty());
+        let l1_poly = &l1_keepout.polys[0];
+        assert!(crate::geom::in_poly(Pt::new(89.5 + 9.4, 3.0), l1_poly));
+        assert!(crate::geom::in_poly(Pt::new(89.5 + 8.8, 3.0), l1_poly));
+        assert!(!crate::geom::in_poly(Pt::new(89.5 + 7.2, 2.0), l1_poly));
     }
 }

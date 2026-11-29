@@ -101,8 +101,19 @@ ZONES_F = [
     ("+1V1_CORE", 14, [(-4.323, -4.31), (-4.323, 4.3), (4.297, 4.3), (4.297, -4.31)]),
 ]
 
-# No pour on the top layer round the inductor
-NO_POUR_F = [(7.533, 4.5), (9.933, 4.5), (10.233, 4.3), (10.233, 1.4), (9.733, 1.4), (9.733, 4.1), (7.533, 4.1)]
+# Solid top-layer copper-pour keepout around L1 (leaves ZONES_F +1V1_CORE and VREG_LX clear)
+NO_POUR_F = [
+    (7.533, 4.5),
+    (9.933, 4.5),
+    (10.233, 4.3),
+    (10.233, 1.4),
+    (9.90, 1.25),
+    (7.85, 1.25),
+    (7.85, 2.75),
+    (8.42, 3.75),
+    (8.42, 4.1),
+    (7.533, 4.1),
+]
 
 # No plane, track or via on the inner layers under the switch node and inductor
 NO_INNER = [(9.88, 4.447), (6.93, 4.447), (6.93, 3.276), (4.31, 3.276), (4.31, 2.727), (9.88, 2.727)]
