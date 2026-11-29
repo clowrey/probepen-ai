@@ -109,6 +109,8 @@ def centre_joins(pieces, vias, width):
     for t in out:
         for end in (0, 1):
             e = tuple(t[3:5]) if end == 0 else tuple(t[5:7])
+            if any(o is not t and pt_seg(e, o[3:5], o[5:7]) < 0.03 for o in out):
+                continue                    # already a centre-line join: leave it
             for o in out:
                 if o is t:
                     continue
@@ -164,40 +166,52 @@ def _touch(a, b):
     return seg_seg(a[3:5], a[5:7], b[3:5], b[5:7]) < (a[2] + b[2]) / 2 + EPS
 
 
+def _centre(a, b):
+    """A track join: an end of one lies on the other's centre line (not just copper that overlaps at the edges,
+    which leaves a notch the plane fills)."""
+    return any(pt_seg(e, b[3:5], b[5:7]) < 0.03 for e in (a[3:5], a[5:7])) or \
+        any(pt_seg(e, a[3:5], a[5:7]) < 0.03 for e in (b[3:5], b[5:7]))
+
+
 def _on(v, t):
     return pt_seg(v[:2], t[3:5], t[5:7]) < t[2] / 2 + v[2] + EPS
 
 
-def partition(pieces, terms, alive):
-    """Which terminal vias the live pieces join together (canonical form); None if one has no copper."""
-    comp = {}
-    for i in alive:
-        if i in comp:
-            continue
-        stack, comp[i] = [i], i
-        while stack:
-            x = stack.pop()
-            for y in alive:
-                if y not in comp and _touch(pieces[x], pieces[y]):
-                    comp[y] = i
-                    stack.append(y)
+def partition(pieces, terms, alive, joined=_touch):
+    """Which terminal vias the live pieces join together (canonical form); None if one has no copper.
+    A via's pad is copper on this layer too, so pieces that touch the same via are joined through it."""
+    par = {i: i for i in alive}
+
+    def find(x):
+        while par[x] != x:
+            par[x] = par[par[x]]
+            x = par[x]
+        return x
+    al = sorted(alive)
+    for a in range(len(al)):
+        for b in range(a + 1, len(al)):
+            if joined(pieces[al[a]], pieces[al[b]]):
+                par[find(al[a])] = find(al[b])
     lab = []
     for v in terms:
-        live = [comp[i] for i in alive if _on(v, pieces[i])]
+        live = [i for i in al if _on(v, pieces[i])]
         if not live:
             return None
-        lab.append(min(live))
-    return tuple(lab.index(g) for g in lab)
+        for i in live[1:]:
+            par[find(i)] = find(live[0])
+        lab.append(live[0])
+    roots = [find(x) for x in lab]
+    return tuple(roots.index(g) for g in roots)
 
 
-def prune(pieces, terms, want, min_piece):
+def prune(pieces, terms, want, min_piece, joined=_touch):
     """Drop pieces, largest first, while the vias stay joined as in `want`; then pieces no via reaches."""
     alive = set(range(len(pieces)))
     gone = []
     for i in sorted(alive, key=lambda i: -pieces[i][2] * math.dist(pieces[i][3:5], pieces[i][5:7])):
         if math.dist(pieces[i][3:5], pieces[i][5:7]) < min_piece:
             continue
-        if partition(pieces, terms, alive - {i}) == want:
+        if partition(pieces, terms, alive - {i}, joined) == want:
             alive.discard(i)
             gone.append(pieces[i])
     reach, stack = set(), [i for i in alive if any(_on(v, pieces[i]) for v in terms)]
@@ -206,7 +220,7 @@ def prune(pieces, terms, want, min_piece):
         if x in reach:
             continue
         reach.add(x)
-        stack += [y for y in alive if y not in reach and _touch(pieces[x], pieces[y])]
+        stack += [y for y in alive if y not in reach and joined(pieces[x], pieces[y])]
     gone += [pieces[i] for i in sorted(alive - reach)]
     return [pieces[i] for i in sorted(reach) if math.dist(pieces[i][3:5], pieces[i][5:7]) > 1e-3], gone
 
@@ -294,8 +308,8 @@ def main():
                     w = t[2]
                 sized.append((t[0], t[1], w) + tuple(t[3:]))
             sized = list(dict.fromkeys(sized))
-            if partition(sized, terms, set(range(len(sized)))) == want:
-                sized, _ = prune(sized, terms, want, 0.0)
+            if partition(sized, terms, set(range(len(sized))), _centre) == want:
+                sized, _ = prune(sized, terms, want, 0.0, _centre)
                 resized.extend(b for b in sized if b not in kept)
                 kept = sized
             else:
