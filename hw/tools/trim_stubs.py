@@ -72,7 +72,13 @@ def main():
                     out.append((along(e), reach))
             for e in (a, b):                       # our end on its body (a tee)
                 if pt_seg(e, c, d) < reach + hw + EPS:
-                    out.append((along(e), 0.0))
+                    # the junction is where our centre line meets theirs: copper past it is overshoot
+                    k = max(2, int(L / 0.02))
+                    ds = [(pt_seg((a[0] + u[0] * L * m / k, a[1] + u[1] * L * m / k), c, d), L * m / k)
+                          for m in range(k + 1)]
+                    dmin = min(x[0] for x in ds)
+                    te = along(e)
+                    out.append((min((t for dd, t in ds if dd <= dmin + 1e-3), key=lambda t: abs(t - te)), 0.0))
         for t in arcs:
             if t[0] == n and t[1] == lay:
                 for e in ((t[3], t[4]), (t[7], t[8])):
