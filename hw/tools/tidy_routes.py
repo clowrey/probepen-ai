@@ -11,8 +11,8 @@ KiCad's DRC checks the result afterwards (hw/route.py, then kicad-cli).
 Run: python3 hw/tools/tidy_routes.py [--dry-run] [--skip NET,...]
 Needs hw/out/tidy_obstacles.json from `kicad-python hw/tools/tidy_extract.py` on the routed board.
 Usually run through hw/tools/tidy.sh, which rebuilds the board, checks it with DRC and holds back (in
-hw/tidy_keep.txt) any net whose straightened run cuts a pour piece off. Nets listed in hw/tidy_keep.txt
-are always left as routed.
+hw/tidy_keep.txt) any net whose straightened run cuts a pour piece off. Entries in hw/tidy_keep.txt (and
+--skip) are NET or NET@LAYER (F, In1, In2, B); those are always left as routed.
 """
 from __future__ import annotations
 
@@ -41,6 +41,9 @@ CORE_NETS = {"+3V3_DIG", "+1V1_CORE", "GND"}
 # whose new path cuts a pour piece off shows up in DRC and hw/tools/tidy.sh holds that net back.
 FIXED_ZONES = ("regulator ",)
 KEEP_FILE = ROOT / "hw" / "tidy_keep.txt"
+# wide copper drawn on purpose (hw/regulator_ck.py: the buck switching loop); other wide tracks, such as the
+# 0.8 mm ground links the router lays on the outer layers, are straightened like any other
+FIXED_WIDE_NETS = {"+1V1_CORE"}
 EPS = 1e-4
 CELL = 1.0
 DEBUG = __import__("os").environ.get("TIDY_DEBUG")
@@ -616,14 +619,14 @@ def main():
     for rnd in range(6):
         changed = 0
         for net, lay in nets:
-            if net in skip:
+            if net in skip or f"{net}@{lay}" in skip:
                 continue
             for chain, verts in runs(bd, net, lay):
                 if rnd % 2:        # every other round walks the runs backwards, so their starts get the pad slide
                     chain = [(t, not f) for t, f in reversed(chain)]
                     verts = list(reversed(verts))
-                if any(bd.tracks[t][2] >= 0.5 for t, _ in chain):
-                    continue        # In2 supply rails
+                if (lay == "In2" or net in FIXED_WIDE_NETS) and any(bd.tracks[t][2] >= 0.5 for t, _ in chain):
+                    continue        # In2 supply rails and the regulator's switching loop stay as drawn
                 r = tidy_run(bd, net, lay, chain, verts)
                 if not r:
                     continue

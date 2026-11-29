@@ -3,7 +3,8 @@
 # Run it after every change to the routing: a router run, a touch-up, hand-drawn segments.
 #   hw/tools/tidy.sh            (KICAD_PYTHON / KICAD_CLI as for the rest of hw/)
 # If straightening leaves more unconnected items than before (a pour piece cut off), the changed net that
-# does it is found by halving (a handful of rebuilds), written to hw/tidy_keep.txt and left as routed.
+# does it is found by halving (a handful of rebuilds), written to hw/tidy_keep.txt as NET@LAYER and left as
+# routed on that layer only.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); cd "$ROOT"
 KPY=${KICAD_PYTHON:-kicad-python}; KCLI=${KICAD_CLI:-kicad-cli}
@@ -23,7 +24,7 @@ tidy; build; now=$(unconnected)
 echo "unconnected before $base, after $now"
 [ "$now" -le "$base" ] && exit 0
 # one changed net cut a pour piece off: find it by halving the list of changed nets
-read -r -a cand <<< "$(python3 -c 'import json; print(" ".join(dict.fromkeys(e["net"] for e in json.load(open("hw/out/tidy_log.json")))))')"
+read -r -a cand <<< "$(python3 -c 'import json; print(" ".join(dict.fromkeys(e["net"] + "@" + e["layer"] for e in json.load(open("hw/out/tidy_log.json")))))')"
 try_skip() {      # held-back nets as arguments; true when the unconnected count is back to the start
   cp "$W/routes.py" hw/routes.py
   tidy --skip "$(IFS=,; echo "$*")" >/dev/null; build; now=$(unconnected)
