@@ -121,7 +121,10 @@ locally are used; no paid or hosted routing service.
    that splits the plane around it. DRC reporting any dangling track fails `tests/test_pcb.py`.
    First `hw/tools/prune_rails.py` removes In2 rail stretches that no via needs: `hw/rails.py` lays the rails out
    as rectangles, and where two of them close a loop or a bar feeds nothing, the stretch only cuts the plane.
-   It keeps every group of the net's vias joined as before. Last, `hw/tools/stitch_islands.py --inner` gives
+   It keeps every group of the net's vias joined as before. It then turns what is left into ordinary tracks:
+   joins on centre lines (a strip end inside another strip, or a via only a strip's width reached, gets a
+   proper join), one width per net (+5V_VBUS 0.8, +3V3_DIG 0.6, +3V3_ANA 0.5, +3V0_REF 0.3 mm; a thin link
+   is widened only where it clears), and the straightening pass treats In2 like any other layer. Last, `hw/tools/stitch_islands.py --inner` gives
    pockets of In1 / In2 ground that rails and tracks fence in a via, instead of letting island removal
    delete them.
    Supply nets join through their pours: don't add tracks that duplicate a pour (the router does, since it

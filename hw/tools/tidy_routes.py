@@ -630,8 +630,8 @@ def main():
                 if rnd % 2:        # every other round walks the runs backwards, so their starts get the pad slide
                     chain = [(t, not f) for t, f in reversed(chain)]
                     verts = list(reversed(verts))
-                if (lay == "In2" or net in FIXED_WIDE_NETS) and any(bd.tracks[t][2] >= 0.5 for t, _ in chain):
-                    continue        # In2 supply rails and the regulator's switching loop stay as drawn
+                if net in FIXED_WIDE_NETS and any(bd.tracks[t][2] >= 0.5 for t, _ in chain):
+                    continue        # the regulator's switching loop stays as drawn
                 r = tidy_run(bd, net, lay, chain, verts)
                 if not r:
                     continue

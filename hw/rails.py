@@ -5,6 +5,8 @@ In2.Cu also carries the supply rails below as wide strips, kept to corridors alo
 outer layers stay free for signals. Pads reach a rail through a short stub and a via.
 
 Coordinates: board-datum mm, KiCad Y-down. Each rail is a list of rectangles (x0, y0, x1, y1).
+These rectangles are only the starting layout for the router. hw/tools/tidy.sh (prune_rails.py) then
+removes the stretches no via needs and makes the rest ordinary tracks of one width per net.
 """
 from hardware.pcb_datum import PCB as _DATUM
 
