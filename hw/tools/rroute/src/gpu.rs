@@ -1,0 +1,1442 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
+
+use cudarc::driver::{
+    CudaContext, CudaFunction, CudaModule, CudaSlice, CudaStream, DeviceRepr, LaunchConfig,
+    PushKernelArg, ValidAsZeroBits,
+};
+use cudarc::nvrtc::Ptx;
+use rayon::prelude::*;
+
+use crate::clusters::NetTask;
+use crate::grid::{
+    lidx, wx, wy, FLG_IN_SMD_PAD, FLG_NO_TRACK, FLG_NO_VIA, GH, GW, NCELLS, RES,
+    TOTAL_CELLS, RoutingGrid,
+};
+use crate::model::{BoardModel, NetRole, LAYER_F};
+use crate::plan::RoutingPlan;
+use crate::solver::{allowed_layers_for_net, cluster_anchor_cells};
+
+const PTX_SRC: &str = include_str!(concat!(env!("OUT_DIR"), "/rroute_kernels.ptx"));
+
+static GPU_ENABLED: AtomicBool = AtomicBool::new(true);
+static GPU_ENGINE: OnceLock<Option<Arc<GpuEngine>>> = OnceLock::new();
+
+pub fn set_enabled(en: bool) {
+    GPU_ENABLED.store(en, Ordering::SeqCst);
+}
+
+pub fn is_enabled() -> bool {
+    GPU_ENABLED.load(Ordering::SeqCst)
+}
+
+pub fn global() -> Option<Arc<GpuEngine>> {
+    if !is_enabled() {
+        return None;
+    }
+    GPU_ENGINE
+        .get_or_init(|| match GpuEngine::new() {
+            Ok(eng) => {
+                eprintln!("[rroute-gpu] active on {}", eng.device_name);
+                Some(Arc::new(eng))
+            }
+            Err(e) => {
+                eprintln!("[rroute-gpu] unavailable ({e}); using CPU fallback");
+                None
+            }
+        })
+        .clone()
+}
+
+pub fn try_edt_2d(occ: &[u8], w: usize, h: usize) -> Option<Vec<u32>> {
+    if w * h < 40_000 {
+        return None;
+    }
+    let eng = global()?;
+    eng.edt_2d_gpu(occ, w, h).ok()
+}
+
+pub fn try_morph_open_and_ccl(
+    blocked: &[u8],
+    w: usize,
+    h: usize,
+    erode_r2: u32,
+) -> Option<(Vec<i32>, usize)> {
+    if w * h < 40_000 {
+        return None;
+    }
+    let eng = global()?;
+    eng.morph_open_and_ccl_gpu(blocked, w, h, erode_r2).ok()
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuTask {
+    pub box_offset: u64,
+    pub q_offset: u64,
+    pub path_offset: u64,
+    pub net_id: u32,
+    pub q_cap: u32,
+    pub max_path_len: u32,
+    pub src_x: u16,
+    pub src_y: u16,
+    pub dst_x: u16,
+    pub dst_y: u16,
+    pub bx0: u16,
+    pub by0: u16,
+    pub bx1: u16,
+    pub by1: u16,
+    pub src_orig_owner: u16,
+    pub dst_orig_owner: u16,
+    pub src_layer_mask: u8,
+    pub dst_layer_mask: u8,
+    pub _pad0: u8,
+    pub _pad1: u8,
+    pub _pad2: u32,
+}
+
+unsafe impl DeviceRepr for GpuTask {}
+unsafe impl ValidAsZeroBits for GpuTask {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPortfolioParams {
+    pub via_cost: u32,
+    pub in1_extra: u32,
+    pub in2_extra: u32,
+    pub jitter_seed: u32,
+}
+
+unsafe impl DeviceRepr for GpuPortfolioParams {}
+unsafe impl ValidAsZeroBits for GpuPortfolioParams {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuRubberVertex {
+    pub x: f32,
+    pub y: f32,
+    pub half_w: f32,
+    pub req_obs_mm: f32,
+    pub net_id: u32,
+    pub layer: u32,
+    pub prev_idx: i32,
+    pub next_idx: i32,
+    pub pinned: u32,
+    pub _pad: u32,
+}
+
+unsafe impl DeviceRepr for GpuRubberVertex {}
+unsafe impl ValidAsZeroBits for GpuRubberVertex {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuDrawSeg {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub hw: f32,
+    pub layer: u32,
+    pub color: u32,
+    pub _pad: u32,
+}
+
+unsafe impl DeviceRepr for GpuDrawSeg {}
+unsafe impl ValidAsZeroBits for GpuDrawSeg {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuDrawCircle {
+    pub x: f32,
+    pub y: f32,
+    pub r: f32,
+    pub layer_mask: u32,
+    pub color: u32,
+    pub is_hole: u32,
+}
+
+unsafe impl DeviceRepr for GpuDrawCircle {}
+unsafe impl ValidAsZeroBits for GpuDrawCircle {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuDrawBox {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub layer: u32,
+    pub color: u32,
+}
+
+unsafe impl DeviceRepr for GpuDrawBox {}
+unsafe impl ValidAsZeroBits for GpuDrawBox {}
+
+#[derive(Debug, Clone)]
+pub struct PinSwapEval {
+    pub candidate_id: usize,
+    pub label: String,
+    pub unrouted: usize,
+    pub overlap_cells: usize,
+    pub total_cost: u64,
+}
+
+struct GpuScratch {
+    d_occ: CudaSlice<u8>,
+    d_seed_a: CudaSlice<u32>,
+    d_seed_b: CudaSlice<u32>,
+    d_dist_sq: CudaSlice<u32>,
+    d_core: CudaSlice<u8>,
+    d_opened: CudaSlice<u8>,
+    d_parent: CudaSlice<u32>,
+    d_changed: CudaSlice<u32>,
+}
+
+pub struct GpuEngine {
+    #[allow(dead_code)]
+    pub ctx: Arc<CudaContext>,
+    pub stream: Arc<CudaStream>,
+    #[allow(dead_code)]
+    pub module: Arc<CudaModule>,
+    pub device_name: String,
+    f_jfa_init: CudaFunction,
+    f_jfa_step: CudaFunction,
+    f_jfa_finalize: CudaFunction,
+    f_jfa_finalize_seed: CudaFunction,
+    f_thresh_erode: CudaFunction,
+    f_thresh_dilate: CudaFunction,
+    f_ccl_init: CudaFunction,
+    f_ccl_hook: CudaFunction,
+    f_ccl_compress: CudaFunction,
+    f_vor_init: CudaFunction,
+    f_vor_step: CudaFunction,
+    f_grow_rails: CudaFunction,
+    f_rubber_step: CudaFunction,
+    f_raster_panel: CudaFunction,
+    f_wavefront: CudaFunction,
+    f_pf_clear: CudaFunction,
+    f_pf_accum: CudaFunction,
+    f_pf_update: CudaFunction,
+    scratch: Mutex<GpuScratch>,
+}
+
+impl GpuEngine {
+    pub fn new() -> Result<Self, String> {
+        let ctx = CudaContext::new(0).map_err(|e| format!("CudaContext::new(0): {:?}", e))?;
+        let device_name = ctx.name().unwrap_or_else(|_| "CUDA GPU".to_string());
+        let stream = ctx.default_stream();
+        let module = ctx
+            .load_module(Ptx::from_src(PTX_SRC))
+            .map_err(|e| format!("load_module PTX: {:?}", e))?;
+
+        let load = |name: &str| -> Result<CudaFunction, String> {
+            module
+                .load_function(name)
+                .map_err(|e| format!("load_function({name}): {:?}", e))
+        };
+
+        let scratch = GpuScratch {
+            d_occ: stream.alloc_zeros(NCELLS).map_err(|e| format!("{:?}", e))?,
+            d_seed_a: stream.alloc_zeros(NCELLS).map_err(|e| format!("{:?}", e))?,
+            d_seed_b: stream.alloc_zeros(NCELLS).map_err(|e| format!("{:?}", e))?,
+            d_dist_sq: stream.alloc_zeros(NCELLS).map_err(|e| format!("{:?}", e))?,
+            d_core: stream.alloc_zeros(NCELLS).map_err(|e| format!("{:?}", e))?,
+            d_opened: stream.alloc_zeros(NCELLS).map_err(|e| format!("{:?}", e))?,
+            d_parent: stream.alloc_zeros(NCELLS).map_err(|e| format!("{:?}", e))?,
+            d_changed: stream.alloc_zeros(1).map_err(|e| format!("{:?}", e))?,
+        };
+
+        Ok(Self {
+            f_jfa_init: load("jfa_init")?,
+            f_jfa_step: load("jfa_step")?,
+            f_jfa_finalize: load("jfa_finalize")?,
+            f_jfa_finalize_seed: load("jfa_finalize_with_seed")?,
+            f_thresh_erode: load("thresh_erode_core")?,
+            f_thresh_dilate: load("thresh_dilate_open")?,
+            f_ccl_init: load("ccl_init")?,
+            f_ccl_hook: load("ccl_hook")?,
+            f_ccl_compress: load("ccl_compress")?,
+            f_vor_init: load("voronoi_jfa_init")?,
+            f_vor_step: load("voronoi_jfa_step")?,
+            f_grow_rails: load("grow_power_rail_mask")?,
+            f_rubber_step: load("rubberband_relax_step")?,
+            f_raster_panel: load("raster_board_panel")?,
+            f_wavefront: load("wavefront_route_batch")?,
+            f_pf_clear: load("pathfinder_clear_occ")?,
+            f_pf_accum: load("pathfinder_accumulate_occ")?,
+            f_pf_update: load("pathfinder_update_costs")?,
+            ctx,
+            stream,
+            module,
+            device_name,
+            scratch: Mutex::new(scratch),
+        })
+    }
+
+    fn run_jfa2_in_scratch(
+        &self,
+        sc: &mut GpuScratch,
+        occ_is_core: bool,
+        w: usize,
+        h: usize,
+    ) -> Result<(), String> {
+        let wu = w as u32;
+        let hu = h as u32;
+        let layers = 1u32;
+        let cfg2d = LaunchConfig {
+            grid_dim: (wu.div_ceil(16), hu.div_ceil(16), 1),
+            block_dim: (16, 16, 1),
+            shared_mem_bytes: 0,
+        };
+
+        {
+            let inp_occ = if occ_is_core { &sc.d_core } else { &sc.d_occ };
+            unsafe {
+                self.stream
+                    .launch_builder(&self.f_jfa_init)
+                    .arg(inp_occ)
+                    .arg(&mut sc.d_seed_a)
+                    .arg(&wu)
+                    .arg(&hu)
+                    .arg(&layers)
+                    .launch(cfg2d)
+                    .map_err(|e| format!("jfa_init: {:?}", e))?;
+            }
+        }
+
+        let mut steps = vec![1i32];
+        let mut s = w.max(h).next_power_of_two() as i32 / 2;
+        while s >= 1 {
+            steps.push(s);
+            s /= 2;
+        }
+        steps.extend([16, 8, 4, 2, 1, 2, 1]);
+
+        let mut ping = true;
+        for step in steps {
+            let (inp, outp) = if ping {
+                (&sc.d_seed_a, &mut sc.d_seed_b)
+            } else {
+                (&sc.d_seed_b, &mut sc.d_seed_a)
+            };
+            unsafe {
+                self.stream
+                    .launch_builder(&self.f_jfa_step)
+                    .arg(inp)
+                    .arg(outp)
+                    .arg(&wu)
+                    .arg(&hu)
+                    .arg(&layers)
+                    .arg(&step)
+                    .launch(cfg2d)
+                    .map_err(|e| format!("jfa_step: {:?}", e))?;
+            }
+            ping = !ping;
+        }
+
+        let final_seed = if ping { &sc.d_seed_a } else { &sc.d_seed_b };
+        unsafe {
+            self.stream
+                .launch_builder(&self.f_jfa_finalize)
+                .arg(final_seed)
+                .arg(&mut sc.d_dist_sq)
+                .arg(&wu)
+                .arg(&hu)
+                .arg(&layers)
+                .launch(cfg2d)
+                .map_err(|e| format!("jfa_finalize: {:?}", e))?;
+        }
+        Ok(())
+    }
+
+    pub fn edt_2d_gpu(&self, occ: &[u8], w: usize, h: usize) -> Result<Vec<u32>, String> {
+        let n = w * h;
+        if n > NCELLS {
+            return Err(format!("grid {n} exceeds NCELLS {NCELLS}"));
+        }
+        let mut sc = self.scratch.lock().map_err(|_| "gpu scratch poisoned")?;
+        self.stream
+            .memcpy_htod(occ, &mut sc.d_occ.slice_mut(0..n))
+            .map_err(|e| format!("htod occ: {:?}", e))?;
+        self.run_jfa2_in_scratch(&mut sc, false, w, h)?;
+        let mut out = vec![0u32; n];
+        self.stream
+            .memcpy_dtoh(&sc.d_dist_sq.slice(0..n), &mut out)
+            .map_err(|e| format!("dtoh dist_sq: {:?}", e))?;
+        self.stream.synchronize().map_err(|e| format!("{:?}", e))?;
+        Ok(out)
+    }
+
+    pub fn morph_open_and_ccl_gpu(
+        &self,
+        blocked: &[u8],
+        w: usize,
+        h: usize,
+        erode_r2: u32,
+    ) -> Result<(Vec<i32>, usize), String> {
+        let n = w * h;
+        if n > NCELLS {
+            return Err(format!("grid {n} exceeds NCELLS {NCELLS}"));
+        }
+        let nu = n as u32;
+        let wu = w as u32;
+        let hu = h as u32;
+        let layers = 1u32;
+        let cfg1d = LaunchConfig::for_num_elems(nu);
+        let cfg2d = LaunchConfig {
+            grid_dim: (wu.div_ceil(16), hu.div_ceil(16), 1),
+            block_dim: (16, 16, 1),
+            shared_mem_bytes: 0,
+        };
+
+        let mut guard = self.scratch.lock().map_err(|_| "gpu scratch poisoned")?;
+        let sc = &mut *guard;
+        self.stream
+            .memcpy_htod(blocked, &mut sc.d_occ.slice_mut(0..n))
+            .map_err(|e| format!("htod blocked: {:?}", e))?;
+
+        // 1. JFA^2 distance to blocked -> core (erode)
+        self.run_jfa2_in_scratch(sc, false, w, h)?;
+        unsafe {
+            self.stream
+                .launch_builder(&self.f_thresh_erode)
+                .arg(&sc.d_dist_sq)
+                .arg(&mut sc.d_core)
+                .arg(&nu)
+                .arg(&erode_r2)
+                .launch(cfg1d)
+                .map_err(|e| format!("thresh_erode: {:?}", e))?;
+        }
+
+        // 2. JFA^2 distance to core -> opened (dilate clipped to !blocked)
+        self.run_jfa2_in_scratch(sc, true, w, h)?;
+        unsafe {
+            self.stream
+                .launch_builder(&self.f_thresh_dilate)
+                .arg(&sc.d_occ)
+                .arg(&sc.d_dist_sq)
+                .arg(&mut sc.d_opened)
+                .arg(&nu)
+                .arg(&erode_r2)
+                .launch(cfg1d)
+                .map_err(|e| format!("thresh_dilate: {:?}", e))?;
+        }
+
+        // 3. Shiloach-Vishkin CCL in VRAM
+        unsafe {
+            self.stream
+                .launch_builder(&self.f_ccl_init)
+                .arg(&sc.d_opened)
+                .arg(&mut sc.d_parent)
+                .arg(&nu)
+                .launch(cfg1d)
+                .map_err(|e| format!("ccl_init: {:?}", e))?;
+        }
+        let zero = [0u32];
+        let mut h_chg = [0u32];
+        for _ in 0..64 {
+            self.stream
+                .memcpy_htod(&zero, &mut sc.d_changed)
+                .map_err(|e| format!("{:?}", e))?;
+            unsafe {
+                self.stream
+                    .launch_builder(&self.f_ccl_hook)
+                    .arg(&sc.d_opened)
+                    .arg(&mut sc.d_parent)
+                    .arg(&wu)
+                    .arg(&hu)
+                    .arg(&layers)
+                    .arg(&mut sc.d_changed)
+                    .launch(cfg2d)
+                    .map_err(|e| format!("ccl_hook: {:?}", e))?;
+                self.stream
+                    .launch_builder(&self.f_ccl_compress)
+                    .arg(&sc.d_opened)
+                    .arg(&mut sc.d_parent)
+                    .arg(&nu)
+                    .launch(cfg1d)
+                    .map_err(|e| format!("ccl_compress: {:?}", e))?;
+            }
+            self.stream
+                .memcpy_dtoh(&sc.d_changed, &mut h_chg)
+                .map_err(|e| format!("{:?}", e))?;
+            if h_chg[0] == 0 {
+                break;
+            }
+        }
+
+        let mut parents = vec![u32::MAX; n];
+        self.stream
+            .memcpy_dtoh(&sc.d_parent.slice(0..n), &mut parents)
+            .map_err(|e| format!("dtoh parent: {:?}", e))?;
+        self.stream.synchronize().map_err(|e| format!("{:?}", e))?;
+
+        let mut labels = vec![-1i32; n];
+        let mut root_to_id: HashMap<u32, i32> = HashMap::new();
+        let mut next_id = 0i32;
+        for i in 0..n {
+            let p = parents[i];
+            if p != u32::MAX {
+                let id = *root_to_id.entry(p).or_insert_with(|| {
+                    let v = next_id;
+                    next_id += 1;
+                    v
+                });
+                labels[i] = id;
+            }
+        }
+        Ok((labels, next_id as usize))
+    }
+
+    pub fn sweep_pin_swaps_gpu(
+        &self,
+        board: &BoardModel,
+        grid: &RoutingGrid,
+        plan: &RoutingPlan,
+        tasks: &[NetTask],
+        num_candidates: usize,
+        pf_iters: usize,
+    ) -> Result<(Vec<PinSwapEval>, f64), String> {
+        let num_cands = num_candidates.clamp(1, 32);
+        let t_build = Instant::now();
+
+        // Build 4-layer static masks in SoA layout compatible with wavefront_route_batch
+        let mut hard_block = vec![0u8; TOTAL_CELLS];
+        let mut copper_owner = vec![0u16; TOTAL_CELLS];
+        let mut dilated_owner = vec![0u16; TOTAL_CELLS];
+        let mut via_ok = vec![0u8; NCELLS];
+
+        for l in 0..4 {
+            let base = l * NCELLS;
+            hard_block[base..base + NCELLS]
+                .par_iter_mut()
+                .zip(copper_owner[base..base + NCELLS].par_iter_mut())
+                .zip(dilated_owner[base..base + NCELLS].par_iter_mut())
+                .enumerate()
+                .for_each(|(c, ((hb, co), dl))| {
+                    let li = base + c;
+                    let fl = grid.flags[li];
+                    if (fl & FLG_NO_TRACK) != 0
+                        || (grid.edge_dist[c] as f64) < 0.38
+                        || (grid.npth_dist[c] as f64) < 0.33
+                    {
+                        *hb = 1u8 << l;
+                    }
+                    let sd = grid.static_cu[li];
+                    if sd.net1 != 0 {
+                        if sd.d1 <= 0.01 {
+                            *co = sd.net1;
+                        }
+                        if sd.d1 <= 0.16 {
+                            *dl = sd.net1;
+                        }
+                    }
+                });
+        }
+        via_ok.par_iter_mut().enumerate().for_each(|(c, vo)| {
+            let fl = grid.flags[lidx(LAYER_F, c)];
+            if (fl & (FLG_NO_VIA | FLG_IN_SMD_PAD)) == 0
+                && (grid.edge_dist[c] as f64) >= 0.54
+                && (grid.npth_dist[c] as f64) >= 0.48
+                && (grid.pth_hole[c].d1 as f64 >= 0.48 || grid.pth_hole[c].net1 == 0)
+            {
+                *vo = 1;
+            }
+        });
+
+        #[derive(Clone)]
+        struct BaseTask {
+            net_id: usize,
+            src_x: u16,
+            src_y: u16,
+            dst_x: u16,
+            dst_y: u16,
+            src_mask: u8,
+            dst_mask: u8,
+            src_is_u1: bool,
+            dst_is_u1: bool,
+        }
+
+        let u1_box = |x: f64, y: f64| -> bool {
+            (x - board.ux).abs() <= 5.6 && (y - board.uy).abs() <= 5.6
+        };
+
+        let mut base_tasks: Vec<BaseTask> = Vec::new();
+        for nt in tasks {
+            let net = &board.nets[nt.net_id];
+            if matches!(net.role, NetRole::GroundPlane | NetRole::UnusedNc) || nt.clusters.len() < 2 {
+                continue;
+            }
+            let l_ok = allowed_layers_for_net(plan, net.role, nt.net_id, &net.name);
+            let mut lmask = 0u8;
+            for l in 0..4 {
+                if l_ok[l] {
+                    lmask |= 1u8 << l;
+                }
+            }
+            let cl_cells: Vec<(usize, usize, usize, bool)> = nt
+                .clusters
+                .iter()
+                .filter_map(|cl| {
+                    let anc = cluster_anchor_cells(board, grid, nt.net_id, cl);
+                    let &(l, ix, iy) = anc.first()?;
+                    let is_u1 = cl
+                        .pad_ids
+                        .iter()
+                        .any(|&pid| board.pads[pid].ref_name == "U1")
+                        || u1_box(wx(ix), wy(iy));
+                    Some((l, ix, iy, is_u1))
+                })
+                .collect();
+            if cl_cells.len() < 2 {
+                continue;
+            }
+            let anchor = cl_cells[0];
+            for &other in &cl_cells[1..] {
+                base_tasks.push(BaseTask {
+                    net_id: nt.net_id,
+                    src_x: anchor.1 as u16,
+                    src_y: anchor.2 as u16,
+                    dst_x: other.1 as u16,
+                    dst_y: other.2 as u16,
+                    src_mask: lmask & (1u8 << anchor.0),
+                    dst_mask: lmask & (1u8 << other.0),
+                    src_is_u1: anchor.3,
+                    dst_is_u1: other.3,
+                });
+            }
+        }
+        let num_tasks = base_tasks.len();
+        if num_tasks == 0 {
+            return Ok((Vec::new(), 0.0));
+        }
+
+        // Discover U1 endpoint slot per net in pin_swap_groups
+        let mut u1_slot_by_net: HashMap<usize, (u16, u16, u8)> = HashMap::new();
+        for bt in &base_tasks {
+            if bt.src_is_u1 {
+                u1_slot_by_net
+                    .entry(bt.net_id)
+                    .or_insert((bt.src_x, bt.src_y, bt.src_mask));
+            } else if bt.dst_is_u1 {
+                u1_slot_by_net
+                    .entry(bt.net_id)
+                    .or_insert((bt.dst_x, bt.dst_y, bt.dst_mask));
+            }
+        }
+
+        // Generate candidate 0 (baseline) + legal group swap permutations
+        let mut swap_maps: Vec<(String, HashMap<usize, (u16, u16, u8, u16)>)> = Vec::new();
+        swap_maps.push(("baseline".to_string(), HashMap::new()));
+        for grp in &plan.pin_swap_groups {
+            let valid: Vec<usize> = grp
+                .net_ids
+                .iter()
+                .copied()
+                .filter(|nid| u1_slot_by_net.contains_key(nid))
+                .collect();
+            for i in 0..valid.len() {
+                for j in (i + 1)..valid.len() {
+                    if swap_maps.len() >= num_cands {
+                        break;
+                    }
+                    let na = valid[i];
+                    let nb = valid[j];
+                    let (ax, ay, am) = u1_slot_by_net[&na];
+                    let (bx, by, bm) = u1_slot_by_net[&nb];
+                    let mut m = HashMap::new();
+                    m.insert(na, (bx, by, bm, (nb + 1) as u16));
+                    m.insert(nb, (ax, ay, am, (na + 1) as u16));
+                    let lbl = format!(
+                        "{}:{}<->{}",
+                        grp.name,
+                        board.net_name(na),
+                        board.net_name(nb)
+                    );
+                    swap_maps.push((lbl, m));
+                }
+                if swap_maps.len() >= num_cands {
+                    break;
+                }
+            }
+            if swap_maps.len() >= num_cands {
+                break;
+            }
+        }
+        while swap_maps.len() < num_cands {
+            let idx = swap_maps.len();
+            swap_maps.push((format!("jitter_{idx}"), HashMap::new()));
+        }
+
+        let n_boards = swap_maps.len();
+        let mut gpu_tasks = Vec::with_capacity(n_boards * num_tasks);
+        let mut box_off = 0u64;
+        let mut q_off = 0u64;
+        let mut path_off = 0u64;
+        let pad_cells = (4.5 / RES) as u16;
+
+        for (_, smap) in &swap_maps {
+            for bt in &base_tasks {
+                let mut sx = bt.src_x;
+                let mut sy = bt.src_y;
+                let mut smask = bt.src_mask.max(1);
+                let mut so = (bt.net_id + 1) as u16;
+                let mut dx = bt.dst_x;
+                let mut dy = bt.dst_y;
+                let mut dmask = bt.dst_mask.max(1);
+                let mut d_o = (bt.net_id + 1) as u16;
+                if let Some(&(nx, ny, nm, no)) = smap.get(&bt.net_id) {
+                    if bt.src_is_u1 {
+                        sx = nx;
+                        sy = ny;
+                        smask = nm.max(1);
+                        so = no;
+                    } else if bt.dst_is_u1 {
+                        dx = nx;
+                        dy = ny;
+                        dmask = nm.max(1);
+                        d_o = no;
+                    }
+                }
+                let bx0 = sx.min(dx).saturating_sub(pad_cells);
+                let bx1 = (sx.max(dx) + pad_cells).min((GW - 1) as u16);
+                let by0 = sy.min(dy).saturating_sub(pad_cells);
+                let by1 = (sy.max(dy) + pad_cells).min((GH - 1) as u16);
+                let bw = (bx1 - bx0 + 1) as u32;
+                let bh = (by1 - by0 + 1) as u32;
+                let box_cells = 4 * bw * bh;
+                let q_cap = (box_cells / 4).max(8192).min(box_cells);
+                let max_path_len = ((bw + bh) * 3).max(256);
+
+                gpu_tasks.push(GpuTask {
+                    box_offset: box_off,
+                    q_offset: q_off,
+                    path_offset: path_off,
+                    net_id: (bt.net_id + 1) as u32,
+                    q_cap,
+                    max_path_len,
+                    src_x: sx,
+                    src_y: sy,
+                    dst_x: dx,
+                    dst_y: dy,
+                    bx0,
+                    by0,
+                    bx1,
+                    by1,
+                    src_orig_owner: so,
+                    dst_orig_owner: d_o,
+                    src_layer_mask: smask,
+                    dst_layer_mask: dmask,
+                    _pad0: 0,
+                    _pad1: 0,
+                    _pad2: 0,
+                });
+                box_off += box_cells as u64;
+                q_off += q_cap as u64;
+                path_off += max_path_len as u64;
+            }
+        }
+
+        let gpu_params: Vec<GpuPortfolioParams> = (0..n_boards)
+            .map(|b| GpuPortfolioParams {
+                via_cost: 400,
+                in1_extra: 1_000_000,
+                in2_extra: 180,
+                jitter_seed: (b as u32) * 17 + 1,
+            })
+            .collect();
+
+        let total_grid_cells = n_boards * TOTAL_CELLS;
+        let est_bytes = total_grid_cells * 16
+            + (box_off as usize) * 8
+            + (q_off as usize) * 8
+            + (path_off as usize) * 4;
+        if est_bytes > 14_500_000_000 {
+            return Err(format!("pin-swap sweep exceeds 14.5 GB VRAM ({est_bytes} bytes)"));
+        }
+
+        let d_tasks = self.stream.clone_htod(&gpu_tasks).map_err(|e| format!("{:?}", e))?;
+        let d_hard = self.stream.clone_htod(&hard_block).map_err(|e| format!("{:?}", e))?;
+        let d_dil = self.stream.clone_htod(&dilated_owner).map_err(|e| format!("{:?}", e))?;
+        let d_cop = self.stream.clone_htod(&copper_owner).map_err(|e| format!("{:?}", e))?;
+        let d_via = self.stream.clone_htod(&via_ok).map_err(|e| format!("{:?}", e))?;
+        let d_params = self.stream.clone_htod(&gpu_params).map_err(|e| format!("{:?}", e))?;
+
+        let mut d_penalty: CudaSlice<u32> = self.stream.alloc_zeros(total_grid_cells).map_err(|e| format!("{:?}", e))?;
+        let mut d_occ: CudaSlice<u32> = self.stream.alloc_zeros(total_grid_cells).map_err(|e| format!("{:?}", e))?;
+        let mut d_hist: CudaSlice<u32> = self.stream.alloc_zeros(total_grid_cells).map_err(|e| format!("{:?}", e))?;
+        let mut d_last: CudaSlice<u32> = self.stream.alloc_zeros(total_grid_cells).map_err(|e| format!("{:?}", e))?;
+
+        let mut d_state: CudaSlice<u32> = self.stream.alloc_zeros(box_off as usize).map_err(|e| format!("{:?}", e))?;
+        let mut d_stamp: CudaSlice<u32> = self.stream.alloc_zeros(box_off as usize).map_err(|e| format!("{:?}", e))?;
+        let mut d_qa: CudaSlice<u32> = self.stream.alloc_zeros(q_off as usize).map_err(|e| format!("{:?}", e))?;
+        let mut d_qb: CudaSlice<u32> = self.stream.alloc_zeros(q_off as usize).map_err(|e| format!("{:?}", e))?;
+
+        let mut d_costs: CudaSlice<u32> = self.stream.alloc_zeros(n_boards * num_tasks).map_err(|e| format!("{:?}", e))?;
+        let mut d_lens: CudaSlice<u32> = self.stream.alloc_zeros(n_boards * num_tasks).map_err(|e| format!("{:?}", e))?;
+        let mut d_paths: CudaSlice<u32> = self.stream.alloc_zeros(path_off as usize).map_err(|e| format!("{:?}", e))?;
+        let mut d_ov: CudaSlice<u32> = self.stream.alloc_zeros(n_boards).map_err(|e| format!("{:?}", e))?;
+        let mut d_qov: CudaSlice<u32> = self.stream.alloc_zeros(1).map_err(|e| format!("{:?}", e))?;
+
+        let wu = GW as u32;
+        let hu = GH as u32;
+        let escape_r2 = 81u32; // (0.45 / 0.05)^2
+        let num_tasks_u32 = num_tasks as u32;
+        let num_boards_u32 = n_boards as u32;
+        let total_inst = (n_boards * num_tasks) as u32;
+        let grid_total_u32 = TOTAL_CELLS as u32;
+        let total_grid_u32 = total_grid_cells as u32;
+        let present_mult = 150u32;
+        let hist_step = 80u32;
+        let zero_off = 0u32;
+
+        let cfg_batch = LaunchConfig {
+            grid_dim: (total_inst, 1, 1),
+            block_dim: (256, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        let cfg_grid1d = LaunchConfig::for_num_elems(total_grid_u32);
+        let cfg_accum = LaunchConfig {
+            grid_dim: (num_boards_u32, 1, 1),
+            block_dim: (256, 1, 1),
+            shared_mem_bytes: 0,
+        };
+
+        let t_kern = Instant::now();
+        for it in 0..pf_iters {
+            let it_u32 = it as u32;
+            unsafe {
+                self.stream
+                    .launch_builder(&self.f_wavefront)
+                    .arg(&d_tasks)
+                    .arg(&num_tasks_u32)
+                    .arg(&total_inst)
+                    .arg(&zero_off)
+                    .arg(&wu)
+                    .arg(&hu)
+                    .arg(&escape_r2)
+                    .arg(&d_hard)
+                    .arg(&d_dil)
+                    .arg(&d_cop)
+                    .arg(&d_via)
+                    .arg(&d_penalty)
+                    .arg(&d_params)
+                    .arg(&mut d_state)
+                    .arg(&mut d_stamp)
+                    .arg(&mut d_qa)
+                    .arg(&mut d_qb)
+                    .arg(&it_u32)
+                    .arg(&mut d_costs)
+                    .arg(&mut d_lens)
+                    .arg(&mut d_paths)
+                    .arg(&mut d_qov)
+                    .launch(cfg_batch)
+                    .map_err(|e| format!("wavefront: {:?}", e))?;
+            }
+            if pf_iters > 1 {
+                let zeros = vec![0u32; n_boards];
+                self.stream.memcpy_htod(&zeros, &mut d_ov).map_err(|e| format!("{:?}", e))?;
+                unsafe {
+                    self.stream
+                        .launch_builder(&self.f_pf_clear)
+                        .arg(&mut d_occ)
+                        .arg(&mut d_last)
+                        .arg(&total_grid_u32)
+                        .launch(cfg_grid1d)
+                        .map_err(|e| format!("pf_clear: {:?}", e))?;
+                    self.stream
+                        .launch_builder(&self.f_pf_accum)
+                        .arg(&d_tasks)
+                        .arg(&num_tasks_u32)
+                        .arg(&num_boards_u32)
+                        .arg(&grid_total_u32)
+                        .arg(&d_lens)
+                        .arg(&d_paths)
+                        .arg(&mut d_occ)
+                        .arg(&mut d_last)
+                        .launch(cfg_accum)
+                        .map_err(|e| format!("pf_accum: {:?}", e))?;
+                    self.stream
+                        .launch_builder(&self.f_pf_update)
+                        .arg(&d_occ)
+                        .arg(&mut d_hist)
+                        .arg(&mut d_penalty)
+                        .arg(&total_grid_u32)
+                        .arg(&grid_total_u32)
+                        .arg(&present_mult)
+                        .arg(&hist_step)
+                        .arg(&mut d_ov)
+                        .launch(cfg_grid1d)
+                        .map_err(|e| format!("pf_update: {:?}", e))?;
+                }
+            }
+        }
+        self.stream.synchronize().map_err(|e| format!("{:?}", e))?;
+        let kern_ms = t_kern.elapsed().as_secs_f64() * 1000.0;
+
+        let h_ov = self.stream.clone_dtoh(&d_ov).map_err(|e| format!("{:?}", e))?;
+        let h_costs = self.stream.clone_dtoh(&d_costs).map_err(|e| format!("{:?}", e))?;
+        let mut h_qov = [0u32];
+        self.stream.memcpy_dtoh(&d_qov, &mut h_qov).map_err(|e| format!("{:?}", e))?;
+        if h_qov[0] > 0 {
+            eprintln!("[rroute-gpu] warning: sweep queue overflowed {} times", h_qov[0]);
+        }
+
+        let mut evals: Vec<PinSwapEval> = swap_maps
+            .into_iter()
+            .enumerate()
+            .map(|(bi, (label, _))| {
+                let mut unrouted = 0usize;
+                let mut tot = 0u64;
+                for ti in 0..num_tasks {
+                    let c = h_costs[bi * num_tasks + ti];
+                    if c == u32::MAX {
+                        unrouted += 1;
+                    } else {
+                        tot += c as u64;
+                    }
+                }
+                PinSwapEval {
+                    candidate_id: bi,
+                    label,
+                    unrouted,
+                    overlap_cells: h_ov[bi] as usize,
+                    total_cost: tot,
+                }
+            })
+            .collect();
+        evals.sort_by_key(|e| (e.unrouted, e.overlap_cells, e.total_cost));
+        let _ = t_build;
+        Ok((evals, kern_ms))
+    }
+
+    /// 4-layer GPU JFA^2 returning `(dist_sq, nearest_seed)` across `[4 * NCELLS]`.
+    pub fn edt_4layer_with_seeds_gpu(
+        &self,
+        occ4: &[u8],
+        w: usize,
+        h: usize,
+    ) -> Result<(Vec<u32>, Vec<u32>), String> {
+        let total = 4 * w * h;
+        assert_eq!(occ4.len(), total);
+        let wu = w as u32;
+        let hu = h as u32;
+        let layers = 4u32;
+        let cfg = LaunchConfig {
+            grid_dim: (wu.div_ceil(16), hu.div_ceil(16), layers),
+            block_dim: (16, 16, 1),
+            shared_mem_bytes: 0,
+        };
+
+        let d_occ = self.stream.clone_htod(occ4).map_err(|e| format!("{:?}", e))?;
+        let mut d_sa: CudaSlice<u32> = self.stream.alloc_zeros(total).map_err(|e| format!("{:?}", e))?;
+        let mut d_sb: CudaSlice<u32> = self.stream.alloc_zeros(total).map_err(|e| format!("{:?}", e))?;
+        let mut d_d2: CudaSlice<u32> = self.stream.alloc_zeros(total).map_err(|e| format!("{:?}", e))?;
+        let mut d_seed: CudaSlice<u32> = self.stream.alloc_zeros(total).map_err(|e| format!("{:?}", e))?;
+
+        unsafe {
+            self.stream
+                .launch_builder(&self.f_jfa_init)
+                .arg(&d_occ)
+                .arg(&mut d_sa)
+                .arg(&wu)
+                .arg(&hu)
+                .arg(&layers)
+                .launch(cfg)
+                .map_err(|e| format!("jfa_init 4L: {:?}", e))?;
+        }
+        let mut steps = vec![1i32];
+        let mut s = w.max(h).next_power_of_two() as i32 / 2;
+        while s >= 1 {
+            steps.push(s);
+            s /= 2;
+        }
+        steps.extend([8, 4, 2, 1, 2, 1]);
+        let mut ping = true;
+        for step in steps {
+            let (inp, outp) = if ping { (&d_sa, &mut d_sb) } else { (&d_sb, &mut d_sa) };
+            unsafe {
+                self.stream
+                    .launch_builder(&self.f_jfa_step)
+                    .arg(inp)
+                    .arg(outp)
+                    .arg(&wu)
+                    .arg(&hu)
+                    .arg(&layers)
+                    .arg(&step)
+                    .launch(cfg)
+                    .map_err(|e| format!("jfa_step 4L: {:?}", e))?;
+            }
+            ping = !ping;
+        }
+        let final_seed = if ping { &d_sa } else { &d_sb };
+        unsafe {
+            self.stream
+                .launch_builder(&self.f_jfa_finalize_seed)
+                .arg(final_seed)
+                .arg(&mut d_d2)
+                .arg(&mut d_seed)
+                .arg(&wu)
+                .arg(&hu)
+                .arg(&layers)
+                .launch(cfg)
+                .map_err(|e| format!("jfa_finalize_seed 4L: {:?}", e))?;
+        }
+        self.stream.synchronize().map_err(|e| format!("{:?}", e))?;
+        let h_d2 = self.stream.clone_dtoh(&d_d2).map_err(|e| format!("{:?}", e))?;
+        let h_seed = self.stream.clone_dtoh(&d_seed).map_err(|e| format!("{:?}", e))?;
+        Ok((h_d2, h_seed))
+    }
+
+    /// GPU Voronoi + SDF variable-width power rail owner computation on `In2.Cu` (`w x h`).
+    pub fn grow_power_rails_gpu(
+        &self,
+        hard_blocked: &[u8],
+        rail_seed_map: &[u8],
+        req_obs_cells: &[f32],
+        max_balloon_cells: &[f32],
+        bisector_gap_cells: f32,
+    ) -> Result<Vec<u8>, String> {
+        let n = GW * GH;
+        assert_eq!(hard_blocked.len(), n);
+        assert_eq!(rail_seed_map.len(), n);
+        let wu = GW as u32;
+        let hu = GH as u32;
+        let cfg2d = LaunchConfig {
+            grid_dim: (wu.div_ceil(16), hu.div_ceil(16), 1),
+            block_dim: (16, 16, 1),
+            shared_mem_bytes: 0,
+        };
+
+        // 1. Obstacle JFA^2
+        let mut guard = self.scratch.lock().map_err(|_| "gpu scratch poisoned")?;
+        let sc = &mut *guard;
+        self.stream
+            .memcpy_htod(hard_blocked, &mut sc.d_occ)
+            .map_err(|e| format!("{:?}", e))?;
+        self.run_jfa2_in_scratch(sc, false, GW, GH)?;
+
+        // 2. Multi-label Voronoi JFA^2
+        let d_rmap = self.stream.clone_htod(rail_seed_map).map_err(|e| format!("{:?}", e))?;
+        let mut d_s1a: CudaSlice<u32> = self.stream.alloc_zeros(n).map_err(|e| format!("{:?}", e))?;
+        let mut d_s2a: CudaSlice<u32> = self.stream.alloc_zeros(n).map_err(|e| format!("{:?}", e))?;
+        let mut d_s1b: CudaSlice<u32> = self.stream.alloc_zeros(n).map_err(|e| format!("{:?}", e))?;
+        let mut d_s2b: CudaSlice<u32> = self.stream.alloc_zeros(n).map_err(|e| format!("{:?}", e))?;
+        let d_req = self.stream.clone_htod(req_obs_cells).map_err(|e| format!("{:?}", e))?;
+        let d_bal = self.stream.clone_htod(max_balloon_cells).map_err(|e| format!("{:?}", e))?;
+        let mut d_owner: CudaSlice<u8> = self.stream.alloc_zeros(n).map_err(|e| format!("{:?}", e))?;
+
+        unsafe {
+            self.stream
+                .launch_builder(&self.f_vor_init)
+                .arg(&d_rmap)
+                .arg(&mut d_s1a)
+                .arg(&mut d_s2a)
+                .arg(&wu)
+                .arg(&hu)
+                .launch(cfg2d)
+                .map_err(|e| format!("vor_init: {:?}", e))?;
+        }
+        let mut steps = vec![1i32];
+        let mut s = GW.max(GH).next_power_of_two() as i32 / 2;
+        while s >= 1 {
+            steps.push(s);
+            s /= 2;
+        }
+        steps.extend([8, 4, 2, 1, 2, 1]);
+        let mut ping = true;
+        for step in steps {
+            let (i1, i2, o1, o2) = if ping {
+                (&d_s1a, &d_s2a, &mut d_s1b, &mut d_s2b)
+            } else {
+                (&d_s1b, &d_s2b, &mut d_s1a, &mut d_s2a)
+            };
+            unsafe {
+                self.stream
+                    .launch_builder(&self.f_vor_step)
+                    .arg(i1)
+                    .arg(i2)
+                    .arg(o1)
+                    .arg(o2)
+                    .arg(&wu)
+                    .arg(&hu)
+                    .arg(&step)
+                    .launch(cfg2d)
+                    .map_err(|e| format!("vor_step: {:?}", e))?;
+            }
+            ping = !ping;
+        }
+        let (fs1, fs2) = if ping { (&d_s1a, &d_s2a) } else { (&d_s1b, &d_s2b) };
+        unsafe {
+            self.stream
+                .launch_builder(&self.f_grow_rails)
+                .arg(&sc.d_occ)
+                .arg(&sc.d_dist_sq)
+                .arg(fs1)
+                .arg(fs2)
+                .arg(&d_req)
+                .arg(&d_bal)
+                .arg(&bisector_gap_cells)
+                .arg(&mut d_owner)
+                .arg(&wu)
+                .arg(&hu)
+                .launch(cfg2d)
+                .map_err(|e| format!("grow_rails: {:?}", e))?;
+        }
+        self.stream.synchronize().map_err(|e| format!("{:?}", e))?;
+        self.stream.clone_dtoh(&d_owner).map_err(|e| format!("{:?}", e))
+    }
+
+    /// Run `iters` iterations of GPU rubber-band relaxation over all signal polyline vertices.
+    pub fn relax_polylines_gpu(
+        &self,
+        verts: &mut [GpuRubberVertex],
+        static_obs_seeds: &[u32],
+        iters: usize,
+    ) -> Result<(), String> {
+        if verts.is_empty() || iters == 0 {
+            return Ok(());
+        }
+        let n = verts.len() as u32;
+        let wu = GW as u32;
+        let hu = GH as u32;
+        let res_f = RES as f32;
+        let hwy_f = crate::grid::HWY as f32;
+        let mut d_va = self.stream.clone_htod(verts).map_err(|e| format!("{:?}", e))?;
+        let mut d_vb = self.stream.clone_htod(verts).map_err(|e| format!("{:?}", e))?;
+        let d_seeds = self.stream.clone_htod(static_obs_seeds).map_err(|e| format!("{:?}", e))?;
+        let cfg = LaunchConfig::for_num_elems(n);
+
+        let mut ping = true;
+        for _ in 0..iters {
+            let (inp, outp) = if ping { (&d_va, &mut d_vb) } else { (&d_vb, &mut d_va) };
+            unsafe {
+                self.stream
+                    .launch_builder(&self.f_rubber_step)
+                    .arg(inp)
+                    .arg(outp)
+                    .arg(&n)
+                    .arg(&d_seeds)
+                    .arg(&wu)
+                    .arg(&hu)
+                    .arg(&res_f)
+                    .arg(&hwy_f)
+                    .launch(cfg)
+                    .map_err(|e| format!("rubber_step: {:?}", e))?;
+            }
+            ping = !ping;
+        }
+        self.stream.synchronize().map_err(|e| format!("{:?}", e))?;
+        let final_buf = if ping { &d_va } else { &d_vb };
+        let res = self.stream.clone_dtoh(final_buf).map_err(|e| format!("{:?}", e))?;
+        verts.copy_from_slice(&res);
+        Ok(())
+    }
+
+    /// Fast 6-iteration single-board PathFinder on GPU producing dilated `hug_cells` per `net_id`
+    /// so CPU weighted A* converges much faster on cross-board nets.
+    pub fn guide_corridors_gpu(
+        &self,
+        board: &BoardModel,
+        grid: &RoutingGrid,
+        plan: &RoutingPlan,
+        tasks: &[NetTask],
+    ) -> Result<(HashMap<usize, Vec<usize>>, f64), String> {
+        let t0 = Instant::now();
+        let mut hard_block = vec![0u8; TOTAL_CELLS];
+        let mut copper_owner = vec![0u16; TOTAL_CELLS];
+        let mut dilated_owner = vec![0u16; TOTAL_CELLS];
+        let mut via_ok = vec![0u8; NCELLS];
+
+        for l in 0..4 {
+            let base = l * NCELLS;
+            hard_block[base..base + NCELLS]
+                .par_iter_mut()
+                .zip(copper_owner[base..base + NCELLS].par_iter_mut())
+                .zip(dilated_owner[base..base + NCELLS].par_iter_mut())
+                .enumerate()
+                .for_each(|(c, ((hb, co), dl))| {
+                    let li = base + c;
+                    let fl = grid.flags[li];
+                    if (fl & FLG_NO_TRACK) != 0
+                        || (grid.edge_dist[c] as f64) < 0.38
+                        || (grid.npth_dist[c] as f64) < 0.33
+                    {
+                        *hb = 1u8 << l;
+                    }
+                    let sd = grid.static_cu[li];
+                    if sd.net1 != 0 {
+                        if sd.d1 <= 0.01 { *co = sd.net1; }
+                        if sd.d1 <= 0.16 { *dl = sd.net1; }
+                    }
+                });
+        }
+        via_ok.par_iter_mut().enumerate().for_each(|(c, vo)| {
+            let fl = grid.flags[lidx(LAYER_F, c)];
+            if (fl & (FLG_NO_VIA | FLG_IN_SMD_PAD)) == 0
+                && (grid.edge_dist[c] as f64) >= 0.54
+                && (grid.npth_dist[c] as f64) >= 0.48
+                && (grid.pth_hole[c].d1 as f64 >= 0.48 || grid.pth_hole[c].net1 == 0)
+            {
+                *vo = 1;
+            }
+        });
+
+        let mut gpu_tasks = Vec::new();
+        let mut box_off = 0u64;
+        let mut q_off = 0u64;
+        let mut path_off = 0u64;
+        let pad_cells = (4.0 / RES) as u16;
+        for nt in tasks {
+            let net = &board.nets[nt.net_id];
+            if matches!(net.role, NetRole::GroundPlane | NetRole::UnusedNc) || nt.clusters.len() < 2 {
+                continue;
+            }
+            let l_ok = allowed_layers_for_net(plan, net.role, nt.net_id, &net.name);
+            let mut lmask = 0u8;
+            for l in 0..4 {
+                if l_ok[l] { lmask |= 1u8 << l; }
+            }
+            let cl_cells: Vec<(usize, usize, usize)> = nt
+                .clusters
+                .iter()
+                .filter_map(|cl| {
+                    let anc = cluster_anchor_cells(board, grid, nt.net_id, cl);
+                    anc.first().copied()
+                })
+                .collect();
+            if cl_cells.len() < 2 { continue; }
+            let anchor = cl_cells[0];
+            for &other in &cl_cells[1..] {
+                let sx = anchor.1 as u16;
+                let sy = anchor.2 as u16;
+                let dx = other.1 as u16;
+                let dy = other.2 as u16;
+                let bx0 = sx.min(dx).saturating_sub(pad_cells);
+                let bx1 = (sx.max(dx) + pad_cells).min((GW - 1) as u16);
+                let by0 = sy.min(dy).saturating_sub(pad_cells);
+                let by1 = (sy.max(dy) + pad_cells).min((GH - 1) as u16);
+                let bw = (bx1 - bx0 + 1) as u32;
+                let bh = (by1 - by0 + 1) as u32;
+                let box_cells = 4 * bw * bh;
+                let q_cap = (box_cells / 4).max(8192).min(box_cells);
+                let max_path_len = ((bw + bh) * 3).max(256);
+                gpu_tasks.push(GpuTask {
+                    box_offset: box_off,
+                    q_offset: q_off,
+                    path_offset: path_off,
+                    net_id: (nt.net_id + 1) as u32,
+                    q_cap,
+                    max_path_len,
+                    src_x: sx,
+                    src_y: sy,
+                    dst_x: dx,
+                    dst_y: dy,
+                    bx0,
+                    by0,
+                    bx1,
+                    by1,
+                    src_orig_owner: (nt.net_id + 1) as u16,
+                    dst_orig_owner: (nt.net_id + 1) as u16,
+                    src_layer_mask: (lmask & (1u8 << anchor.0)).max(1),
+                    dst_layer_mask: (lmask & (1u8 << other.0)).max(1),
+                    _pad0: 0,
+                    _pad1: 0,
+                    _pad2: 0,
+                });
+                box_off += box_cells as u64;
+                q_off += q_cap as u64;
+                path_off += max_path_len as u64;
+            }
+        }
+        let num_tasks = gpu_tasks.len();
+        if num_tasks == 0 {
+            return Ok((HashMap::new(), 0.0));
+        }
+
+        let params = [GpuPortfolioParams {
+            via_cost: 350,
+            in1_extra: 1_000_000,
+            in2_extra: 160,
+            jitter_seed: 1,
+        }];
+
+        let d_tasks = self.stream.clone_htod(&gpu_tasks).map_err(|e| format!("{:?}", e))?;
+        let d_hard = self.stream.clone_htod(&hard_block).map_err(|e| format!("{:?}", e))?;
+        let d_dil = self.stream.clone_htod(&dilated_owner).map_err(|e| format!("{:?}", e))?;
+        let d_cop = self.stream.clone_htod(&copper_owner).map_err(|e| format!("{:?}", e))?;
+        let d_via = self.stream.clone_htod(&via_ok).map_err(|e| format!("{:?}", e))?;
+        let d_params = self.stream.clone_htod(&params).map_err(|e| format!("{:?}", e))?;
+
+        let mut d_penalty: CudaSlice<u32> = self.stream.alloc_zeros(TOTAL_CELLS).map_err(|e| format!("{:?}", e))?;
+        let mut d_occ: CudaSlice<u32> = self.stream.alloc_zeros(TOTAL_CELLS).map_err(|e| format!("{:?}", e))?;
+        let mut d_hist: CudaSlice<u32> = self.stream.alloc_zeros(TOTAL_CELLS).map_err(|e| format!("{:?}", e))?;
+        let mut d_last: CudaSlice<u32> = self.stream.alloc_zeros(TOTAL_CELLS).map_err(|e| format!("{:?}", e))?;
+        let mut d_state: CudaSlice<u32> = self.stream.alloc_zeros(box_off as usize).map_err(|e| format!("{:?}", e))?;
+        let mut d_stamp: CudaSlice<u32> = self.stream.alloc_zeros(box_off as usize).map_err(|e| format!("{:?}", e))?;
+        let mut d_qa: CudaSlice<u32> = self.stream.alloc_zeros(q_off as usize).map_err(|e| format!("{:?}", e))?;
+        let mut d_qb: CudaSlice<u32> = self.stream.alloc_zeros(q_off as usize).map_err(|e| format!("{:?}", e))?;
+        let mut d_costs: CudaSlice<u32> = self.stream.alloc_zeros(num_tasks).map_err(|e| format!("{:?}", e))?;
+        let mut d_lens: CudaSlice<u32> = self.stream.alloc_zeros(num_tasks).map_err(|e| format!("{:?}", e))?;
+        let mut d_paths: CudaSlice<u32> = self.stream.alloc_zeros(path_off as usize).map_err(|e| format!("{:?}", e))?;
+        let mut d_ov: CudaSlice<u32> = self.stream.alloc_zeros(1).map_err(|e| format!("{:?}", e))?;
+        let mut d_qov: CudaSlice<u32> = self.stream.alloc_zeros(1).map_err(|e| format!("{:?}", e))?;
+
+        let wu = GW as u32;
+        let hu = GH as u32;
+        let escape_r2 = 81u32;
+        let num_tasks_u32 = num_tasks as u32;
+        let num_boards_u32 = 1u32;
+        let total_u32 = TOTAL_CELLS as u32;
+        let present_mult = 150u32;
+        let hist_step = 80u32;
+        let zero_off = 0u32;
+        let cfg_batch = LaunchConfig {
+            grid_dim: (num_tasks_u32, 1, 1),
+            block_dim: (256, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        let cfg_grid = LaunchConfig::for_num_elems(total_u32);
+        let cfg_acc = LaunchConfig { grid_dim: (1, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 };
+
+        for it in 0..6u32 {
+            unsafe {
+                self.stream
+                    .launch_builder(&self.f_wavefront)
+                    .arg(&d_tasks).arg(&num_tasks_u32).arg(&num_tasks_u32).arg(&zero_off)
+                    .arg(&wu).arg(&hu).arg(&escape_r2)
+                    .arg(&d_hard).arg(&d_dil).arg(&d_cop).arg(&d_via)
+                    .arg(&d_penalty).arg(&d_params)
+                    .arg(&mut d_state).arg(&mut d_stamp).arg(&mut d_qa).arg(&mut d_qb)
+                    .arg(&it).arg(&mut d_costs).arg(&mut d_lens).arg(&mut d_paths).arg(&mut d_qov)
+                    .launch(cfg_batch).map_err(|e| format!("guide wf: {:?}", e))?;
+                self.stream
+                    .launch_builder(&self.f_pf_clear)
+                    .arg(&mut d_occ).arg(&mut d_last).arg(&total_u32)
+                    .launch(cfg_grid).map_err(|e| format!("{:?}", e))?;
+                self.stream
+                    .launch_builder(&self.f_pf_accum)
+                    .arg(&d_tasks).arg(&num_tasks_u32).arg(&num_boards_u32).arg(&total_u32)
+                    .arg(&d_lens).arg(&d_paths).arg(&mut d_occ).arg(&mut d_last)
+                    .launch(cfg_acc).map_err(|e| format!("{:?}", e))?;
+                self.stream
+                    .launch_builder(&self.f_pf_update)
+                    .arg(&d_occ).arg(&mut d_hist).arg(&mut d_penalty)
+                    .arg(&total_u32).arg(&total_u32).arg(&present_mult).arg(&hist_step).arg(&mut d_ov)
+                    .launch(cfg_grid).map_err(|e| format!("{:?}", e))?;
+            }
+        }
+        self.stream.synchronize().map_err(|e| format!("{:?}", e))?;
+        let h_lens = self.stream.clone_dtoh(&d_lens).map_err(|e| format!("{:?}", e))?;
+        let h_paths = self.stream.clone_dtoh(&d_paths).map_err(|e| format!("{:?}", e))?;
+
+        let mut map: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (ti, gt) in gpu_tasks.iter().enumerate() {
+            let len = h_lens[ti] as usize;
+            if len == 0 { continue; }
+            let nid = (gt.net_id as usize).saturating_sub(1);
+            let entry = map.entry(nid).or_default();
+            let off = gt.path_offset as usize;
+            for k in (0..len).step_by(2) {
+                let c = (h_paths[off + k] as usize) % NCELLS;
+                let ix = (c % GW) as isize;
+                let iy = (c / GW) as isize;
+                for dy in -5isize..=5 {
+                    for dx in -5isize..=5 {
+                        if dx * dx + dy * dy <= 25 {
+                            let nx = ix + dx;
+                            let ny = iy + dy;
+                            if nx >= 0 && nx < GW as isize && ny >= 0 && ny < GH as isize {
+                                entry.push((ny as usize) * GW + (nx as usize));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for v in map.values_mut() {
+            v.sort_unstable();
+            v.dedup();
+        }
+        Ok((map, t0.elapsed().as_secs_f64() * 1000.0))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn raster_board_panels_gpu(
+        &self,
+        rgb: &mut [u8],
+        img_w: u32,
+        img_h: u32,
+        panels: &[(u32, u32, u32, u32, f32, f32, f32, u32)], // (x0, y0, pw, ph, wx0, wy0, ppm, lmask)
+        pour_owner: &[i32],
+        net_ids: [i32; 6], // [agnd, gnd, 3v3d, 3v3a, 5v, 3v0]
+        boxes: &[GpuDrawBox],
+        segs: &[GpuDrawSeg],
+        circles: &[GpuDrawCircle],
+    ) -> Result<(), String> {
+        let mut d_rgb = self.stream.clone_htod(rgb).map_err(|e| format!("{:?}", e))?;
+        let d_pour = self.stream.clone_htod(pour_owner).map_err(|e| format!("{:?}", e))?;
+        let empty_b = [GpuDrawBox::default()];
+        let empty_s = [GpuDrawSeg::default()];
+        let empty_c = [GpuDrawCircle::default()];
+        let d_boxes = self.stream.clone_htod(if boxes.is_empty() { &empty_b[..] } else { boxes }).map_err(|e| format!("{:?}", e))?;
+        let d_segs = self.stream.clone_htod(if segs.is_empty() { &empty_s[..] } else { segs }).map_err(|e| format!("{:?}", e))?;
+        let d_circles = self.stream.clone_htod(if circles.is_empty() { &empty_c[..] } else { circles }).map_err(|e| format!("{:?}", e))?;
+
+        let gw_u32 = GW as u32;
+        let gh_u32 = GH as u32;
+        let res_f = RES as f32;
+        let hwy_f = crate::grid::HWY as f32;
+        let nb = boxes.len() as u32;
+        let ns = segs.len() as u32;
+        let nc = circles.len() as u32;
+
+        for &(px0, py0, pw, ph, wx0, wy0, ppm, lmask) in panels {
+            let cfg = LaunchConfig {
+                grid_dim: (pw.div_ceil(16), ph.div_ceil(16), 1),
+                block_dim: (16, 16, 1),
+                shared_mem_bytes: 0,
+            };
+            unsafe {
+                self.stream
+                    .launch_builder(&self.f_raster_panel)
+                    .arg(&mut d_rgb)
+                    .arg(&img_w)
+                    .arg(&img_h)
+                    .arg(&px0)
+                    .arg(&py0)
+                    .arg(&pw)
+                    .arg(&ph)
+                    .arg(&wx0)
+                    .arg(&wy0)
+                    .arg(&ppm)
+                    .arg(&lmask)
+                    .arg(&d_pour)
+                    .arg(&gw_u32)
+                    .arg(&gh_u32)
+                    .arg(&res_f)
+                    .arg(&hwy_f)
+                    .arg(&net_ids[0])
+                    .arg(&net_ids[1])
+                    .arg(&net_ids[2])
+                    .arg(&net_ids[3])
+                    .arg(&net_ids[4])
+                    .arg(&net_ids[5])
+                    .arg(&d_boxes)
+                    .arg(&nb)
+                    .arg(&d_segs)
+                    .arg(&ns)
+                    .arg(&d_circles)
+                    .arg(&nc)
+                    .launch(cfg)
+                    .map_err(|e| format!("raster_panel: {:?}", e))?;
+            }
+        }
+        self.stream.synchronize().map_err(|e| format!("{:?}", e))?;
+        let out = self.stream.clone_dtoh(&d_rgb).map_err(|e| format!("{:?}", e))?;
+        rgb.copy_from_slice(&out);
+        Ok(())
+    }
+}

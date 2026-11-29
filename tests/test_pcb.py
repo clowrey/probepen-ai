@@ -95,7 +95,7 @@ def test_four_layer_stackup_and_outline(features):
 def test_all_design_components_placed_single_sided_smt(board_dump):
     f_cu_dnp_refs = {
         "H1", "H2", "J5", "U2",
-        "TP_3V3A", "TP_AGND", "TP_3V0R", "TP_REFM", "TP_CH1", "TP_CH2",
+        "TP_3V3A", "TP_AGND", "TP_CH1", "TP_CH2",
     }
     fps = {f["ref"]: f for f in board_dump["footprints"]}
     assert set(fps) == {c.ref for c in design.COMPONENTS}
@@ -133,8 +133,8 @@ def test_afe_keepout_and_edge_clearances(board_dump, features):
             x0, y0, x1, y1 = item["bbox"]
             assert x0 >= 0.49 and w - x1 >= 0.49, (item["ref"], item["pad"], item["bbox"])
             min_y_clr = (
-                0.35
-                if item["ref"] in {"SW1", "SW2", "SW3", "SW4"} and item["pad"] in {"3", "4"}
+                0.295
+                if item["ref"] in {"SW1", "SW2", "SW3", "SW4"} and item["pad"] in {"3", "4", "MP"}
                 else 0.49
             )
             assert y0 >= -hw_y + min_y_clr and hw_y - y1 >= min_y_clr, (

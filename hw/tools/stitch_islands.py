@@ -24,7 +24,8 @@ import pcbnew
 NETS = ("/GND", "/AGND")
 VIA, DRILL = 0.45, 0.25
 EDGE_IN = 0.22
-CLEAR = 0.35
+CLEAR = 0.38
+VIA_PAD_CLEAR = VIA / 2 + 0.02
 MM, TO = pcbnew.FromMM, pcbnew.ToMM
 OUTER = (pcbnew.F_Cu, pcbnew.B_Cu)
 INNER = (pcbnew.In1_Cu, pcbnew.In2_Cu)
@@ -87,7 +88,17 @@ def main(src, dst, inner=False):
                 site = None
                 for c in cands:
                     cx, cy = TO(c.x), TO(c.y)
-                    if any(z.Outline().Contains(c) for z in no_via):
+                    if any(
+                        z.Outline().Contains(c)
+                        or any(
+                            z.Outline().Contains(pcbnew.VECTOR2I(
+                                int(c.x + MM(VIA_PAD_CLEAR * math.cos(2 * math.pi * k / 8))),
+                                int(c.y + MM(VIA_PAD_CLEAR * math.sin(2 * math.pi * k / 8))),
+                            ))
+                            for k in range(8)
+                        )
+                        for z in no_via
+                    ):
                         continue
                     tie = [il for il in (pcbnew.F_Cu, pcbnew.In1_Cu, pcbnew.In2_Cu, pcbnew.B_Cu) if il != layer] \
                         if inner else INNER
@@ -111,9 +122,13 @@ def main(src, dst, inner=False):
                     if not ok:
                         continue
                     for p in pads:
-                        if p.GetNetname() == net:
-                            continue
                         bb = p.GetBoundingBox()
+                        if p.GetNetname() == net:
+                            if p.GetAttribute() == pcbnew.PAD_ATTRIB_SMD and p.GetNumber() not in ("EP", "81", "49", "9", "17", "25"):
+                                if TO(bb.GetLeft()) - 0.05 <= cx <= TO(bb.GetRight()) + 0.05 and TO(bb.GetTop()) - 0.05 <= cy <= TO(bb.GetBottom()) + 0.05:
+                                    ok = False
+                                    break
+                            continue
                         dx = max(TO(bb.GetLeft()) - cx, 0, cx - TO(bb.GetRight()))
                         dy = max(TO(bb.GetTop()) - cy, 0, cy - TO(bb.GetBottom()))
                         if math.hypot(dx, dy) < CLEAR:

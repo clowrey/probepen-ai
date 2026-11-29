@@ -25,7 +25,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from hardware.pcb_datum import point_in_pcb  # noqa: E402
+from hardware.pcb_datum import PCB as _DATUM, point_in_pcb  # noqa: E402
+from hw import regulator_ck  # noqa: E402
+
+_UX, _UY = (float(v) for v in _DATUM["rp2354b_xy"])
+_REG_CK_SEGS = {
+    (n, l, round(_UX + x1, 3), round(_UY + y1, 3), round(_UX + x2, 3), round(_UY + y2, 3))
+    for n, l, _w, x1, y1, x2, y2 in regulator_ck.TRACKS
+} | {
+    (n, l, round(_UX + x2, 3), round(_UY + y2, 3), round(_UX + x1, 3), round(_UY + y1, 3))
+    for n, l, _w, x1, y1, x2, y2 in regulator_ck.TRACKS
+}
 
 CLR = 0.11            # 0.10 mm class clearance plus a margin
 CLR_ANALOG = 0.15     # between an analog net and any other class
@@ -331,6 +341,11 @@ def runs(bd, net, lay):
     vias = [((x, y), size / 2) for n, x, y, size, _ in bd.vias if n == net]
     pads = bd.pads.get((net, lay), ())
     frozen = set()
+    for u in tids:
+        if bd.tracks[u][3] == "seg":
+            p0, p1 = bd.tracks[u][4]
+            if (net, lay, *key(p0), *key(p1)) in _REG_CK_SEGS:
+                frozen.add(u)
     tee = set()
 
     def poly_of(u):

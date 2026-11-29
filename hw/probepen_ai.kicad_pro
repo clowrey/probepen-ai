@@ -575,7 +575,15 @@
       },
       {
         "netclass": "LV",
+        "pattern": "/CH1_FB"
+      },
+      {
+        "netclass": "LV",
         "pattern": "/CH1_GAIN_LO"
+      },
+      {
+        "netclass": "LV",
+        "pattern": "/CH1_GSW"
       },
       {
         "netclass": "ANALOG",
@@ -586,8 +594,32 @@
         "pattern": "/CH1_INV"
       },
       {
+        "netclass": "LV",
+        "pattern": "/CH1_LEGA"
+      },
+      {
+        "netclass": "LV",
+        "pattern": "/CH1_OFS1"
+      },
+      {
+        "netclass": "LV",
+        "pattern": "/CH1_OFS_PWM"
+      },
+      {
         "netclass": "ANALOG",
         "pattern": "/CH1_OUT"
+      },
+      {
+        "netclass": "LV",
+        "pattern": "/CH1_PIVOT"
+      },
+      {
+        "netclass": "LV",
+        "pattern": "/CH1_RNG_DIV"
+      },
+      {
+        "netclass": "LV",
+        "pattern": "/CH1_RNG_X3"
       },
       {
         "netclass": "ANALOG",
@@ -611,7 +643,15 @@
       },
       {
         "netclass": "LV",
+        "pattern": "/CH2_FB"
+      },
+      {
+        "netclass": "LV",
         "pattern": "/CH2_GAIN_LO"
+      },
+      {
+        "netclass": "LV",
+        "pattern": "/CH2_GSW"
       },
       {
         "netclass": "ANALOG",
@@ -622,8 +662,32 @@
         "pattern": "/CH2_INV"
       },
       {
+        "netclass": "LV",
+        "pattern": "/CH2_LEGA"
+      },
+      {
+        "netclass": "LV",
+        "pattern": "/CH2_OFS1"
+      },
+      {
+        "netclass": "LV",
+        "pattern": "/CH2_OFS_PWM"
+      },
+      {
         "netclass": "ANALOG",
         "pattern": "/CH2_OUT"
+      },
+      {
+        "netclass": "LV",
+        "pattern": "/CH2_PIVOT"
+      },
+      {
+        "netclass": "LV",
+        "pattern": "/CH2_RNG_DIV"
+      },
+      {
+        "netclass": "LV",
+        "pattern": "/CH2_RNG_X3"
       },
       {
         "netclass": "ANALOG",
@@ -722,8 +786,20 @@
         "pattern": "/QSPI_SS_N"
       },
       {
+        "netclass": "LV",
+        "pattern": "/REFBUF_B"
+      },
+      {
         "netclass": "ANALOG",
         "pattern": "/REF_MID"
+      },
+      {
+        "netclass": "LV",
+        "pattern": "/REF_MID_DRV"
+      },
+      {
+        "netclass": "LV",
+        "pattern": "/REF_SET"
       },
       {
         "netclass": "ANALOG",

@@ -1,0 +1,1786 @@
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::time::Instant;
+
+use crate::backend::{CpuRayonBackend, NetParams, RouterBackend};
+use crate::clusters::{Cluster, NetTask};
+use crate::geom::{dist, octi_turn_steps, pt_poly_dist, Pt};
+use crate::grid::{
+    cidx, gx, gy, lidx, make_disk_offsets, make_step_delta_offsets, wx, wy, FLG_AFE_TOP_DIG,
+    FLG_B_3V3_CORE, FLG_MCU_COLLAR, FLG_VALID_AGND_VIA, FLG_VALID_GND_VIA, GH, GW, NCELLS, RES,
+    TOTAL_CELLS, RoutingGrid,
+};
+use crate::model::{BoardModel, NetRole, LAYER_B, LAYER_F, LAYER_IN2};
+use crate::plan::RoutingPlan;
+use crate::triage::{diagnose_stuck, SolverLimits, StuckReport};
+
+const DIRS: [(isize, isize, f64); 8] = [
+    (1, 0, 1.0),
+    (1, 1, std::f64::consts::SQRT_2),
+    (0, 1, 1.0),
+    (-1, 1, std::f64::consts::SQRT_2),
+    (-1, 0, 1.0),
+    (-1, -1, std::f64::consts::SQRT_2),
+    (0, -1, 1.0),
+    (1, -1, std::f64::consts::SQRT_2),
+];
+
+#[derive(Clone, Copy)]
+struct HeapNode {
+    f: f32,
+    g: f32,
+    li: u32,
+    dir_in: u8,
+    in2_steps: u16,
+}
+
+impl PartialEq for HeapNode {
+    fn eq(&self, other: &Self) -> bool {
+        self.f == other.f
+    }
+}
+impl Eq for HeapNode {}
+impl Ord for HeapNode {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other.f.partial_cmp(&self.f).unwrap_or(Ordering::Equal)
+    }
+}
+impl PartialOrd for HeapNode {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GridPath {
+    pub layer: usize,
+    pub width: f64,
+    pub cells: Vec<(usize, usize)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NetRoute {
+    pub net_id: usize,
+    pub paths: Vec<GridPath>,
+    pub vias: Vec<(usize, usize)>,
+    pub stamped: Vec<usize>,
+    pub complete: bool,
+    pub failed_starts: Vec<(usize, usize, usize)>,
+    pub failed_targets: Vec<(usize, usize, usize)>,
+}
+
+#[derive(Clone)]
+struct WidthKernel {
+    stamp: Vec<(isize, isize)>,
+    check: Vec<(isize, isize)>,
+    step_delta: [Vec<(isize, isize)>; 8],
+}
+
+pub struct AstarScratch {
+    gen_id: u32,
+    node_gen: Vec<u32>,
+    closed_gen: Vec<u32>,
+    g_score: Vec<f32>,
+    parent_li: Vec<u32>,
+    in2_run: Vec<u16>,
+    target_gen: u32,
+    target_mark: Vec<u32>,
+    near_own_gen: u32,
+    near_own_mark: Vec<u32>,
+    local_occ_gen: u32,
+    local_occ_mark: Vec<u32>,
+    hug_gen: u32,
+    hug_mark: Vec<u32>,
+    visited_gen: u32,
+    visited_mark: Vec<u32>,
+    heap: BinaryHeap<HeapNode>,
+    kernels: HashMap<u32, WidthKernel>,
+}
+
+impl AstarScratch {
+    pub fn new() -> Self {
+        Self {
+            gen_id: 0,
+            node_gen: vec![0; TOTAL_CELLS],
+            closed_gen: vec![0; TOTAL_CELLS],
+            g_score: vec![0.0; TOTAL_CELLS],
+            parent_li: vec![0; TOTAL_CELLS],
+            in2_run: vec![0; TOTAL_CELLS],
+            target_gen: 0,
+            target_mark: vec![0; TOTAL_CELLS],
+            near_own_gen: 0,
+            near_own_mark: vec![0; TOTAL_CELLS],
+            local_occ_gen: 0,
+            local_occ_mark: vec![0; TOTAL_CELLS],
+            hug_gen: 0,
+            hug_mark: vec![0; NCELLS],
+            visited_gen: 0,
+            visited_mark: vec![0; TOTAL_CELLS],
+            heap: BinaryHeap::with_capacity(8192),
+            kernels: HashMap::new(),
+        }
+    }
+
+    fn kernel_for(&mut self, width: f64, extra_clr: f64) -> WidthKernel {
+        let key = ((width + extra_clr) * 10000.0).round() as u32;
+        if let Some(k) = self.kernels.get(&key) {
+            return k.clone();
+        }
+        let r_half = width * 0.5 + 0.072 + extra_clr;
+        let disk = make_disk_offsets(r_half);
+        let k = WidthKernel {
+            stamp: disk.clone(),
+            check: disk,
+            step_delta: make_step_delta_offsets(r_half),
+        };
+        self.kernels.insert(key, k.clone());
+        k
+    }
+}
+
+pub fn role_priority(role: NetRole) -> u8 {
+    match role {
+        NetRole::Crystal => 0,
+        NetRole::HvInput => 1,
+        NetRole::UsbMcuPair => 2,
+        NetRole::AdcBus => 3,
+        NetRole::AfeSumming => 4,
+        NetRole::AfeSignal => 5,
+        NetRole::UsbConnPair => 6,
+        NetRole::PowerLocal => 7,
+        NetRole::DigitalFast => 8,
+        NetRole::DigitalSlow => 9,
+        NetRole::In2SupplyRail => 10,
+        NetRole::GroundPlane => 11,
+        NetRole::UnusedNc => 12,
+    }
+}
+
+pub fn allowed_layers(role: NetRole, net_name: &str) -> [bool; 4] {
+    match role {
+        NetRole::HvInput | NetRole::Crystal | NetRole::UsbMcuPair | NetRole::AdcBus => {
+            [true, false, false, false]
+        }
+        NetRole::AfeSumming
+        | NetRole::AfeSignal
+        | NetRole::UsbConnPair
+        | NetRole::DigitalFast => [true, false, false, true],
+        NetRole::PowerLocal => {
+            if net_name == "LCD_LEDA" {
+                [true, false, true, true]
+            } else {
+                [true, false, false, true]
+            }
+        }
+        NetRole::DigitalSlow | NetRole::In2SupplyRail => [true, false, true, true],
+        NetRole::GroundPlane => [true, false, false, true],
+        NetRole::UnusedNc => [false; 4],
+    }
+}
+
+pub fn allowed_layers_for_net(
+    plan: &RoutingPlan,
+    role: NetRole,
+    net_id: usize,
+    net_name: &str,
+) -> [bool; 4] {
+    plan.allowed_layers_for(net_id, allowed_layers(role, net_name))
+}
+
+fn via_cost_mm(role: NetRole, net_name: &str) -> f64 {
+    match role {
+        NetRole::HvInput | NetRole::Crystal | NetRole::UsbMcuPair | NetRole::AdcBus => 1e9,
+        NetRole::AfeSumming => 9.0,
+        NetRole::AfeSignal => {
+            if matches!(net_name, "REF_MID" | "CH1_VDIV" | "CH2_VDIV") {
+                6.0
+            } else {
+                4.0
+            }
+        }
+        NetRole::UsbConnPair | NetRole::DigitalFast => 3.0,
+        NetRole::PowerLocal => 2.5,
+        NetRole::DigitalSlow => 2.0,
+        NetRole::In2SupplyRail => 1.0,
+        NetRole::GroundPlane => 0.8,
+        NetRole::UnusedNc => 1e9,
+    }
+}
+
+pub fn cluster_anchor_cells(
+    board: &BoardModel,
+    grid: &RoutingGrid,
+    net_id: usize,
+    cl: &Cluster,
+) -> Vec<(usize, usize, usize)> {
+    let net = &board.nets[net_id];
+    let width = net.outer_width;
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    if net.name == "+3V3_DIG" || net.name == "+1V1_CORE" {
+        let mut outer_fvia = Vec::new();
+        for v in &board.fixed_vias {
+            if v.net_id == net_id
+                && ((v.xy.x - board.ux).abs() > 4.5 || (v.xy.y - board.uy).abs() > 4.5)
+                && cl.anchors.iter().any(|&(_, pt)| dist(pt, v.xy) < 0.05)
+            {
+                let ix = gx(v.xy.x).clamp(0, (GW - 1) as isize) as usize;
+                let iy = gy(v.xy.y).clamp(0, (GH - 1) as isize) as usize;
+                outer_fvia.push((crate::model::LAYER_IN2, ix, iy));
+                outer_fvia.push((crate::model::LAYER_B, ix, iy));
+            }
+        }
+        if !outer_fvia.is_empty() {
+            return outer_fvia;
+        }
+    }
+
+    for &pid in &cl.pad_ids {
+        let p = &board.pads[pid];
+        let mut cands: Vec<(usize, usize, f64)> = Vec::new();
+        let i0 = (gx(p.bbox.x0) - 1).max(0) as usize;
+        let i1 = (gx(p.bbox.x1) + 1).min((GW - 1) as isize) as usize;
+        let j0 = (gy(p.bbox.y0) - 1).max(0) as usize;
+        let j1 = (gy(p.bbox.y1) + 1).min((GH - 1) as isize) as usize;
+        for iy in j0..=j1 {
+            for ix in i0..=i1 {
+                let pt = Pt::new(wx(ix), wy(iy));
+                if pt_poly_dist(pt, &p.poly) <= 0.02 {
+                    let c = cidx(ix, iy);
+                    if grid.static_track_legal(board, net_id, p.layer, c, width, true) {
+                        cands.push((ix, iy, dist(pt, p.center)));
+                    }
+                }
+            }
+        }
+        if cands.is_empty() {
+            let ix = gx(p.center.x).clamp(0, (GW - 1) as isize) as usize;
+            let iy = gy(p.center.y).clamp(0, (GH - 1) as isize) as usize;
+            if seen.insert((p.layer, ix, iy)) {
+                out.push((p.layer, ix, iy));
+            }
+        } else {
+            cands.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap());
+            let best = cands[0];
+            if seen.insert((p.layer, best.0, best.1)) {
+                out.push((p.layer, best.0, best.1));
+            }
+            if p.bbox.x1 - p.bbox.x0 > 1.2 || p.bbox.y1 - p.bbox.y0 > 1.2 {
+                let min_x = cands.iter().min_by_key(|v| v.0).unwrap();
+                let max_x = cands.iter().max_by_key(|v| v.0).unwrap();
+                let min_y = cands.iter().min_by_key(|v| v.1).unwrap();
+                let max_y = cands.iter().max_by_key(|v| v.1).unwrap();
+                for &q in &[min_x, max_x, min_y, max_y] {
+                    if seen.insert((p.layer, q.0, q.1)) {
+                        out.push((p.layer, q.0, q.1));
+                    }
+                }
+            }
+        }
+    }
+
+    if cl.pad_ids.is_empty() || net.name == "+3V3_DIG" || net.name == "+1V1_CORE" {
+        for &(lay, pt) in &cl.anchors {
+            let ix = gx(pt.x).clamp(0, (GW - 1) as isize) as usize;
+            let iy = gy(pt.y).clamp(0, (GH - 1) as isize) as usize;
+            if seen.insert((lay, ix, iy)) {
+                out.push((lay, ix, iy));
+            }
+        }
+    }
+    out
+}
+
+fn mark_near_own(
+    scratch: &mut AstarScratch,
+    pad_anchors: &[(usize, usize, usize)],
+) {
+    scratch.near_own_gen += 1;
+    let mg = scratch.near_own_gen;
+    let r = 9isize;
+    for &(l, ix, iy) in pad_anchors {
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx * dx + dy * dy <= r * r {
+                    let nx = ix as isize + dx;
+                    let ny = iy as isize + dy;
+                    if nx >= 0 && nx < GW as isize && ny >= 0 && ny < GH as isize {
+                        let li = lidx(l, cidx(nx as usize, ny as usize));
+                        scratch.near_own_mark[li] = mg;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Hard via checks: ONLY fixed regulator vias and same-net vias (dynamic foreign vias are negotiated in occ).
+#[inline]
+fn check_via_hard(fixed_foreign_vias: &[Pt], same_net_vias: &[Pt], x: f64, y: f64) -> bool {
+    for &vp in fixed_foreign_vias {
+        if (x - vp.x).hypot(y - vp.y) < 0.615 {
+            return false;
+        }
+    }
+    for &vp in same_net_vias {
+        if (x - vp.x).hypot(y - vp.y) < 0.515 {
+            return false;
+        }
+    }
+    true
+}
+
+#[inline]
+fn check_path_vias(scratch: &AstarScratch, mut cur_li: usize, x: f64, y: f64) -> bool {
+    let mut prev_layer = cur_li / NCELLS;
+    loop {
+        let p = scratch.parent_li[cur_li];
+        if p == u32::MAX {
+            break;
+        }
+        let pli = p as usize;
+        let play = pli / NCELLS;
+        if play != prev_layer {
+            let c = cur_li % NCELLS;
+            let vx = wx(c % GW);
+            let vy = wy(c / GW);
+            if (x - vx).hypot(y - vy) < 0.54 {
+                return false;
+            }
+        }
+        prev_layer = play;
+        cur_li = pli;
+    }
+    true
+}
+
+fn collect_stamped(
+    grid: &RoutingGrid,
+    scratch: &mut AstarScratch,
+    extra_clr: f64,
+    paths: &[GridPath],
+    vias: &[(usize, usize)],
+    out: &mut Vec<usize>,
+) {
+    scratch.visited_gen += 1;
+    let vg = scratch.visited_gen;
+    for p in paths {
+        let k = scratch.kernel_for(p.width, extra_clr);
+        for &(ix, iy) in &p.cells {
+            for &(dx, dy) in &k.stamp {
+                let nx = ix as isize + dx;
+                let ny = iy as isize + dy;
+                if nx >= 0 && nx < GW as isize && ny >= 0 && ny < GH as isize {
+                    let li = lidx(p.layer, cidx(nx as usize, ny as usize));
+                    if scratch.visited_mark[li] != vg {
+                        scratch.visited_mark[li] = vg;
+                        out.push(li);
+                    }
+                }
+            }
+        }
+    }
+    for &(ix, iy) in vias {
+        for layer in 0..4 {
+            for &(dx, dy) in &grid.via_stamp_offsets {
+                let nx = ix as isize + dx;
+                let ny = iy as isize + dy;
+                if nx >= 0 && nx < GW as isize && ny >= 0 && ny < GH as isize {
+                    let li = lidx(layer, cidx(nx as usize, ny as usize));
+                    if scratch.visited_mark[li] != vg {
+                        scratch.visited_mark[li] = vg;
+                        out.push(li);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn stamp_route(grid: &mut RoutingGrid, route: &NetRoute) {
+    for &li in &route.stamped {
+        grid.add_occ(li, route.net_id);
+    }
+}
+
+pub fn rip_up_route(grid: &mut RoutingGrid, route: &NetRoute) {
+    for &li in &route.stamped {
+        grid.remove_occ(li, route.net_id);
+    }
+}
+
+struct SearchOpts<'a> {
+    pres_factor: f64,
+    in2_cost_mult: f64,
+    in2_max_steps: u16,
+    allow_via: bool,
+    bbox: (usize, usize, usize, usize),
+    hug_cells: Option<&'a [usize]>,
+    fixed_foreign_vias: &'a [Pt],
+    same_net_vias: &'a [Pt],
+    local_occ: &'a [usize],
+    is_plane_tap: bool,
+    plane_flag: u16,
+    allow_target_cells: bool,
+    ignore_peer_occ: bool,
+    max_expansions: usize,
+}
+
+fn run_astar(
+    board: &BoardModel,
+    grid: &RoutingGrid,
+    plan: &RoutingPlan,
+    scratch: &mut AstarScratch,
+    net_id: usize,
+    starts: &[(usize, usize, usize)],
+    targets: &[(usize, usize, usize)],
+    opts: &SearchOpts<'_>,
+) -> Option<(Vec<GridPath>, Vec<(usize, usize)>)> {
+    let net = &board.nets[net_id];
+    let layers_ok = allowed_layers_for_net(plan, net.role, net_id, &net.name);
+    let extra_clr = if net.is_hv {
+        0.155
+    } else if net.is_analog {
+        0.018
+    } else {
+        0.0
+    };
+    let outer_w = net.outer_width;
+    let in2_w = net.in2_width;
+    let k_outer = scratch.kernel_for(outer_w, extra_clr);
+    let k_in2 = scratch.kernel_for(in2_w, extra_clr);
+    let v_cost = via_cost_mm(net.role, &net.name);
+
+    scratch.gen_id += 1;
+    let gid = scratch.gen_id;
+    scratch.target_gen += 1;
+    let tg = scratch.target_gen;
+    scratch.heap.clear();
+
+    let mg = scratch.near_own_gen;
+
+    scratch.local_occ_gen += 1;
+    let log = scratch.local_occ_gen;
+    for &li in opts.local_occ {
+        scratch.local_occ_mark[li] = log;
+    }
+
+    let has_hug = if let Some(hc) = opts.hug_cells {
+        scratch.hug_gen += 1;
+        let hg = scratch.hug_gen;
+        for &c in hc {
+            scratch.hug_mark[c] = hg;
+        }
+        true
+    } else {
+        false
+    };
+    let hg = scratch.hug_gen;
+
+    let mut bins = [(GW, 0usize, GH, 0usize); 16];
+    for &(l, ix, iy) in targets {
+        let li = lidx(l, cidx(ix, iy));
+        scratch.target_mark[li] = tg;
+        let b = (iy * 4 / GH).min(3) * 4 + (ix * 4 / GW).min(3);
+        bins[b].0 = bins[b].0.min(ix);
+        bins[b].1 = bins[b].1.max(ix);
+        bins[b].2 = bins[b].2.min(iy);
+        bins[b].3 = bins[b].3.max(iy);
+    }
+    let active_bins: Vec<(usize, usize, usize, usize)> = bins
+        .into_iter()
+        .filter(|b| b.0 <= b.1)
+        .collect();
+
+    let heur_scale = match net.role {
+        NetRole::In2SupplyRail => 1.05,
+        NetRole::DigitalSlow | NetRole::DigitalFast | NetRole::PowerLocal | NetRole::UsbConnPair => 1.85,
+        NetRole::GroundPlane => 1.15,
+        _ => 0.99,
+    };
+
+    let heur = |ix: usize, iy: usize| -> f32 {
+        let tgt_h = if !active_bins.is_empty() && (!opts.is_plane_tap || opts.allow_target_cells) {
+            let mut best = f64::INFINITY;
+            for &(tx0, tx1, ty0, ty1) in &active_bins {
+                let dx = if ix < tx0 { tx0 - ix } else if ix > tx1 { ix - tx1 } else { 0 } as f64;
+                let dy = if iy < ty0 { ty0 - iy } else if iy > ty1 { iy - ty1 } else { 0 } as f64;
+                let d_min = dx.min(dy);
+                let d_max = dx.max(dy);
+                let d = (d_max - d_min + d_min * std::f64::consts::SQRT_2) * RES * heur_scale;
+                if d < best {
+                    best = d;
+                }
+            }
+            best as f32
+        } else {
+            f32::INFINITY
+        };
+        if opts.is_plane_tap {
+            let c = cidx(ix, iy);
+            let p_h = if net.name == "AGND" {
+                grid.agnd_via_dist[c]
+            } else {
+                grid.gnd_via_dist[c]
+            };
+            p_h.min(tgt_h)
+        } else if tgt_h.is_finite() {
+            tgt_h
+        } else {
+            0.0
+        }
+    };
+
+    let crit_scale = match net.role {
+        NetRole::HvInput | NetRole::Crystal | NetRole::UsbMcuPair | NetRole::AdcBus => 1.0,
+        NetRole::AfeSumming | NetRole::AfeSignal => 0.9,
+        _ => 1.0,
+    };
+
+    for &(l, ix, iy) in starts {
+        if !layers_ok[l] {
+            continue;
+        }
+        let li = lidx(l, cidx(ix, iy));
+        let k = if l == LAYER_IN2 { &k_in2 } else { &k_outer };
+        let mut start_cong = 0.0f64;
+        if !opts.ignore_peer_occ {
+            for &(ox, oy) in &k.check {
+                let cx = ix as isize + ox;
+                let cy = iy as isize + oy;
+                if cx >= 0 && cx < GW as isize && cy >= 0 && cy < GH as isize {
+                    let cli = lidx(l, cidx(cx as usize, cy as usize));
+                    if scratch.local_occ_mark[cli] != log {
+                        let fc = grid.foreign_occ_count(cli, net_id);
+                        let h = grid.hist[cli] as f64;
+                        if fc > 0 || h > 0.0 {
+                            let c_cell = (fc as f64) * opts.pres_factor * crit_scale + h;
+                            if c_cell > start_cong {
+                                start_cong = c_cell;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let sg = start_cong as f32;
+        scratch.node_gen[li] = gid;
+        scratch.g_score[li] = sg;
+        scratch.parent_li[li] = u32::MAX;
+        scratch.in2_run[li] = 0;
+        scratch.heap.push(HeapNode {
+            f: sg + heur(ix, iy),
+            g: sg,
+            li: li as u32,
+            dir_in: 8,
+            in2_steps: 0,
+        });
+    }
+
+    let (bx0, by0, bx1, by1) = opts.bbox;
+    let mut goal_li: Option<(usize, bool)> = None;
+    let mut expansions = 0usize;
+    let max_expansions = opts.max_expansions;
+    let is_core_net = matches!(net.name.as_str(), "+3V3_DIG" | "+1V1_CORE" | "GND");
+
+    while let Some(cur) = scratch.heap.pop() {
+        let li = cur.li as usize;
+        if cur.dir_in == 9 {
+            goal_li = Some((li, true));
+            break;
+        }
+        if scratch.closed_gen[li] == gid {
+            continue;
+        }
+        scratch.closed_gen[li] = gid;
+        if cur.g > scratch.g_score[li] + 1e-4 {
+            continue;
+        }
+        expansions += 1;
+        if expansions > max_expansions {
+            break;
+        }
+
+        let layer = li / NCELLS;
+        let c = li % NCELLS;
+        let iy = c / GW;
+        let ix = c % GW;
+
+        if scratch.target_mark[li] == tg {
+            goal_li = Some((li, false));
+            break;
+        }
+        if opts.is_plane_tap && (layer == LAYER_F || layer == LAYER_B) {
+            if (grid.flags[li] & opts.plane_flag) != 0 && grid.static_via_legal(board, net_id, c) {
+                let pt = Pt::new(wx(ix), wy(iy));
+                if check_via_hard(opts.fixed_foreign_vias, opts.same_net_vias, pt.x, pt.y)
+                    && check_path_vias(scratch, li, pt.x, pt.y)
+                {
+                    let mut v_cong = 0.0f64;
+                    for &(dx, dy) in &grid.via_check_offsets {
+                        let nx = ix as isize + dx;
+                        let ny = iy as isize + dy;
+                        if nx < 0 || nx >= GW as isize || ny < 0 || ny >= GH as isize {
+                            v_cong = 1e6;
+                            break;
+                        }
+                        let vc = cidx(nx as usize, ny as usize);
+                        for vl in 0..4 {
+                            let vli = lidx(vl, vc);
+                            if opts.ignore_peer_occ || scratch.local_occ_mark[vli] == log {
+                                continue;
+                            }
+                            let fc = grid.foreign_occ_count(vli, net_id);
+                            let h = grid.hist[vli] as f64;
+                            if fc > 0 || h > 0.0 {
+                                let c_cell = (fc as f64) * opts.pres_factor + h;
+                                if c_cell > v_cong {
+                                    v_cong = c_cell;
+                                }
+                            }
+                        }
+                    }
+                    if v_cong < 1e5 {
+                        let bus_via_pen = plan.via_penalty_mm(net_id, c);
+                        let tap_cost = cur.g + (v_cost * 0.5 + v_cong + bus_via_pen) as f32;
+                        scratch.heap.push(HeapNode {
+                            f: tap_cost,
+                            g: tap_cost,
+                            li: li as u32,
+                            dir_in: 9,
+                            in2_steps: 0,
+                        });
+                    }
+                }
+            }
+        }
+
+        let w = if layer == LAYER_IN2 { in2_w } else { outer_w };
+        let k = if layer == LAYER_IN2 { &k_in2 } else { &k_outer };
+
+        // 1. 8-connected planar steps
+        for (d_idx, &(dx, dy, step_len)) in DIRS.iter().enumerate() {
+            let nx_i = ix as isize + dx;
+            let ny_i = iy as isize + dy;
+            if nx_i < bx0 as isize || nx_i > bx1 as isize || ny_i < by0 as isize || ny_i > by1 as isize {
+                continue;
+            }
+            let nx = nx_i as usize;
+            let ny = ny_i as usize;
+            let nc = cidx(nx, ny);
+            let nli = lidx(layer, nc);
+            if scratch.closed_gen[nli] == gid {
+                continue;
+            }
+
+            let turn_cost = if cur.dir_in < 8 {
+                let ts = octi_turn_steps(cur.dir_in, d_idx as u8);
+                if ts >= 3 {
+                    continue;
+                }
+                match ts {
+                    0 => 0.0,
+                    1 => 0.30,
+                    2 => 1.60,
+                    _ => continue,
+                }
+            } else {
+                0.0
+            };
+
+            let next_in2 = if layer == LAYER_IN2 {
+                let add = if dx != 0 && dy != 0 { 2 } else { 1 };
+                let tot = cur.in2_steps.saturating_add(add);
+                if tot > opts.in2_max_steps {
+                    continue;
+                }
+                tot
+            } else {
+                0
+            };
+
+            let near_own = scratch.near_own_mark[nli] == mg;
+            if !grid.static_track_legal(board, net_id, layer, nc, w, near_own) {
+                continue;
+            }
+
+            let mut cong = 0.0f64;
+            if !opts.ignore_peer_occ {
+                let check_list = if cur.dir_in == 8 {
+                    &k.check
+                } else {
+                    &k.step_delta[d_idx]
+                };
+                for &(ox, oy) in check_list {
+                    let cx = nx_i + ox;
+                    let cy = ny_i + oy;
+                    if cx < 0 || cx >= GW as isize || cy < 0 || cy >= GH as isize {
+                        continue;
+                    }
+                    let cli = lidx(layer, cidx(cx as usize, cy as usize));
+                    if scratch.local_occ_mark[cli] == log {
+                        continue;
+                    }
+                    let fc = grid.foreign_occ_count(cli, net_id);
+                    let h = grid.hist[cli] as f64;
+                    if fc > 0 || h > 0.0 {
+                        let c_cell = (fc as f64) * opts.pres_factor * crit_scale + h;
+                        if c_cell > cong {
+                            cong = c_cell;
+                        }
+                    }
+                }
+            }
+
+            let mut step_cost = step_len * RES;
+            let nfl = grid.flags[nli];
+            if layer == LAYER_IN2 {
+                if net.role == NetRole::In2SupplyRail {
+                    let y = wy(ny);
+                    if y.abs() >= 5.2 {
+                        step_cost *= 0.65;
+                    } else if (wx(nx) - board.ux).abs() < 6.0 && y.abs() < 5.0 {
+                        step_cost *= 2.5;
+                    } else {
+                        step_cost *= opts.in2_cost_mult;
+                    }
+                } else {
+                    step_cost *= opts.in2_cost_mult;
+                }
+            } else if net.role == NetRole::In2SupplyRail {
+                step_cost *= 4.5;
+            } else {
+                if !is_core_net && (nfl & FLG_MCU_COLLAR) != 0 {
+                    step_cost *= if layer == LAYER_F { 1.4 } else { 3.5 };
+                }
+                if layer == LAYER_F && (nfl & FLG_AFE_TOP_DIG) != 0 && !net.is_analog && !net.is_supply_plane && !near_own {
+                    step_cost *= 6.0;
+                }
+                if layer == LAYER_B && (nfl & FLG_B_3V3_CORE) != 0 && net.name != "+3V3_DIG" {
+                    step_cost *= 1.45;
+                }
+            }
+
+            if has_hug && (layer == LAYER_F || layer == LAYER_B) && scratch.hug_mark[nc] == hg {
+                step_cost *= 0.65;
+            }
+            step_cost *= plan.step_mult(net_id, layer, nc, near_own);
+            if layer == LAYER_F {
+                let x = wx(nx);
+                let y = wy(ny);
+                if net.role == NetRole::AdcBus
+                    && (((x - board.ad9288_xy.x).abs() < 3.40
+                        && (y - board.ad9288_xy.y).abs() < 3.40)
+                        || ((x - board.ux).abs() < 4.45
+                            && (y - board.uy).abs() < 4.45))
+                {
+                    continue;
+                }
+                if (net.name == "ADC_CLK_MCU" && (68.0..=89.0).contains(&x) && y <= -7.6)
+                    || (net.name == "ADC_CLKB_MCU" && (68.0..=90.0).contains(&x) && y >= 7.6)
+                {
+                    step_cost *= 0.55;
+                }
+            }
+
+            let ng = cur.g + (step_cost + turn_cost + cong) as f32;
+            let better = scratch.node_gen[nli] != gid || ng < scratch.g_score[nli];
+            if better {
+                scratch.node_gen[nli] = gid;
+                scratch.g_score[nli] = ng;
+                scratch.parent_li[nli] = li as u32;
+                scratch.in2_run[nli] = next_in2;
+                scratch.heap.push(HeapNode {
+                    f: ng + heur(nx, ny),
+                    g: ng,
+                    li: nli as u32,
+                    dir_in: d_idx as u8,
+                    in2_steps: next_in2,
+                });
+            }
+        }
+
+        // 2. Layer transitions (vias)
+        if opts.allow_via && grid.static_via_legal(board, net_id, c) {
+            let pt = Pt::new(wx(ix), wy(iy));
+            if check_via_hard(opts.fixed_foreign_vias, opts.same_net_vias, pt.x, pt.y)
+                && check_path_vias(scratch, li, pt.x, pt.y)
+            {
+                let mut v_cong = 0.0f64;
+                for &(dx, dy) in &grid.via_check_offsets {
+                    let vx = ix as isize + dx;
+                    let vy = iy as isize + dy;
+                    if vx < 0 || vx >= GW as isize || vy < 0 || vy >= GH as isize {
+                        continue;
+                    }
+                    let vc = cidx(vx as usize, vy as usize);
+                    for vl in 0..4 {
+                        let vli = lidx(vl, vc);
+                        if opts.ignore_peer_occ || scratch.local_occ_mark[vli] == log {
+                            continue;
+                        }
+                        let fc = grid.foreign_occ_count(vli, net_id);
+                        let h = grid.hist[vli] as f64;
+                        if fc > 0 || h > 0.0 {
+                            let c_cell = (fc as f64) * opts.pres_factor * crit_scale + h;
+                            if c_cell > v_cong {
+                                v_cong = c_cell;
+                            }
+                        }
+                    }
+                }
+                for nlayer in 0..4 {
+                    if nlayer == layer || !layers_ok[nlayer] {
+                        continue;
+                    }
+                    let nli = lidx(nlayer, c);
+                    if scratch.closed_gen[nli] == gid {
+                        continue;
+                    }
+                    let nw = if nlayer == LAYER_IN2 { in2_w } else { outer_w };
+                    if !grid.static_track_legal(board, net_id, nlayer, c, nw, false) {
+                        continue;
+                    }
+                    let bus_via_pen = plan.via_penalty_mm(net_id, c);
+                    let ng = cur.g + (v_cost + v_cong + bus_via_pen) as f32;
+                    let better = scratch.node_gen[nli] != gid || ng < scratch.g_score[nli];
+                    if better {
+                        scratch.node_gen[nli] = gid;
+                        scratch.g_score[nli] = ng;
+                        scratch.parent_li[nli] = li as u32;
+                        scratch.in2_run[nli] = 0;
+                        scratch.heap.push(HeapNode {
+                            f: ng + heur(ix, iy),
+                            g: ng,
+                            li: nli as u32,
+                            dir_in: 8,
+                            in2_steps: 0,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let (end_li, needs_end_via) = goal_li?;
+
+    let mut rev_nodes = Vec::new();
+    let mut cur_li = end_li;
+    while cur_li != u32::MAX as usize {
+        rev_nodes.push(cur_li);
+        let p = scratch.parent_li[cur_li];
+        if p == u32::MAX {
+            break;
+        }
+        cur_li = p as usize;
+    }
+    rev_nodes.reverse();
+
+    let mut paths: Vec<GridPath> = Vec::new();
+    let mut vias: Vec<(usize, usize)> = Vec::new();
+    let mut cur_layer = rev_nodes[0] / NCELLS;
+    let mut cur_cells: Vec<(usize, usize)> = Vec::new();
+
+    for &nli in &rev_nodes {
+        let lay = nli / NCELLS;
+        let c = nli % NCELLS;
+        let ix = c % GW;
+        let iy = c / GW;
+        if lay != cur_layer {
+            if cur_cells.len() >= 2 {
+                let w = if cur_layer == LAYER_IN2 { in2_w } else { outer_w };
+                paths.push(GridPath {
+                    layer: cur_layer,
+                    width: w,
+                    cells: std::mem::take(&mut cur_cells),
+                });
+            } else {
+                cur_cells.clear();
+            }
+            vias.push((ix, iy));
+            cur_layer = lay;
+        }
+        cur_cells.push((ix, iy));
+    }
+    if cur_cells.len() >= 2 {
+        let w = if cur_layer == LAYER_IN2 { in2_w } else { outer_w };
+        paths.push(GridPath {
+            layer: cur_layer,
+            width: w,
+            cells: cur_cells,
+        });
+    }
+    if needs_end_via {
+        let c = end_li % NCELLS;
+        vias.push((c % GW, c / GW));
+    }
+    Some((paths, vias))
+}
+
+pub fn route_single_task(
+    board: &BoardModel,
+    grid: &RoutingGrid,
+    plan: &RoutingPlan,
+    scratch: &mut AstarScratch,
+    task: &NetTask,
+    pres_factor: f64,
+    in2_cost_mult: f64,
+    hug_cells: Option<&[usize]>,
+) -> NetRoute {
+    route_single_task_impl(
+        board,
+        grid,
+        plan,
+        scratch,
+        task,
+        pres_factor,
+        in2_cost_mult,
+        hug_cells,
+        false,
+    )
+}
+
+pub fn route_single_task_alone(
+    board: &BoardModel,
+    grid: &RoutingGrid,
+    plan: &RoutingPlan,
+    task: &NetTask,
+) -> NetRoute {
+    let mut scratch = AstarScratch::new();
+    let mult = NetParams::from_net(board, task.net_id).in2_cost_mult as f64;
+    route_single_task_impl(board, grid, plan, &mut scratch, task, 0.8, mult, None, true)
+}
+
+fn route_single_task_impl(
+    board: &BoardModel,
+    grid: &RoutingGrid,
+    plan: &RoutingPlan,
+    scratch: &mut AstarScratch,
+    task: &NetTask,
+    pres_factor: f64,
+    in2_cost_mult: f64,
+    hug_cells: Option<&[usize]>,
+    ignore_peer_occ: bool,
+) -> NetRoute {
+    let net_id = task.net_id;
+    let net = &board.nets[net_id];
+    let extra_clr = if net.is_hv {
+        0.155
+    } else if net.is_analog {
+        0.018
+    } else {
+        0.0
+    };
+    let in2_max_steps = plan.in2_max_steps_for(
+        net_id,
+        net.role,
+        match net.role {
+            NetRole::In2SupplyRail => u16::MAX,
+            NetRole::DigitalSlow | NetRole::PowerLocal => 155,
+            _ => 0,
+        },
+    );
+    let allow_via = !matches!(
+        net.role,
+        NetRole::HvInput | NetRole::Crystal | NetRole::UsbMcuPair | NetRole::AdcBus
+    );
+
+    let fixed_foreign_vias: Vec<Pt> = board
+        .fixed_vias
+        .iter()
+        .filter(|v| v.net_id != net_id)
+        .map(|v| v.xy)
+        .collect();
+    let mut same_net_vias: Vec<Pt> = board
+        .fixed_vias
+        .iter()
+        .filter(|v| v.net_id == net_id)
+        .map(|v| v.xy)
+        .collect();
+
+    let mut paths_acc: Vec<GridPath> = Vec::new();
+    let mut vias_acc: Vec<(usize, usize)> = Vec::new();
+    let mut local_occ_vec: Vec<usize> = Vec::new();
+    let mut local_occ_seen: HashSet<usize> = HashSet::new();
+    let mut complete = true;
+    let mut failed_starts: Vec<(usize, usize, usize)> = Vec::new();
+    let mut failed_targets: Vec<(usize, usize, usize)> = Vec::new();
+
+    if net.role == NetRole::GroundPlane {
+        let plane_flag = if net.name == "AGND" {
+            FLG_VALID_AGND_VIA
+        } else {
+            FLG_VALID_GND_VIA
+        };
+        let mut tree_cells: Vec<(usize, usize, usize)> = Vec::new();
+        for v in &board.fixed_vias {
+            if v.net_id == net_id {
+                let ix = gx(v.xy.x) as usize;
+                let iy = gy(v.xy.y) as usize;
+                tree_cells.push((LAYER_F, ix, iy));
+                tree_cells.push((LAYER_B, ix, iy));
+            }
+        }
+        let mut todo: Vec<&Cluster> = task.clusters.iter().filter(|c| !c.has_inner_plane_tap).collect();
+        todo.sort_by_key(|c| (c.on_nose, c.id));
+        let mut todo_anchors: Vec<Vec<(usize, usize, usize)>> = Vec::with_capacity(todo.len());
+        let mut all_pad_anchors: Vec<(usize, usize, usize)> = Vec::new();
+        for cl in &todo {
+            let anc = cluster_anchor_cells(board, grid, net_id, cl);
+            all_pad_anchors.extend_from_slice(&anc);
+            todo_anchors.push(anc);
+        }
+        mark_near_own(scratch, &all_pad_anchors);
+
+        for (cl, starts) in todo.into_iter().zip(todo_anchors.into_iter()) {
+            if starts.is_empty() {
+                if !ignore_peer_occ && pres_factor < 0.9 {
+                    if let Some(&pid) = cl.pad_ids.first() {
+                        let p = &board.pads[pid];
+                        eprintln!("[rroute] iter0 fail (no anchors): {} pad {}.{}@({:.2},{:.2})", net.name, p.ref_name, p.pad_num, p.center.x, p.center.y);
+                    }
+                }
+                complete = false;
+                continue;
+            }
+            let is_cap = cl.pad_ids.iter().any(|&pid| board.pads[pid].ref_name.starts_with('C'));
+            let min_x = starts.iter().map(|s| s.1).min().unwrap();
+            let max_x = starts.iter().map(|s| s.1).max().unwrap();
+            let min_y = starts.iter().map(|s| s.2).min().unwrap();
+            let max_y = starts.iter().map(|s| s.2).max().unwrap();
+
+            let pad_mm = if cl.on_nose { 32.0 } else { 8.0 };
+            let m = (pad_mm / RES) as usize;
+            let bbox = (
+                min_x.saturating_sub(m),
+                min_y.saturating_sub(m),
+                (max_x + m).min(GW - 1),
+                (max_y + m).min(GH - 1),
+            );
+
+            let max_join = if cl.on_nose {
+                100.0
+            } else if is_cap {
+                1.0
+            } else {
+                2.0
+            };
+            let s0 = Pt::new(wx(starts[0].1), wy(starts[0].2));
+            let near_targets: Vec<(usize, usize, usize)> = tree_cells
+                .iter()
+                .copied()
+                .filter(|&(_, tx, ty)| dist(s0, Pt::new(wx(tx), wy(ty))) <= max_join)
+                .collect();
+
+            let opts = SearchOpts {
+                pres_factor,
+                in2_cost_mult,
+                in2_max_steps: 0,
+                allow_via: true,
+                bbox,
+                hug_cells: None,
+                fixed_foreign_vias: &fixed_foreign_vias,
+                same_net_vias: &same_net_vias,
+                local_occ: &local_occ_vec,
+                is_plane_tap: true,
+                plane_flag,
+                allow_target_cells: !near_targets.is_empty(),
+                ignore_peer_occ,
+                max_expansions: 250_000,
+            };
+
+            let res = run_astar(board, grid, plan, scratch, net_id, &starts, &near_targets, &opts).or_else(|| {
+                let full_opts = SearchOpts {
+                    bbox: (0, 0, GW - 1, GH - 1),
+                    max_expansions: 1_000_000,
+                    ..opts
+                };
+                run_astar(board, grid, plan, scratch, net_id, &starts, &near_targets, &full_opts)
+            });
+
+            if let Some((ps, vs)) = res {
+                let mut tmp = Vec::new();
+                collect_stamped(grid, scratch, extra_clr, &ps, &vs, &mut tmp);
+                for li in tmp {
+                    if local_occ_seen.insert(li) {
+                        local_occ_vec.push(li);
+                    }
+                }
+                for p in &ps {
+                    for &(ix, iy) in &p.cells {
+                        tree_cells.push((p.layer, ix, iy));
+                    }
+                }
+                for &(vx, vy) in &vs {
+                    same_net_vias.push(Pt::new(wx(vx), wy(vy)));
+                    tree_cells.push((LAYER_F, vx, vy));
+                    tree_cells.push((LAYER_B, vx, vy));
+                }
+                paths_acc.extend(ps);
+                vias_acc.extend(vs);
+            } else {
+                if !ignore_peer_occ && pres_factor < 0.9 {
+                    if let Some(&pid) = cl.pad_ids.first() {
+                        let p = &board.pads[pid];
+                        eprintln!("[rroute] iter0 fail (plane tap): {} pad {}.{}@({:.2},{:.2})", net.name, p.ref_name, p.pad_num, p.center.x, p.center.y);
+                    }
+                }
+                if failed_starts.is_empty() {
+                    failed_starts = starts;
+                    failed_targets = near_targets;
+                }
+                complete = false;
+            }
+        }
+        return NetRoute {
+            net_id,
+            paths: paths_acc,
+            vias: vias_acc,
+            stamped: local_occ_vec,
+            complete,
+            failed_starts,
+            failed_targets,
+        };
+    }
+
+    let mut cl_anchors: Vec<Vec<(usize, usize, usize)>> = task
+        .clusters
+        .iter()
+        .map(|c| cluster_anchor_cells(board, grid, net_id, c))
+        .collect();
+
+    if cl_anchors.len() <= 1 {
+        return NetRoute {
+            net_id,
+            paths: paths_acc,
+            vias: vias_acc,
+            stamped: Vec::new(),
+            complete: true,
+            failed_starts,
+            failed_targets,
+        };
+    }
+
+    let mut all_pad_anchors: Vec<(usize, usize, usize)> = Vec::new();
+    for a in &cl_anchors {
+        all_pad_anchors.extend_from_slice(a);
+    }
+    mark_near_own(scratch, &all_pad_anchors);
+
+    let seed_idx = task
+        .clusters
+        .iter()
+        .position(|c| c.anchors.len() > c.pad_ids.len())
+        .unwrap_or(0);
+    let mut tree_cells: Vec<(usize, usize, usize)> = cl_anchors[seed_idx].clone();
+    let mut remaining: Vec<usize> = (0..cl_anchors.len()).filter(|&i| i != seed_idx).collect();
+
+    while !remaining.is_empty() {
+        let mut best_pos = 0usize;
+        let mut best_d2 = isize::MAX;
+        let mut nearest_tgt = tree_cells[0];
+        let t_step = (tree_cells.len() / 256).max(1);
+        for (pos, &ci) in remaining.iter().enumerate() {
+            for &(_, sx, sy) in &cl_anchors[ci] {
+                let sx_i = sx as isize;
+                let sy_i = sy as isize;
+                for &tc in tree_cells.iter().step_by(t_step) {
+                    let dx = sx_i - tc.1 as isize;
+                    let dy = sy_i - tc.2 as isize;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 < best_d2 {
+                        best_d2 = d2;
+                        best_pos = pos;
+                        nearest_tgt = tc;
+                    }
+                }
+            }
+        }
+        let ci = remaining.swap_remove(best_pos);
+        let fail_pad = task.clusters[ci].pad_ids.first().copied();
+        let starts = std::mem::take(&mut cl_anchors[ci]);
+        if starts.is_empty() {
+            if pres_factor < 0.9 {
+                if let Some(pid) = fail_pad {
+                    let p = &board.pads[pid];
+                    eprintln!("[rroute] iter0 fail (no anchors): {} pad {}.{}@({:.2},{:.2})", net.name, p.ref_name, p.pad_num, p.center.x, p.center.y);
+                }
+            }
+            complete = false;
+            continue;
+        }
+
+        let sx0 = starts.iter().map(|v| v.1).min().unwrap().min(nearest_tgt.1);
+        let sx1 = starts.iter().map(|v| v.1).max().unwrap().max(nearest_tgt.1);
+        let sy0 = starts.iter().map(|v| v.2).min().unwrap().min(nearest_tgt.2);
+        let sy1 = starts.iter().map(|v| v.2).max().unwrap().max(nearest_tgt.2);
+        let m45 = (4.5 / RES) as usize;
+        let tight_bbox = (
+            sx0.saturating_sub(m45),
+            sy0.saturating_sub(m45),
+            (sx1 + m45).min(GW - 1),
+            (sy1 + m45).min(GH - 1),
+        );
+
+        let all_x = starts.iter().chain(tree_cells.iter()).map(|v| v.1);
+        let all_y = starts.iter().chain(tree_cells.iter()).map(|v| v.2);
+        let x0 = all_x.clone().min().unwrap();
+        let x1 = all_x.max().unwrap();
+        let y0 = all_y.clone().min().unwrap();
+        let y1 = all_y.max().unwrap();
+        let margin = (12.0 / RES) as usize;
+        let med_bbox = (
+            x0.saturating_sub(margin),
+            y0.saturating_sub(margin),
+            (x1 + margin).min(GW - 1),
+            (y1 + margin).min(GH - 1),
+        );
+
+        let opts = SearchOpts {
+            pres_factor,
+            in2_cost_mult,
+            in2_max_steps,
+            allow_via,
+            bbox: tight_bbox,
+            hug_cells,
+            fixed_foreign_vias: &fixed_foreign_vias,
+            same_net_vias: &same_net_vias,
+            local_occ: &local_occ_vec,
+            is_plane_tap: false,
+            plane_flag: 0,
+            allow_target_cells: true,
+            ignore_peer_occ,
+            max_expansions: 600_000,
+        };
+
+        let res = run_astar(board, grid, plan, scratch, net_id, &starts, &tree_cells, &opts)
+            .or_else(|| {
+                let med_opts = SearchOpts {
+                    bbox: med_bbox,
+                    max_expansions: 1_000_000,
+                    ..opts
+                };
+                run_astar(board, grid, plan, scratch, net_id, &starts, &tree_cells, &med_opts)
+            })
+            .or_else(|| {
+                let full_opts = SearchOpts {
+                    bbox: (0, 0, GW - 1, GH - 1),
+                    max_expansions: 1_500_000,
+                    ..opts
+                };
+                run_astar(board, grid, plan, scratch, net_id, &starts, &tree_cells, &full_opts)
+            });
+
+        if let Some((ps, vs)) = res {
+            let mut tmp = Vec::new();
+            collect_stamped(grid, scratch, extra_clr, &ps, &vs, &mut tmp);
+            for li in tmp {
+                if local_occ_seen.insert(li) {
+                    local_occ_vec.push(li);
+                }
+            }
+            for p in &ps {
+                for &(ix, iy) in &p.cells {
+                    tree_cells.push((p.layer, ix, iy));
+                }
+            }
+            for &(vx, vy) in &vs {
+                same_net_vias.push(Pt::new(wx(vx), wy(vy)));
+                for l in 0..4 {
+                    if allowed_layers_for_net(plan, net.role, net_id, &net.name)[l] {
+                        tree_cells.push((l, vx, vy));
+                    }
+                }
+            }
+            tree_cells.extend(starts);
+            paths_acc.extend(ps);
+            vias_acc.extend(vs);
+        } else {
+            if !ignore_peer_occ && pres_factor < 0.9 {
+                if let Some(pid) = fail_pad {
+                    let p = &board.pads[pid];
+                    eprintln!("[rroute] iter0 fail (astar): {} pad {}.{}@({:.2},{:.2})", net.name, p.ref_name, p.pad_num, p.center.x, p.center.y);
+                }
+            }
+            if failed_starts.is_empty() {
+                failed_starts = starts;
+                failed_targets = tree_cells.clone();
+            }
+            complete = false;
+        }
+    }
+
+    NetRoute {
+        net_id,
+        paths: paths_acc,
+        vias: vias_acc,
+        stamped: local_occ_vec,
+        complete,
+        failed_starts,
+        failed_targets,
+    }
+}
+
+fn usb_hug_cells(route: &NetRoute) -> Vec<usize> {
+    let mut set = HashSet::new();
+    let r_min = 0.28 / RES;
+    let r_max = 0.44 / RES;
+    for p in &route.paths {
+        if p.layer != LAYER_F {
+            continue;
+        }
+        for &(ix, iy) in &p.cells {
+            for dy in -9isize..=9 {
+                for dx in -9isize..=9 {
+                    let d = ((dx * dx + dy * dy) as f64).sqrt();
+                    if d >= r_min && d <= r_max {
+                        let nx = ix as isize + dx;
+                        let ny = iy as isize + dy;
+                        if nx >= 0 && nx < GW as isize && ny >= 0 && ny < GH as isize {
+                            set.insert(cidx(nx as usize, ny as usize));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
+fn route_in2_mm(route: &NetRoute) -> f64 {
+    let mut tot = 0.0;
+    for gp in &route.paths {
+        if gp.layer == LAYER_IN2 {
+            for w in gp.cells.windows(2) {
+                tot += dist(Pt::new(wx(w[0].0), wy(w[0].1)), Pt::new(wx(w[1].0), wy(w[1].1)));
+            }
+        }
+    }
+    tot
+}
+
+fn phase0_key(net: &crate::model::NetInfo) -> (u8, i32, String) {
+    let rp = role_priority(net.role);
+    let sub = if net.role == NetRole::AdcBus {
+        match net.name.as_str() {
+            "ADC_ENCA" => 0,
+            "ADC_ENCB" => 1,
+            "ADC_CLK_MCU" => 2,
+            "ADC_CLKB_MCU" => 3,
+            n if n.starts_with("ADCA_D") => 10 + n[6..].parse::<i32>().unwrap_or(0),
+            n if n.starts_with("ADCB_D") => 20 + n[6..].parse::<i32>().unwrap_or(0),
+            _ => 30,
+        }
+    } else {
+        0
+    };
+    (rp, sub, net.name.clone())
+}
+
+pub fn solve_board(
+    board: &BoardModel,
+    grid: &mut RoutingGrid,
+    tasks: &[NetTask],
+    plan: &RoutingPlan,
+    limits: &SolverLimits,
+) -> (Vec<NetRoute>, Option<StuckReport>) {
+    let t_solve_start = Instant::now();
+    let mut backend = CpuRayonBackend::new();
+    let mut scratch = AstarScratch::new();
+
+    let mut params: Vec<NetParams> = tasks
+        .iter()
+        .map(|t| NetParams::from_net(board, t.net_id))
+        .collect();
+
+    let mut routes: Vec<Option<NetRoute>> = vec![None; tasks.len()];
+    let mut task_idx_by_net: HashMap<usize, usize> = HashMap::new();
+    for (ti, t) in tasks.iter().enumerate() {
+        task_idx_by_net.insert(t.net_id, ti);
+    }
+
+    let dm_id = board.net_by_name.get("USB_DM").copied();
+    let dp_id = board.net_by_name.get("USB_DP").copied();
+
+    // Phase 0: sequential critical nose/crystal/USB_DM-DP/AdcBus seeds before parallel PathFinder
+    let mut phase0: Vec<usize> = (0..tasks.len())
+        .filter(|&i| {
+            matches!(
+                board.nets[tasks[i].net_id].role,
+                NetRole::Crystal | NetRole::HvInput | NetRole::UsbMcuPair | NetRole::AdcBus
+            ) || plan
+                .overrides
+                .get(&tasks[i].net_id)
+                .and_then(|o| o.priority)
+                .map_or(false, |p| p <= 2)
+        })
+        .collect();
+    phase0.sort_by_key(|&i| {
+        let n = &board.nets[tasks[i].net_id];
+        let ov_p = plan
+            .overrides
+            .get(&n.id)
+            .and_then(|o| o.priority)
+            .unwrap_or_else(|| role_priority(n.role));
+        let k = phase0_key(n);
+        (ov_p, k.1, k.2)
+    });
+
+    let mut hv_segs = Vec::new();
+    for &ti in &phase0 {
+        let task = &tasks[ti];
+        let hug = if Some(task.net_id) == dp_id {
+            dm_id
+                .and_then(|id| task_idx_by_net.get(&id).copied())
+                .and_then(|dti| routes[dti].as_ref())
+                .map(usb_hug_cells)
+        } else {
+            None
+        };
+        let r = route_single_task(
+            board,
+            grid,
+            plan,
+            &mut scratch,
+            task,
+            0.8,
+            params[ti].in2_cost_mult as f64,
+            hug.as_deref(),
+        );
+        stamp_route(grid, &r);
+        if board.nets[r.net_id].is_hv {
+            for gp in &r.paths {
+                for w in gp.cells.windows(2) {
+                    hv_segs.push((
+                        gp.layer,
+                        Pt::new(wx(w[0].0), wy(w[0].1)),
+                        Pt::new(wx(w[1].0), wy(w[1].1)),
+                        gp.width,
+                    ));
+                }
+            }
+        }
+        routes[ti] = Some(r);
+    }
+    grid.add_hv_segments(&hv_segs);
+
+    // Compute fast GPU PathFinder guide corridors (< 40 ms on RTX 5070 Ti) to steer long nets on iter 0..1
+    let gpu_guides: HashMap<usize, Vec<usize>> = crate::gpu::global()
+        .and_then(|eng| eng.guide_corridors_gpu(board, grid, plan, tasks).ok())
+        .map(|(g, ms)| {
+            eprintln!("[rroute-gpu] computed {} net guide corridors in {:.1} ms", g.len(), ms);
+            g
+        })
+        .unwrap_or_default();
+
+    // Phase 1: Parallel Batched PathFinder -> Gauss-Seidel tail with fast-fail triage
+    let mut pres_factor: f64 = 0.8;
+    let mut hist_step: f64 = 0.6;
+    let max_iters = limits.max_iters;
+    let fixed_vias: Vec<Pt> = board.fixed_vias.iter().map(|v| v.xy).collect();
+    let mut best_shared = usize::MAX;
+    let mut stagnant = 0usize;
+    let mut best_score = (usize::MAX, usize::MAX);
+    let mut no_improve_iters = 0usize;
+    let mut converged = false;
+    let mut abort_reason: Option<String> = None;
+
+    for iter in 0..max_iters {
+        let to_route: Vec<usize> = if iter == 0 {
+            let mut list: Vec<usize> = (0..tasks.len()).filter(|i| routes[*i].is_none()).collect();
+            list.sort_by_key(|&i| {
+                let n = &board.nets[tasks[i].net_id];
+                let ov_p = plan
+                    .overrides
+                    .get(&n.id)
+                    .and_then(|o| o.priority)
+                    .unwrap_or_else(|| role_priority(n.role));
+                (ov_p, n.name.clone())
+            });
+            list
+        } else {
+            let mut dirty_nets = HashSet::new();
+            let mut shared_cells = HashSet::new();
+            let mut incomplete_cnt = 0usize;
+            for (ti, r_opt) in routes.iter().enumerate() {
+                if let Some(r) = r_opt {
+                    let net = &board.nets[r.net_id];
+                    if net.role != NetRole::In2SupplyRail && !net.is_supply_plane {
+                        let in2_len = route_in2_mm(r);
+                        if in2_len > 7.8 {
+                            params[ti].in2_cost_mult *= 1.8;
+                            dirty_nets.insert(r.net_id);
+                        }
+                    }
+                    if !r.complete {
+                        incomplete_cnt += 1;
+                        dirty_nets.insert(r.net_id);
+                        for &pid in &net.pad_ids {
+                            let p = &board.pads[pid];
+                            let cx = gx(p.center.x);
+                            let cy = gy(p.center.y);
+                            let rad = 24isize;
+                            for dy in -rad..=rad {
+                                for dx in -rad..=rad {
+                                    let nx = cx + dx;
+                                    let ny = cy + dy;
+                                    if nx >= 0 && nx < GW as isize && ny >= 0 && ny < GH as isize {
+                                        let li = lidx(p.layer, cidx(nx as usize, ny as usize));
+                                        let o = &grid.occ[li];
+                                        for k in 0..4 {
+                                            if o.nets[k] != 0 {
+                                                let bnid = (o.nets[k] - 1) as usize;
+                                                if bnid != r.net_id && task_idx_by_net.contains_key(&bnid) {
+                                                    dirty_nets.insert(bnid);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for &li in &r.stamped {
+                        if grid.is_shared(li) {
+                            dirty_nets.insert(r.net_id);
+                            shared_cells.insert(li);
+                        }
+                    }
+                }
+            }
+            if dirty_nets.is_empty() {
+                eprintln!("[rroute] converged cleanly at iteration {iter}");
+                converged = true;
+                break;
+            }
+
+            let cur_score = (incomplete_cnt, shared_cells.len());
+            if cur_score < best_score {
+                best_score = cur_score;
+                no_improve_iters = 0;
+            } else {
+                no_improve_iters += 1;
+            }
+            let elapsed_s = t_solve_start.elapsed().as_secs_f64();
+            if (iter >= 6 && no_improve_iters >= limits.max_stagnant) || elapsed_s > limits.max_secs {
+                let why = if elapsed_s > limits.max_secs {
+                    format!("time_budget_{:.1}s", elapsed_s)
+                } else {
+                    format!("stagnant_{}_iters", no_improve_iters)
+                };
+                eprintln!(
+                    "[rroute] fast-fail abort at iter {iter} ({why}): incomplete={incomplete_cnt}, shared={}",
+                    shared_cells.len()
+                );
+                abort_reason = Some(why);
+                break;
+            }
+
+            for &li in &shared_cells {
+                grid.hist[li] += hist_step as f32;
+            }
+            if shared_cells.len() < best_shared {
+                best_shared = shared_cells.len();
+                stagnant = 0;
+            } else {
+                stagnant += 1;
+            }
+            if iter >= 8 && stagnant >= 3 {
+                // Break planar/topological deadlocks by also ripping same-role nets and nearby nets
+                stagnant = 0;
+                let dirty_roles: HashSet<NetRole> = dirty_nets
+                    .iter()
+                    .map(|&nid| board.nets[nid].role)
+                    .collect();
+                for (_ti, r_opt) in routes.iter().enumerate() {
+                    if let Some(r) = r_opt {
+                        let role = board.nets[r.net_id].role;
+                        if role == NetRole::AdcBus && dirty_roles.contains(&role) {
+                            dirty_nets.insert(r.net_id);
+                        }
+                    }
+                }
+                for &li in &shared_cells {
+                    let lay = li / NCELLS;
+                    let c = li % NCELLS;
+                    let cx = (c % GW) as isize;
+                    let cy = (c / GW) as isize;
+                    for dy in -12isize..=12 {
+                        for dx in -12isize..=12 {
+                            let nx = cx + dx;
+                            let ny = cy + dy;
+                            if nx >= 0 && nx < GW as isize && ny >= 0 && ny < GH as isize {
+                                let nli = lidx(lay, cidx(nx as usize, ny as usize));
+                                let o = &grid.occ[nli];
+                                for k in 0..4 {
+                                    if o.nets[k] != 0 {
+                                        let bnid = (o.nets[k] - 1) as usize;
+                                        if task_idx_by_net.contains_key(&bnid) {
+                                            dirty_nets.insert(bnid);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if iter == 1 || iter % 5 == 0 || shared_cells.len() < 40 {
+                eprintln!(
+                    "[rroute] iter {iter}: shared_cells={}, dirty_nets={}, pres={:.2}",
+                    shared_cells.len(),
+                    dirty_nets.len(),
+                    pres_factor
+                );
+            }
+            let mut list: Vec<usize> = dirty_nets
+                .into_iter()
+                .filter_map(|nid| task_idx_by_net.get(&nid).copied())
+                .collect();
+            if iter % 3 == 0 {
+                list.sort_by_key(|&ti| phase0_key(&board.nets[tasks[ti].net_id]));
+            } else if iter % 3 == 1 {
+                list.sort_by_key(|&ti| {
+                    let n = &board.nets[tasks[ti].net_id];
+                    (std::cmp::Reverse(role_priority(n.role)), n.name.clone())
+                });
+            } else {
+                list.sort_by_key(|&ti| {
+                    let n = &board.nets[tasks[ti].net_id];
+                    if n.role == NetRole::AdcBus {
+                        phase0_key(n)
+                    } else {
+                        let k = phase0_key(n);
+                        (k.0, -k.1, k.2)
+                    }
+                });
+            }
+            list
+        };
+
+        if iter == 1 && to_route.len() > 24 {
+            // Parallel damped batch warmup against live grid (foreign_occ_count excludes own net_id)
+            let batch_tasks: Vec<&NetTask> = to_route.iter().map(|&ti| &tasks[ti]).collect();
+            let batch_params: Vec<NetParams> = to_route.iter().map(|&ti| params[ti]).collect();
+            let batch_routes = backend.route_batch(
+                board,
+                grid,
+                plan,
+                &batch_tasks,
+                &batch_params,
+                pres_factor,
+                &fixed_vias,
+                &gpu_guides,
+            );
+            for (idx, (ti, r)) in to_route.into_iter().zip(batch_routes.into_iter()).enumerate() {
+                let was_incomplete = routes[ti].as_ref().map_or(true, |old| !old.complete);
+                if (idx + iter) % 2 == 0 || was_incomplete {
+                    if let Some(old) = routes[ti].take() {
+                        rip_up_route(grid, &old);
+                    }
+                    stamp_route(grid, &r);
+                    routes[ti] = Some(r);
+                }
+            }
+        } else {
+            // Sequential Gauss-Seidel routing (iter 0 and monotonic tail convergence)
+            for ti in to_route {
+                if let Some(old) = routes[ti].take() {
+                    rip_up_route(grid, &old);
+                }
+                let task = &tasks[ti];
+                let usb_hug = if Some(task.net_id) == dp_id {
+                    dm_id
+                        .and_then(|id| task_idx_by_net.get(&id).copied())
+                        .and_then(|dti| routes[dti].as_ref())
+                        .map(usb_hug_cells)
+                } else {
+                    None
+                };
+                let hug_slice: Option<&[usize]> = if let Some(ref uh) = usb_hug {
+                    Some(uh.as_slice())
+                } else if iter <= 1
+                    && matches!(
+                        board.nets[task.net_id].role,
+                        NetRole::DigitalSlow | NetRole::PowerLocal | NetRole::DigitalFast
+                    )
+                {
+                    gpu_guides.get(&task.net_id).map(|v| v.as_slice())
+                } else {
+                    None
+                };
+                let r = route_single_task(
+                    board,
+                    grid,
+                    plan,
+                    &mut scratch,
+                    task,
+                    pres_factor,
+                    params[ti].in2_cost_mult as f64,
+                    hug_slice,
+                );
+                stamp_route(grid, &r);
+                routes[ti] = Some(r);
+            }
+        }
+
+        if iter == 0 {
+            let inc_idx: Vec<usize> = routes
+                .iter()
+                .enumerate()
+                .filter_map(|(ti, ro)| ro.as_ref().filter(|r| !r.complete).map(|_| ti))
+                .collect();
+            let inc: Vec<&str> = inc_idx
+                .iter()
+                .map(|&ti| board.net_name(tasks[ti].net_id))
+                .collect();
+            let sh = routes
+                .iter()
+                .flatten()
+                .flat_map(|r| r.stamped.iter())
+                .filter(|&&li| grid.is_shared(li))
+                .count();
+            eprintln!("[rroute] iter 0 done: shared_occ_hits={sh}, incomplete={:?}", inc);
+            if !inc_idx.is_empty() {
+                let hard_trap = inc_idx.iter().any(|&ti| !route_single_task_alone(board, grid, plan, &tasks[ti]).complete);
+                if hard_trap {
+                    eprintln!("[rroute] fast-fail abort at iter 0: HARD_TRAP detected by Alone Test");
+                    abort_reason = Some("iter0_hard_trap".to_string());
+                    break;
+                }
+            }
+        }
+
+        pres_factor = (pres_factor * 1.28).min(120.0);
+        hist_step = (hist_step * 1.08).min(5.0);
+    }
+
+    let pour_rep = backend.check_pour_connectivity(board, grid);
+    eprintln!(
+        "[rroute] pour check: B_+3V3_DIG_components={}, F_+1V1_CORE_components={}, ok={}",
+        pour_rep.b_3v3_components, pour_rep.f_1v1_components, pour_rep.ok
+    );
+
+    let stuck_report = if !converged {
+        let reason = abort_reason.unwrap_or_else(|| format!("max_iters_{max_iters}"));
+        Some(diagnose_stuck(
+            board,
+            grid,
+            plan,
+            tasks,
+            &routes,
+            pour_rep,
+            &reason,
+            t_solve_start.elapsed().as_secs_f64() * 1000.0,
+            limits.stuck_dir.as_deref(),
+        ))
+    } else {
+        if let Some(sdir) = &limits.stuck_dir {
+            let _ = std::fs::remove_file(sdir.join("stuck_report.json"));
+        }
+        None
+    };
+
+    (routes.into_iter().flatten().collect(), stuck_report)
+}

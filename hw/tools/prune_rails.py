@@ -35,17 +35,26 @@ MIN_PIECE = 1.0      # mm: shorter pieces are joints between strips; removing th
 
 
 def merge(pieces):
-    """Join pieces that continue one another (same width, same direction) back into single tracks."""
+    """Join pieces that continue one another at degree-2 corners back into single tracks."""
     out = [list(p) for p in pieces]
     changed = True
     while changed:
         changed = False
+        deg = {}
+        for p in out:
+            if p is None:
+                continue
+            for pt in (p[3:5], p[5:7]):
+                k = (round(pt[0], 3), round(pt[1], 3))
+                deg[k] = deg.get(k, 0) + 1
         for i in range(len(out)):
             for j in range(len(out)):
                 if i == j or out[i] is None or out[j] is None:
                     continue
                 a, b = out[i], out[j]
                 if a[2] != b[2] or math.dist(a[5:7], b[3:5]) > 1e-3:
+                    continue
+                if deg.get((round(a[5], 3), round(a[6], 3)), 0) != 2:
                     continue
                 d1 = (a[5] - a[3], a[6] - a[4])
                 d2 = (b[5] - b[3], b[6] - b[4])

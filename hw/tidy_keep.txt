@@ -1,1 +1,0 @@
-LCD_BLK_GATE_N@B  # straightening its B.Cu run along the top edge cut a +3V3_DIG pour piece off (hw/tools/tidy.sh, 2026-11-28)

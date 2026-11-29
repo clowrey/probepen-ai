@@ -888,6 +888,26 @@ def add_frozen(board: pcbnew.BOARD, frozen):
         v.SetDrill(MM(drill))
         v.SetNet(nets[NET(net)])
         board.Add(v)
+    for idx, poly_spec in enumerate(getattr(frozen, "POWER_POLYGONS", ())):
+        net, layer, prio, clr, min_thk, pts = poly_spec
+        if len(pts) < 3:
+            continue
+        z = pcbnew.ZONE(board)
+        ls = pcbnew.LSET()
+        ls.AddLayer(LAYERS[layer])
+        z.SetLayerSet(ls)
+        z.SetNet(nets[NET(net)])
+        z.SetAssignedPriority(int(prio))
+        z.SetLocalClearance(MM(clr))
+        z.SetMinThickness(MM(min_thk))
+        z.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_ALWAYS)
+        z.SetPadConnection(pcbnew.ZONE_CONNECTION_FULL)
+        z.SetZoneName(f"rroute_rail_{net}_{idx + 1}")
+        outline = z.Outline()
+        outline.NewOutline()
+        for px, py in pts:
+            outline.Append(MM(OX + px), MM(OY + py))
+        board.Add(z)
 
 
 def freeze(board: pcbnew.BOARD, dst: Path):

@@ -1,0 +1,89 @@
+{
+  "corridors": [
+    {
+      "id": "adca_north_bus",
+      "nets": [
+        "ADCA_D0",
+        "ADCA_D1",
+        "ADCA_D2",
+        "ADCA_D3",
+        "ADCA_D4",
+        "ADCA_D5",
+        "ADCA_D6",
+        "ADCA_D7",
+        "ADC_CLK_MCU"
+      ],
+      "preferred_layers": ["F"],
+      "rect_mm": [69.85, -8.55, 87.45, -4.55],
+      "outside_penalty_mult": 1.0,
+      "repel_foreign_step_mult": 5.0,
+      "repel_foreign_via_mm": 10.0
+    },
+    {
+      "id": "adcb_south_bus",
+      "nets": [
+        "ADCB_D0",
+        "ADCB_D1",
+        "ADCB_D2",
+        "ADCB_D3",
+        "ADCB_D4",
+        "ADCB_D5",
+        "ADCB_D6",
+        "ADCB_D7",
+        "ADC_CLKB_MCU"
+      ],
+      "preferred_layers": ["F"],
+      "rect_mm": [69.85, 4.55, 89.05, 8.55],
+      "outside_penalty_mult": 1.0,
+      "repel_foreign_step_mult": 5.0,
+      "repel_foreign_via_mm": 10.0
+    },
+    {
+      "id": "adc_clk_north_edge",
+      "nets": ["ADC_CLK_MCU"],
+      "preferred_layers": ["F"],
+      "rect_mm": [69.0, -8.55, 87.35, -8.05],
+      "outside_penalty_mult": 1.6,
+      "repel_foreign_step_mult": 4.0,
+      "repel_foreign_via_mm": 8.0
+    },
+    {
+      "id": "adc_clkb_south_edge",
+      "nets": ["ADC_CLKB_MCU"],
+      "preferred_layers": ["F"],
+      "rect_mm": [69.0, 8.05, 89.0, 8.55],
+      "outside_penalty_mult": 1.6,
+      "repel_foreign_step_mult": 4.0,
+      "repel_foreign_via_mm": 8.0
+    }
+  ],
+  "net_overrides": {},
+  "pin_swap_groups": [
+    {
+      "name": "pod",
+      "nets": ["POD_CH0", "POD_CH1", "POD_CH2", "POD_CH3"]
+    },
+    {
+      "name": "north_ctrl",
+      "nets": [
+        "ADC_S2",
+        "ADC_S1",
+        "CH2_GAIN_LO",
+        "CH1_GAIN_LO",
+        "LCD_BLK_GATE_N",
+        "BTN_ASK_AI_N"
+      ]
+    },
+    {
+      "name": "south_adc_btn",
+      "nets": [
+        "CH1_DC_SENSE",
+        "CH2_DC_SENSE",
+        "BTN_DOWN_N",
+        "BTN_UP_N",
+        "BTN_MODE_N",
+        "VBUS_SENSE"
+      ]
+    }
+  ]
+}

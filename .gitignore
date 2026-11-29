@@ -19,3 +19,7 @@ hw/.render.kicad_pcb
 hw/.render.kicad_prl
 hw/.render.kicad_pro
 hw/out/tidy_*.json
+hw/tools/rroute/target/
+hw/out/rroute_*.json
+hw/out/rroute_*.png
+hw/out/stuck/

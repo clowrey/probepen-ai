@@ -1,0 +1,993 @@
+use std::collections::{HashMap, HashSet};
+use std::f64::consts::PI;
+use std::fs;
+use std::path::Path;
+
+use crate::geom::{dist, BBox, Pt, SpatialGrid};
+use crate::model::{
+    classify_net, infer_netclass, is_nose_ok, layer_idx, ArcSeg, BoardModel, Hole, NetInfo, Pad,
+    PolyZone, RuleArea, Seg, Via, ZoneDef, LAYERS, REG_CK_TRACKS, REG_CK_VIAS,
+};
+use crate::pour::FilledZones;
+
+const OX: f64 = 20.0;
+const OY: f64 = 50.0;
+
+#[derive(Debug, Clone)]
+enum Sexp {
+    Atom(String),
+    List(Vec<Sexp>),
+}
+
+impl Sexp {
+    fn tag(&self) -> Option<&str> {
+        match self {
+            Sexp::List(v) => v.first().and_then(|x| x.as_str()),
+            Sexp::Atom(_) => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Sexp::Atom(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn as_f64(&self) -> Option<f64> {
+        self.as_str().and_then(|s| s.parse::<f64>().ok())
+    }
+
+    fn children(&self) -> &[Sexp] {
+        match self {
+            Sexp::List(v) => v.as_slice(),
+            _ => &[],
+        }
+    }
+
+    fn find(&self, tag: &str) -> Option<&Sexp> {
+        self.children()
+            .iter()
+            .skip(1)
+            .find(|c| c.tag() == Some(tag))
+    }
+
+    fn find_all<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = &'a Sexp> + 'a {
+        self.children()
+            .iter()
+            .skip(1)
+            .filter(move |c| c.tag() == Some(tag))
+    }
+}
+
+fn parse_sexp(src: &str) -> Result<Sexp, String> {
+    let b = src.as_bytes();
+    let n = b.len();
+    let mut stack: Vec<Vec<Sexp>> = Vec::with_capacity(64);
+    let mut i = 0usize;
+
+    while i < n {
+        let ch = b[i];
+        if ch.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if ch == b'(' {
+            stack.push(Vec::new());
+            i += 1;
+        } else if ch == b')' {
+            let done = stack.pop().ok_or("unexpected ')' in kicad_pcb")?;
+            let node = Sexp::List(done);
+            if let Some(parent) = stack.last_mut() {
+                parent.push(node);
+            } else {
+                return Ok(node);
+            }
+            i += 1;
+        } else if ch == b'"' {
+            i += 1;
+            let mut s = String::new();
+            while i < n {
+                let c = b[i];
+                if c == b'\\' && i + 1 < n {
+                    let nxt = b[i + 1];
+                    match nxt {
+                        b'n' => s.push('\n'),
+                        b'r' => s.push('\r'),
+                        b't' => s.push('\t'),
+                        _ => s.push(nxt as char),
+                    }
+                    i += 2;
+                } else if c == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    s.push(c as char);
+                    i += 1;
+                }
+            }
+            if let Some(parent) = stack.last_mut() {
+                parent.push(Sexp::Atom(s));
+            }
+        } else {
+            let st = i;
+            while i < n && !b[i].is_ascii_whitespace() && b[i] != b'(' && b[i] != b')' {
+                i += 1;
+            }
+            let tok = &src[st..i];
+            if let Some(parent) = stack.last_mut() {
+                parent.push(Sexp::Atom(tok.to_string()));
+            }
+        }
+    }
+    Err("unclosed '(' in kicad_pcb".to_string())
+}
+
+fn clean_net_name(raw: &str) -> String {
+    raw.strip_prefix('/').unwrap_or(raw).to_string()
+}
+
+fn round4(v: f64) -> f64 {
+    (v * 10000.0).round() / 10000.0
+}
+
+fn parse_xy_pair(node: &Sexp) -> Option<(f64, f64, f64)> {
+    let ch = node.children();
+    if ch.len() < 3 {
+        return None;
+    }
+    let x = ch[1].as_f64()?;
+    let y = ch[2].as_f64()?;
+    let r = ch.get(3).and_then(|s| s.as_f64()).unwrap_or(0.0);
+    Some((x, y, r))
+}
+
+fn build_pad_poly(cx: f64, cy: f64, w: f64, h: f64, rot_deg: f64, shape: &str, rratio: f64) -> Vec<Pt> {
+    let hw = w * 0.5;
+    let hh = h * 0.5;
+    let local: Vec<(f64, f64)> = match shape {
+        "circle" => {
+            let r = hw.min(hh);
+            (0..16)
+                .map(|k| {
+                    let a = 2.0 * PI * (k as f64) / 16.0;
+                    (r * a.cos(), r * a.sin())
+                })
+                .collect()
+        }
+        "oval" => {
+            let mut pts = Vec::with_capacity(20);
+            if w >= h {
+                let r = hh;
+                let dx = (hw - r).max(0.0);
+                for k in 0..=8 {
+                    let a = -PI * 0.5 + PI * (k as f64) / 8.0;
+                    pts.push((dx + r * a.cos(), r * a.sin()));
+                }
+                for k in 0..=8 {
+                    let a = PI * 0.5 + PI * (k as f64) / 8.0;
+                    pts.push((-dx + r * a.cos(), r * a.sin()));
+                }
+            } else {
+                let r = hw;
+                let dy = (hh - r).max(0.0);
+                for k in 0..=8 {
+                    let a = 0.0 + PI * (k as f64) / 8.0;
+                    pts.push((r * a.cos(), dy + r * a.sin()));
+                }
+                for k in 0..=8 {
+                    let a = PI + PI * (k as f64) / 8.0;
+                    pts.push((r * a.cos(), -dy + r * a.sin()));
+                }
+            }
+            pts
+        }
+        "roundrect" if rratio > 0.0 => {
+            let r = (w.min(h) * rratio).min(hw).min(hh);
+            let ix = (hw - r).max(0.0);
+            let iy = (hh - r).max(0.0);
+            let mut pts = Vec::with_capacity(16);
+            let corners = [
+                (ix, -iy, -PI * 0.5, 0.0),
+                (ix, iy, 0.0, PI * 0.5),
+                (-ix, iy, PI * 0.5, PI),
+                (-ix, -iy, PI, 1.5 * PI),
+            ];
+            for &(ox, oy, a0, a1) in &corners {
+                for k in 0..=2 {
+                    let a = a0 + (a1 - a0) * (k as f64) / 2.0;
+                    pts.push((ox + r * a.cos(), oy + r * a.sin()));
+                }
+            }
+            pts
+        }
+        _ => vec![(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)],
+    };
+
+    let rad = rot_deg.to_radians();
+    let cos_r = rad.cos();
+    let sin_r = rad.sin();
+    local
+        .into_iter()
+        .map(|(lx, ly)| {
+            // KiCad Y-down CCW rotation by rot_deg
+            let wx = cx + lx * cos_r + ly * sin_r;
+            let wy = cy - lx * sin_r + ly * cos_r;
+            Pt::new(round4(wx), round4(wy))
+        })
+        .collect()
+}
+
+fn edge_arc_points(p1: Pt, pm: Pt, p2: Pt) -> Vec<Pt> {
+    let a = ArcSeg {
+        net_id: 0,
+        layer: 0,
+        width: 0.1,
+        start: p1,
+        mid: pm,
+        end: p2,
+        fixed: true,
+    };
+    a.to_chords(0.25)
+}
+
+fn chain_edge_segments(mut chains: Vec<Vec<Pt>>) -> Vec<Vec<Pt>> {
+    if chains.is_empty() {
+        return Vec::new();
+    }
+    let mut polys = Vec::new();
+    let tol = 0.015;
+    while !chains.is_empty() {
+        let mut cur = chains.swap_remove(0);
+        loop {
+            let head = cur[0];
+            let tail = *cur.last().unwrap();
+            if cur.len() >= 3 && dist(head, tail) < tol {
+                cur.pop();
+                break;
+            }
+            let mut found = None;
+            for (idx, ch) in chains.iter().enumerate() {
+                if dist(tail, ch[0]) < tol {
+                    found = Some((idx, false));
+                    break;
+                }
+                if dist(tail, *ch.last().unwrap()) < tol {
+                    found = Some((idx, true));
+                    break;
+                }
+            }
+            match found {
+                Some((idx, rev)) => {
+                    let mut next = chains.swap_remove(idx);
+                    if rev {
+                        next.reverse();
+                    }
+                    cur.extend_from_slice(&next[1..]);
+                }
+                None => break,
+            }
+        }
+        if cur.len() >= 3 {
+            polys.push(cur);
+        }
+    }
+    polys
+}
+
+fn extract_layer_list(node: &Sexp) -> Vec<usize> {
+    let mut out = Vec::new();
+    if let Some(l_node) = node.find("layer") {
+        if let Some(s) = l_node.children().get(1).and_then(|x| x.as_str()) {
+            match s {
+                "F" | "F.Cu" => out.push(0),
+                "In1" | "In1.Cu" => out.push(1),
+                "In2" | "In2.Cu" => out.push(2),
+                "B" | "B.Cu" => out.push(3),
+                _ => {}
+            }
+        }
+    }
+    if let Some(ls_node) = node.find("layers") {
+        for tok in ls_node.children().iter().skip(1) {
+            if let Some(s) = tok.as_str() {
+                match s {
+                    "*.Cu" => return vec![0, 1, 2, 3],
+                    "F" | "F.Cu" if !out.contains(&0) => out.push(0),
+                    "In1" | "In1.Cu" if !out.contains(&1) => out.push(1),
+                    "In2" | "In2.Cu" if !out.contains(&2) => out.push(2),
+                    "B" | "B.Cu" if !out.contains(&3) => out.push(3),
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+fn ensure_net(
+    name: &str,
+    nets: &mut Vec<NetInfo>,
+    net_by_name: &mut HashMap<String, usize>,
+) -> usize {
+    if let Some(&id) = net_by_name.get(name) {
+        return id;
+    }
+    let id = nets.len();
+    let nc = infer_netclass(name).to_string();
+    let (role, outer_w, in2_w) = classify_net(name, &nc);
+    let is_analog = nc == "ANALOG" && !name.contains("DC_SENSE");
+    let is_hv = role == crate::model::NetRole::HvInput;
+    let info = NetInfo {
+        id,
+        name: name.to_string(),
+        netclass: nc,
+        role,
+        is_analog,
+        is_hv,
+        is_nose_ok: is_nose_ok(name),
+        is_supply_plane: matches!(
+            role,
+            crate::model::NetRole::In2SupplyRail | crate::model::NetRole::GroundPlane
+        ),
+        outer_width: outer_w,
+        in2_width: in2_w,
+        pad_ids: Vec::new(),
+    };
+    nets.push(info);
+    net_by_name.insert(name.to_string(), id);
+    id
+}
+
+/// Pure-Rust blank-board loader directly from `hw/probepen_ai.kicad_pcb`.
+/// Strips/ignores all routed `(segment ...)`, `(arc ...)`, `(via ...)`, teardrop zones, and `rroute_rail_*`
+/// zones, retaining only footprints/pads, drills, Edge.Cuts, rule areas, base copper zones, and CellKeeper `regulator_ck` fixed copper.
+pub fn parse_kicad_pcb(path: &Path) -> Result<BoardModel, String> {
+    let src = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let root = parse_sexp(&src)?;
+    if root.tag() != Some("kicad_pcb") {
+        return Err(format!("{} is not a kicad_pcb file", path.display()));
+    }
+
+    let mut nets: Vec<NetInfo> = Vec::new();
+    let mut net_by_name: HashMap<String, usize> = HashMap::new();
+    let mut pads: Vec<Pad> = Vec::new();
+    let mut holes: Vec<Hole> = Vec::new();
+    let mut areas: Vec<RuleArea> = Vec::new();
+    let mut zones: Vec<ZoneDef> = Vec::new();
+    let mut edge_chains: Vec<Vec<Pt>> = Vec::new();
+
+    let mut ux = 89.5f64;
+    let mut uy = 0.0f64;
+    let mut ad9288_xy = Pt::new(71.0, 0.0);
+    let mut nc_idx = 0usize;
+
+    for child in root.children().iter().skip(1) {
+        match child.tag() {
+            Some("gr_line") => {
+                let lay = child
+                    .find("layer")
+                    .and_then(|l| l.children().get(1))
+                    .and_then(|s| s.as_str());
+                if lay == Some("Edge.Cuts") {
+                    if let (Some(st), Some(en)) = (child.find("start"), child.find("end")) {
+                        if let (Some((x1, y1, _)), Some((x2, y2, _))) =
+                            (parse_xy_pair(st), parse_xy_pair(en))
+                        {
+                            edge_chains.push(vec![
+                                Pt::new(x1 - OX, y1 - OY),
+                                Pt::new(x2 - OX, y2 - OY),
+                            ]);
+                        }
+                    }
+                }
+            }
+            Some("gr_arc") => {
+                let lay = child
+                    .find("layer")
+                    .and_then(|l| l.children().get(1))
+                    .and_then(|s| s.as_str());
+                if lay == Some("Edge.Cuts") {
+                    if let (Some(st), Some(md), Some(en)) =
+                        (child.find("start"), child.find("mid"), child.find("end"))
+                    {
+                        if let (Some((x1, y1, _)), Some((xm, ym, _)), Some((x2, y2, _))) =
+                            (parse_xy_pair(st), parse_xy_pair(md), parse_xy_pair(en))
+                        {
+                            edge_chains.push(edge_arc_points(
+                                Pt::new(x1 - OX, y1 - OY),
+                                Pt::new(xm - OX, ym - OY),
+                                Pt::new(x2 - OX, y2 - OY),
+                            ));
+                        }
+                    }
+                }
+            }
+            Some("footprint") => {
+                let mut ref_name = String::new();
+                for prop in child.find_all("property") {
+                    let ch = prop.children();
+                    if ch.get(1).and_then(|s| s.as_str()) == Some("Reference") {
+                        if let Some(rv) = ch.get(2).and_then(|s| s.as_str()) {
+                            ref_name = rv.to_string();
+                            break;
+                        }
+                    }
+                }
+                let (fx, fy, frot) = child
+                    .find("at")
+                    .and_then(parse_xy_pair)
+                    .unwrap_or((OX, OY, 0.0));
+                if ref_name == "U1" {
+                    ux = round4(fx - OX);
+                    uy = round4(fy - OY);
+                } else if ref_name == "U2" {
+                    ad9288_xy = Pt::new(round4(fx - OX), round4(fy - OY));
+                }
+
+                let fp_clr = child
+                    .find("clearance")
+                    .and_then(|c| c.children().get(1))
+                    .and_then(|s| s.as_f64())
+                    .unwrap_or(0.0);
+
+                let rad = frot.to_radians();
+                let cos_f = rad.cos();
+                let sin_f = rad.sin();
+                let mut pad_seq = 0usize;
+
+                for pnode in child.find_all("pad") {
+                    pad_seq += 1;
+                    let pch = pnode.children();
+                    if pch.len() < 4 {
+                        continue;
+                    }
+                    let pad_num = pch[1].as_str().unwrap_or("").to_string();
+                    let pad_kind = pch[2].as_str().unwrap_or("");
+                    let pad_shape = pch[3].as_str().unwrap_or("rect");
+                    let is_npth = pad_kind == "np_thru_hole";
+                    let is_pth = pad_kind == "thru_hole";
+
+                    let (px, py, prot) = pnode
+                        .find("at")
+                        .and_then(parse_xy_pair)
+                        .unwrap_or((0.0, 0.0, 0.0));
+                    let wx = fx + px * cos_f + py * sin_f - OX;
+                    let wy = fy - px * sin_f + py * cos_f - OY;
+                    let center = Pt::new(round4(wx), round4(wy));
+
+                    let raw_net = pnode
+                        .find("net")
+                        .and_then(|n| n.children().last())
+                        .and_then(|s| s.as_str())
+                        .map(clean_net_name)
+                        .unwrap_or_default();
+
+                    if is_npth {
+                        if let Some(dr) = pnode.find("drill") {
+                            let dch = dr.children();
+                            let d1 = dch.iter().skip(1).filter_map(|x| x.as_f64()).fold(0.0, f64::max);
+                            if d1 > 0.0 {
+                                holes.push(Hole {
+                                    net_id: None,
+                                    net_name: String::new(),
+                                    xy: center,
+                                    r: round4(d1 * 0.5),
+                                    npth: true,
+                                    ref_name: ref_name.clone(),
+                                });
+                            }
+                        } else if let Some(sz) = pnode.find("size") {
+                            let (sw, sh, _) = parse_xy_pair(sz).unwrap_or((0.0, 0.0, 0.0));
+                            let d1 = sw.max(sh);
+                            if d1 > 0.0 {
+                                holes.push(Hole {
+                                    net_id: None,
+                                    net_name: String::new(),
+                                    xy: center,
+                                    r: round4(d1 * 0.5),
+                                    npth: true,
+                                    ref_name: ref_name.clone(),
+                                });
+                            }
+                        }
+                        continue;
+                    }
+
+                    let net_name = if raw_net.is_empty() || raw_net.starts_with("unconnected-") {
+                        nc_idx += 1;
+                        format!(
+                            "__NC__{}_{}_{}",
+                            ref_name,
+                            if pad_num.is_empty() {
+                                pad_seq.to_string()
+                            } else {
+                                pad_num.clone()
+                            },
+                            nc_idx
+                        )
+                    } else {
+                        raw_net
+                    };
+                    let nid = ensure_net(&net_name, &mut nets, &mut net_by_name);
+
+                    if let Some(dr) = pnode.find("drill") {
+                        let dch = dr.children();
+                        let d1 = dch.iter().skip(1).filter_map(|x| x.as_f64()).fold(0.0, f64::max);
+                        if d1 > 0.0 {
+                            holes.push(Hole {
+                                net_id: Some(nid),
+                                net_name: net_name.clone(),
+                                xy: center,
+                                r: round4(d1 * 0.5),
+                                npth: false,
+                                ref_name: ref_name.clone(),
+                            });
+                        }
+                    }
+
+                    let (sw, sh, _) = pnode
+                        .find("size")
+                        .and_then(parse_xy_pair)
+                        .unwrap_or((0.0, 0.0, 0.0));
+                    let rratio = pnode
+                        .find("roundrect_rratio")
+                        .and_then(|c| c.children().get(1))
+                        .and_then(|s| s.as_f64())
+                        .unwrap_or(0.25);
+                    let p_clr = pnode
+                        .find("clearance")
+                        .and_then(|c| c.children().get(1))
+                        .and_then(|s| s.as_f64())
+                        .unwrap_or(0.0);
+                    let clr = fp_clr.max(p_clr);
+                    let poly = build_pad_poly(wx, wy, sw, sh, prot, pad_shape, rratio);
+                    let bb = BBox::from_pts(&poly);
+                    let lays = extract_layer_list(pnode);
+                    for l in lays {
+                        let pid = pads.len();
+                        nets[nid].pad_ids.push(pid);
+                        pads.push(Pad {
+                            id: pid,
+                            ref_name: ref_name.clone(),
+                            pad_num: pad_num.clone(),
+                            net_id: nid,
+                            net_name: net_name.clone(),
+                            layer: l,
+                            center,
+                            bbox: bb,
+                            poly: poly.clone(),
+                            clr,
+                            pth: is_pth,
+                            is_thermal_ep: ref_name == "U1" && pad_num == "81",
+                        });
+                    }
+                }
+            }
+            Some("zone") => {
+                // Skip teardrop zones and rroute-generated power polygons (clean slate every run!)
+                let is_td = child
+                    .find("attr")
+                    .and_then(|a| a.find("teardrop"))
+                    .is_some();
+                if is_td {
+                    continue;
+                }
+                let zname = child
+                    .find("name")
+                    .and_then(|n| n.children().get(1))
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if zname.starts_with("rroute_rail_") {
+                    continue;
+                }
+
+                let lays = extract_layer_list(child);
+                let mut larr = [false; 4];
+                for l in &lays {
+                    larr[*l] = true;
+                }
+                if !larr.iter().any(|&v| v) {
+                    continue;
+                }
+
+                let mut polys = Vec::new();
+                for pnode in child.find_all("polygon") {
+                    if let Some(pts_node) = pnode.find("pts") {
+                        let mut poly = Vec::new();
+                        for xy_node in pts_node.find_all("xy") {
+                            if let Some((px, py, _)) = parse_xy_pair(xy_node) {
+                                poly.push(Pt::new(round4(px - OX), round4(py - OY)));
+                            }
+                        }
+                        if poly.len() >= 3 {
+                            polys.push(poly);
+                        }
+                    }
+                }
+                if polys.is_empty() {
+                    continue;
+                }
+
+                if let Some(ko) = child.find("keepout") {
+                    let is_not_allowed = |k: &str| {
+                        ko.find(k)
+                            .and_then(|n| n.children().get(1))
+                            .and_then(|s| s.as_str())
+                            == Some("not_allowed")
+                    };
+                    areas.push(RuleArea {
+                        name: zname,
+                        layers: larr,
+                        no_tracks: is_not_allowed("tracks"),
+                        no_vias: is_not_allowed("vias"),
+                        no_pour: is_not_allowed("copperpour"),
+                        polys,
+                    });
+                } else {
+                    let raw_net = child
+                        .find("net")
+                        .and_then(|n| n.children().last())
+                        .and_then(|s| s.as_str())
+                        .map(clean_net_name)
+                        .unwrap_or_default();
+                    if raw_net.is_empty() {
+                        continue;
+                    }
+                    let nid = ensure_net(&raw_net, &mut nets, &mut net_by_name);
+                    let prio = child
+                        .find("priority")
+                        .and_then(|p| p.children().get(1))
+                        .and_then(|s| s.as_f64())
+                        .unwrap_or(0.0) as i32;
+                    let clr = child
+                        .find("connect_pads")
+                        .and_then(|c| c.find("clearance"))
+                        .and_then(|cl| cl.children().get(1))
+                        .and_then(|s| s.as_f64())
+                        .unwrap_or(0.2);
+                    zones.push(ZoneDef {
+                        name: zname,
+                        net_id: nid,
+                        net_name: raw_net,
+                        priority: prio,
+                        clearance: clr,
+                        layers: larr,
+                        polys,
+                    });
+                }
+            }
+            // Deliberately ignore all (segment ...), (arc ...), and (via ...) in the input file:
+            // every run starts from a clean unrouted board + CellKeeper fixed regulator copper!
+            _ => {}
+        }
+    }
+
+    let edge = chain_edge_segments(edge_chains);
+    let mut length = 132.0f64;
+    let mut width = 17.6f64;
+    if let Some(ep0) = edge.first() {
+        let ebb = BBox::from_pts(ep0);
+        length = round4(ebb.x1 - ebb.x0);
+        width = round4(ebb.y1 - ebb.y0);
+    }
+    let mut afe_cutout_x = (1.0, 26.2);
+    let mut afe_cutout_y = (-6.0, 6.0);
+    for a in &areas {
+        if a.name == "AFE high-Z keepout" {
+            if let Some(p) = a.polys.first() {
+                let bb = BBox::from_pts(p);
+                afe_cutout_x = (bb.x0, bb.x1);
+                afe_cutout_y = (bb.y0, bb.y1);
+            }
+        }
+    }
+
+    let mut fixed_segs = Vec::with_capacity(REG_CK_TRACKS.len());
+    for &(nname, lay, w, x1, y1, x2, y2) in REG_CK_TRACKS {
+        let nid = ensure_net(nname, &mut nets, &mut net_by_name);
+        fixed_segs.push(Seg {
+            net_id: nid,
+            layer: layer_idx(lay),
+            width: round4(w),
+            a: Pt::new(round4(ux + x1), round4(uy + y1)),
+            b: Pt::new(round4(ux + x2), round4(uy + y2)),
+            fixed: true,
+        });
+    }
+    let mut fixed_vias = Vec::with_capacity(REG_CK_VIAS.len());
+    for &(nname, vx, vy) in REG_CK_VIAS {
+        let nid = ensure_net(nname, &mut nets, &mut net_by_name);
+        fixed_vias.push(Via {
+            net_id: nid,
+            xy: Pt::new(round4(ux + vx), round4(uy + vy)),
+            size: 0.45,
+            drill: 0.25,
+            fixed: true,
+        });
+    }
+
+    let mut pad_grid = [
+        SpatialGrid::new(1.0),
+        SpatialGrid::new(1.0),
+        SpatialGrid::new(1.0),
+        SpatialGrid::new(1.0),
+    ];
+    for (pid, p) in pads.iter().enumerate() {
+        pad_grid[p.layer].insert(pid, p.bbox);
+    }
+
+    let mut fixed_seg_grid = [
+        SpatialGrid::new(1.0),
+        SpatialGrid::new(1.0),
+        SpatialGrid::new(1.0),
+        SpatialGrid::new(1.0),
+    ];
+    for (sid, s) in fixed_segs.iter().enumerate() {
+        let bb = BBox::from_pts(&[s.a, s.b]).expanded(s.width * 0.5);
+        fixed_seg_grid[s.layer].insert(sid, bb);
+    }
+
+    Ok(BoardModel {
+        length,
+        width,
+        ux,
+        uy,
+        ad9288_xy,
+        afe_cutout_x,
+        afe_cutout_y,
+        edge,
+        pads,
+        holes,
+        areas,
+        zones,
+        fixed_segs,
+        fixed_vias,
+        nets,
+        net_by_name,
+        pad_grid,
+        fixed_seg_grid,
+    })
+}
+
+fn kicad_layer_str(l: usize) -> &'static str {
+    match l {
+        0 => "F.Cu",
+        1 => "In1.Cu",
+        2 => "In2.Cu",
+        3 => "B.Cu",
+        _ => "F.Cu",
+    }
+}
+
+fn det_uuid(tag: u64, idx: usize) -> String {
+    let mut x = (tag ^ 0x9E37_79B9_7F4A_7C15).wrapping_add((idx as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9));
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    let y = x.rotate_left(17) ^ 0x517C_C1B7_2722_0A95;
+    format!(
+        "{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
+        (x >> 32) as u32,
+        ((x >> 16) & 0xFFFF) as u16,
+        (x & 0x0FFF) as u16,
+        ((y >> 48) & 0x0FFF) as u16,
+        y & 0xFFFF_FFFF_FFFF
+    )
+}
+
+/// Write a complete routed `.kicad_pcb` directly in pure Rust (zero Python/KiCad calls):
+/// strips any previous routed `(segment ...)`, `(arc ...)`, `(via ...)`, teardrop zones, and `rroute_rail_*` zones
+/// (and stale `(filled_polygon ...)` inside base zones), then writes segments, arcs, vias, and power polygon zones.
+pub fn write_routed_kicad_pcb(
+    src_path: &Path,
+    dst_path: &Path,
+    board: &BoardModel,
+    segs: &[Seg],
+    arcs: &[ArcSeg],
+    vias: &[Via],
+    power_polys: &[PolyZone],
+    _filled: Option<&FilledZones>,
+) -> std::io::Result<()> {
+    let src = fs::read_to_string(src_path)?;
+    let b = src.as_bytes();
+    let n = b.len();
+
+    // Scan top-level forms inside `(kicad_pcb ...)`
+    let mut out = String::with_capacity(src.len() + segs.len() * 140 + arcs.len() * 170 + vias.len() * 140);
+    let first_paren = src.find('(').unwrap_or(0);
+    let mut i = first_paren + 1;
+    // Copy `(kicad_pcb` prefix up to first child
+    while i < n && b[i] != b'(' {
+        i += 1;
+    }
+    out.push_str(&src[..i]);
+
+    let mut in_str = false;
+    while i < n {
+        if b[i] == b'(' && !in_str {
+            let start = i;
+            let mut d = 1i32;
+            i += 1;
+            let mut s_str = false;
+            while i < n && d > 0 {
+                if b[i] == b'"' && b[i.saturating_sub(1)] != b'\\' {
+                    s_str = !s_str;
+                } else if !s_str {
+                    if b[i] == b'(' {
+                        d += 1;
+                    } else if b[i] == b')' {
+                        d -= 1;
+                    }
+                }
+                i += 1;
+            }
+            let block = &src[start..i];
+            let head = block.trim_start_matches('(').trim_start();
+            let drop_block = head.starts_with("segment")
+                || head.starts_with("arc")
+                || head.starts_with("via")
+                || (head.starts_with("zone")
+                    && (block.contains("(teardrop") || block.contains("\"rroute_rail_")));
+            if !drop_block {
+                if head.starts_with("zone") && block.contains("(filled_polygon") {
+                    out.push_str(&strip_subblocks(block, "(filled_polygon"));
+                } else {
+                    out.push_str(block);
+                }
+                out.push('\n');
+                out.push('\t');
+            }
+        } else {
+            if b[i] == b'"' && b[i.saturating_sub(1)] != b'\\' {
+                in_str = !in_str;
+            } else if !in_str && b[i] == b')' {
+                break;
+            }
+            i += 1;
+        }
+    }
+
+    // Write generated segments
+    for (idx, s) in segs.iter().enumerate() {
+        let net_name = board.net_name(s.net_id);
+        let uid = det_uuid(1, idx);
+        out.push_str(&format!(
+            "(segment\n\t\t(start {:.4} {:.4})\n\t\t(end {:.4} {:.4})\n\t\t(width {:.3})\n\t\t(layer \"{}\")\n\t\t(net \"/{}\")\n\t\t(uuid \"{}\")\n\t)\n\t",
+            OX + s.a.x,
+            OY + s.a.y,
+            OX + s.b.x,
+            OY + s.b.y,
+            s.width,
+            kicad_layer_str(s.layer),
+            net_name,
+            uid
+        ));
+    }
+
+    // Write TopoR tangent circular arcs
+    for (idx, a) in arcs.iter().enumerate() {
+        let net_name = board.net_name(a.net_id);
+        let uid = det_uuid(2, idx);
+        out.push_str(&format!(
+            "(arc\n\t\t(start {:.4} {:.4})\n\t\t(mid {:.4} {:.4})\n\t\t(end {:.4} {:.4})\n\t\t(width {:.3})\n\t\t(layer \"{}\")\n\t\t(net \"/{}\")\n\t\t(uuid \"{}\")\n\t)\n\t",
+            OX + a.start.x,
+            OY + a.start.y,
+            OX + a.mid.x,
+            OY + a.mid.y,
+            OX + a.end.x,
+            OY + a.end.y,
+            a.width,
+            kicad_layer_str(a.layer),
+            net_name,
+            uid
+        ));
+    }
+
+    // Write vias
+    for (idx, v) in vias.iter().enumerate() {
+        let net_name = board.net_name(v.net_id);
+        let uid = det_uuid(3, idx);
+        out.push_str(&format!(
+            "(via\n\t\t(at {:.4} {:.4})\n\t\t(size {:.3})\n\t\t(drill {:.3})\n\t\t(layers \"F.Cu\" \"B.Cu\")\n\t\t(net \"/{}\")\n\t\t(uuid \"{}\")\n\t)\n\t",
+            OX + v.xy.x,
+            OY + v.xy.y,
+            v.size,
+            v.drill,
+            net_name,
+            uid
+        ));
+    }
+
+    // Write GPU Voronoi variable-width power polygons as native KiCad zones
+    for (idx, pz) in power_polys.iter().enumerate() {
+        if pz.outline.len() < 3 {
+            continue;
+        }
+        let net_name = board.net_name(pz.net_id);
+        let uid = det_uuid(4, idx);
+        let pts_s: String = pz
+            .outline
+            .iter()
+            .map(|p| format!("(xy {:.4} {:.4})", OX + p.x, OY + p.y))
+            .collect::<Vec<_>>()
+            .join(" ");
+        out.push_str(&format!(
+            "(zone\n\t\t(net \"/{}\")\n\t\t(layer \"{}\")\n\t\t(uuid \"{}\")\n\t\t(name \"{}\")\n\t\t(hatch edge 0.5)\n\t\t(priority {})\n\t\t(connect_pads yes\n\t\t\t(clearance {:.3})\n\t\t)\n\t\t(min_thickness {:.3})\n\t\t(fill yes\n\t\t\t(thermal_gap 0.25)\n\t\t\t(thermal_bridge_width 0.35)\n\t\t\t(island_removal_mode 1)\n\t\t)\n\t\t(polygon\n\t\t\t(pts {})\n\t\t)\n\t\t(filled_polygon\n\t\t\t(layer \"{}\")\n\t\t\t(pts {})\n\t\t)\n\t)\n\t",
+            net_name,
+            kicad_layer_str(pz.layer),
+            uid,
+            pz.name,
+            pz.priority,
+            pz.clearance,
+            pz.min_thickness,
+            pts_s,
+            kicad_layer_str(pz.layer),
+            pts_s
+        ));
+    }
+
+    out.push_str(")\n");
+    if let Some(par) = dst_path.parent() {
+        fs::create_dir_all(par)?;
+    }
+    fs::write(dst_path, out)
+}
+
+fn strip_subblocks(block: &str, needle: &str) -> String {
+    let mut res = String::with_capacity(block.len());
+    let b = block.as_bytes();
+    let mut i = 0usize;
+    while i < block.len() {
+        if block[i..].starts_with(needle) {
+            let mut d = 1i32;
+            i += 1;
+            let mut in_s = false;
+            while i < b.len() && d > 0 {
+                if b[i] == b'"' && b[i.saturating_sub(1)] != b'\\' {
+                    in_s = !in_s;
+                } else if !in_s {
+                    if b[i] == b'(' {
+                        d += 1;
+                    } else if b[i] == b')' {
+                        d -= 1;
+                    }
+                }
+                i += 1;
+            }
+            while i < b.len() && b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+        } else {
+            let ch = block[i..].chars().next().unwrap();
+            res.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    let _ = (HashSet::<()>::new(), LAYERS);
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn test_kicad_pcb_loader_clean_slate_and_parity() {
+        let pcb = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../probepen_ai.kicad_pcb");
+        if !pcb.is_file() {
+            return;
+        }
+        let bm = parse_kicad_pcb(&pcb).expect("parse probepen_ai.kicad_pcb");
+        assert_eq!(bm.pads.len(), 744);
+        assert_eq!(bm.holes.len(), 61);
+        assert_eq!(bm.areas.len(), 8);
+        assert_eq!(bm.zones.len(), 14);
+        assert_eq!(bm.fixed_segs.len(), 51);
+        assert_eq!(bm.fixed_vias.len(), 18);
+        assert!((bm.length - 132.0).abs() < 0.05);
+        assert!((bm.width - 17.6).abs() < 0.05);
+    }
+}

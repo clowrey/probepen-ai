@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ProbePen-AI rroute Live Viewer</title>
+<style>
+  body { margin: 0; background: #10141c; color: #e2e8f0; font-family: system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; }
+  header { padding: 8px 14px; background: #1a202c; display: flex; gap: 16px; align-items: center; font-size: 13px; border-bottom: 1px solid #2d3748; }
+  label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+  canvas { flex: 1; display: block; width: 100%; height: 100%; cursor: grab; }
+  .pill { padding: 2px 8px; border-radius: 999px; background: #2d3748; font-family: monospace; }
+</style>
+</head>
+<body>
+<header>
+  <strong>rroute</strong>
+  <label><input type="checkbox" id="lay-F" checked> <span style="color:#f56565">F.Cu</span></label>
+  <label><input type="checkbox" id="lay-In1" checked> <span style="color:#ecc94b">In1.Cu</span></label>
+  <label><input type="checkbox" id="lay-In2" checked> <span style="color:#48bb78">In2.Cu</span></label>
+  <label><input type="checkbox" id="lay-B" checked> <span style="color:#4299e1">B.Cu</span></label>
+  <span id="stats" class="pill">Load hw/out/rroute_live.json via local server or file picker</span>
+  <input type="file" id="picker" accept=".json" style="margin-left:auto">
+</header>
+<canvas id="c"></canvas>
+<script>
+const COLORS = { F: "#f56565", In1: "#ecc94b", In2: "#48bb78", B: "#4299e1" };
+const c = document.getElementById("c"), ctx = c.getContext("2d");
+let data = null, zoom = 9, ox = 20, oy = 160, dragging = false, lx = 0, ly = 0;
+
+function fit() {
+  if (!data) return;
+  c.width = c.clientWidth; c.height = c.clientHeight;
+  zoom = Math.min((c.width - 40) / data.length, (c.height - 40) / data.width);
+  ox = (c.width - data.length * zoom) / 2;
+  oy = c.height / 2;
+  draw();
+}
+
+function draw() {
+  if (!data) return;
+  ctx.fillStyle = "#10141c";
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.save();
+  ctx.translate(ox, oy);
+  ctx.scale(zoom, zoom);
+
+  ctx.strokeStyle = "#cbd5e0";
+  ctx.lineWidth = 0.15;
+  for (const poly of data.edge) {
+    ctx.beginPath();
+    poly.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.closePath();
+    ctx.stroke();
+  }
+
+  const show = {
+    F: document.getElementById("lay-F").checked,
+    In1: document.getElementById("lay-In1").checked,
+    In2: document.getElementById("lay-In2").checked,
+    B: document.getElementById("lay-B").checked,
+  };
+
+  for (const p of data.pads) {
+    if (!show[p.layer]) continue;
+    ctx.fillStyle = COLORS[p.layer] + "55";
+    const [x0, y0, x1, y1] = p.bb;
+    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+  }
+
+  ctx.lineCap = "round";
+  for (const [net, lay, w, x1, y1, x2, y2] of data.segments) {
+    if (!show[lay]) continue;
+    ctx.strokeStyle = COLORS[lay];
+    ctx.lineWidth = w;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  }
+
+  for (const [net, x, y, sz, dr] of data.vias) {
+    ctx.fillStyle = "#e2e8f0";
+    ctx.beginPath(); ctx.arc(x, y, sz / 2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#10141c";
+    ctx.beginPath(); ctx.arc(x, y, dr / 2, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function loadObj(d) {
+  data = d;
+  document.getElementById("stats").textContent =
+    `${d.segments.length} segs | ${d.vias.length} vias | incomplete: ${d.incomplete.length} | drc: ${d.drc_errors.length}`;
+  fit();
+}
+
+document.getElementById("picker").onchange = e => {
+  const f = e.target.files[0];
+  if (f) f.text().then(t => loadObj(JSON.parse(t)));
+};
+for (const id of ["lay-F", "lay-In1", "lay-In2", "lay-B"]) {
+  document.getElementById(id).onchange = draw;
+}
+window.onresize = fit;
+c.onwheel = e => { e.preventDefault(); zoom *= e.deltaY < 0 ? 1.15 : 0.87; draw(); };
+c.onmousedown = e => { dragging = true; lx = e.clientX; ly = e.clientY; };
+window.onmouseup = () => { dragging = false; };
+window.onmousemove = e => {
+  if (!dragging) return;
+  ox += e.clientX - lx; oy += e.clientY - ly;
+  lx = e.clientX; ly = e.clientY;
+  draw();
+};
+fetch("../../out/rroute_live.json").then(r => r.ok ? r.json() : null).then(d => d && loadObj(d)).catch(() => {});
+</script>
+</body>
+</html>
