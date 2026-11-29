@@ -287,7 +287,7 @@ fn visibility_tighten(
     rev
 }
 
-/// Pure-Rust + GPU TopoR rubber-band tautness & tangent circular arc optimizer.
+/// Pure-Rust + GPU rubber-band tautness & tangent circular arc optimizer.
 /// Replaces all octilinear staircase artifacts with smooth straight tangents + KiCad `PCB_ARC`s
 /// hugging circular via/pad clearances, while strictly enforcing `ClearEnv` DRC safety.
 pub fn rubberband_and_fit_arcs(
@@ -907,7 +907,7 @@ pub fn rubberband_and_fit_arcs(
     let _ = LAYER_IN1;
     let out_segs: Vec<Seg> = segs.into_iter().flatten().collect();
     eprintln!(
-        "[rroute-rubberband] {} chains (gpu={}): {} segs, {} TopoR arcs fitted in {:.1} ms",
+        "[rroute-rubberband] {} chains (gpu={}): {} segs, {} tangent arcs fitted in {:.1} ms",
         chains.len(),
         gpu_used,
         out_segs.len(),

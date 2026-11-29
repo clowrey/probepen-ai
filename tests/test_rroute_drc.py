@@ -1,4 +1,4 @@
-"""Native Rust + CUDA GPU router, TopoR arcs, Voronoi power polygons, and DRC tests (zero KiCad calls)."""
+"""Native Rust + CUDA GPU router, tangent arcs, Voronoi power polygons, and DRC tests (zero KiCad calls)."""
 from __future__ import annotations
 
 import importlib.util
@@ -67,7 +67,7 @@ def test_rroute_kicad_pcb_clean_slate_and_outputs():
     rail_nets = {p[0] for p in routes.POWER_POLYGONS}
     assert {"+5V_VBUS", "+3V3_DIG", "+3V3_ANA", "+3V0_REF"}.issubset(rail_nets)
 
-    # Confirm TopoR visibility tightening produces true non-octilinear off-angle Euclidean segments (> 2 deg from multiples of 45 deg)
+    # Confirm rubber-band visibility tightening produces true non-octilinear off-angle Euclidean segments (> 2 deg from multiples of 45 deg)
     off_angle = 0
     for _net, _lay, _w, x0, y0, x1, y1 in routes.SEGMENTS:
         dx = x1 - x0
@@ -78,7 +78,7 @@ def test_rroute_kicad_pcb_clean_slate_and_outputs():
         dist_to_octi = min(ang_deg, 45.0 - ang_deg)
         if dist_to_octi > 2.0:
             off_angle += 1
-    assert off_angle >= 50, f"expected >= 50 off-angle TopoR segments, got {off_angle}"
+    assert off_angle >= 50, f"expected >= 50 off-angle tightened segments, got {off_angle}"
 
 
 def test_rroute_drc_gpu_and_cpu_parity(rroute_bin: Path, tmp_path: Path):

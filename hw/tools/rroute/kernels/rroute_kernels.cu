@@ -306,7 +306,7 @@ extern "C" __global__ void grow_power_rail_mask(
 }
 
 // ============================================================================
-// GPU TopoR Rubber-Band & Circular-Clearance Relaxation Kernel
+// GPU Rubber-Band & Circular-Clearance Relaxation Kernel
 // ============================================================================
 
 struct GpuRubberVertex {
@@ -585,7 +585,7 @@ extern "C" __global__ void raster_board_panel(
                 }
             }
 
-            // 3. Straight Segments + Analytic TopoR Circular Arcs
+            // 3. Straight Segments + Analytic Tangent Circular Arcs
             for (uint32_t si = 0; si < n_segs; ++si) {
                 GpuDrawSeg s = segs[si];
                 if ((layer_mask & (1u << s.layer)) == 0u) continue;

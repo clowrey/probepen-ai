@@ -547,7 +547,7 @@ pub fn render_board_images(
 
     if let Some(lp) = layers_png {
         let defs = [
-            ("F.Cu (TopoR arcs + pads)", 1u32 << LAYER_F),
+            ("F.Cu (tangent arcs + pads)", 1u32 << LAYER_F),
             ("In1.Cu (GND / AGND ground planes)", 1u32 << LAYER_IN1),
             ("In2.Cu (GPU Voronoi power polygons + ground)", 1u32 << LAYER_IN2),
             ("B.Cu (signals + LCD / TPs)", 1u32 << LAYER_B),
@@ -571,7 +571,7 @@ pub fn render_board_images(
 
     if let Some(dp) = detail_png {
         let defs = [
-            ("DETAIL F.Cu (ADC -> MCU TopoR tangent+arcs, x=56..110 mm)", 1u32 << LAYER_F),
+            ("DETAIL F.Cu (ADC -> MCU tangent arcs, x=56..110 mm)", 1u32 << LAYER_F),
             ("DETAIL In2.Cu (Voronoi power polygons + ground, x=56..110 mm)", 1u32 << LAYER_IN2),
             ("DETAIL B.Cu (x=56..110 mm)", 1u32 << LAYER_B),
             ("DETAIL All copper layers (x=56..110 mm)", 0x0Fu32),
@@ -902,7 +902,7 @@ fn render_stack_svg(
             }
         }
 
-        // 3. Straight Segments + Analytic TopoR Circular Arcs grouped by (layer, rgba, width_um)
+        // 3. Straight Segments + Analytic Tangent Circular Arcs grouped by (layer, rgba, width_um)
         let mut seg_groups: BTreeMap<(usize, u32, u32), String> = BTreeMap::new();
         for s in segs {
             if (lmask & (1u32 << s.layer)) == 0 {
@@ -1050,7 +1050,7 @@ pub fn render_board_svgs(
 
     if let Some(ls) = layers_svg {
         let defs = [
-            ("F.Cu (TopoR arcs + pads)", 1u32 << LAYER_F),
+            ("F.Cu (tangent arcs + pads)", 1u32 << LAYER_F),
             ("In1.Cu (GND / AGND ground planes)", 1u32 << LAYER_IN1),
             ("In2.Cu (GPU Voronoi power polygons + ground)", 1u32 << LAYER_IN2),
             ("B.Cu (signals + LCD / TPs)", 1u32 << LAYER_B),
@@ -1073,7 +1073,7 @@ pub fn render_board_svgs(
 
     if let Some(ds) = detail_svg {
         let defs = [
-            ("DETAIL F.Cu (ADC -> MCU TopoR tangent+arcs, x=56..110 mm)", 1u32 << LAYER_F),
+            ("DETAIL F.Cu (ADC -> MCU tangent arcs, x=56..110 mm)", 1u32 << LAYER_F),
             ("DETAIL In2.Cu (Voronoi power polygons + ground, x=56..110 mm)", 1u32 << LAYER_IN2),
             ("DETAIL B.Cu (x=56..110 mm)", 1u32 << LAYER_B),
             ("DETAIL All copper layers (x=56..110 mm)", 0x0Fu32),

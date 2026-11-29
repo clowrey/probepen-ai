@@ -336,7 +336,7 @@ fn main() {
 
     let t_post = t0.elapsed();
     eprintln!(
-        "[rroute] post-processed -> {} segs, {} TopoR arcs, {} vias, {} Voronoi power_polys in {:.3}s",
+        "[rroute] post-processed -> {} segs, {} tangent arcs, {} vias, {} Voronoi power_polys in {:.3}s",
         segs.len(),
         arcs.len(),
         vias.len(),

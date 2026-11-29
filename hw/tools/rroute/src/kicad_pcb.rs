@@ -1118,7 +1118,7 @@ pub fn write_routed_kicad_pcb(
         ));
     }
 
-    // Write TopoR tangent circular arcs
+    // Write tangent circular arcs
     for (idx, a) in arcs.iter().enumerate() {
         let net_name = board.net_name(a.net_id);
         let uid = det_uuid(2, idx);
