@@ -891,7 +891,10 @@ fn run_astar(
             if opts.forbid_j5_corridor {
                 let fx = wx(nx);
                 let fy = wy(ny);
-                if fx >= 3.4 && fx <= 17.8 && fy.abs() <= 1.85 {
+                // Keep LED1/LED2 AGND return out of J5 and the CT1/CT2 trimmer zone
+                // (x = 3.4..26.0, |y| <= 5.55), forcing a dedicated outer-edge return
+                // straight to the main AGND plane at x >= 26.2 mm.
+                if fx >= 3.4 && fx <= 26.0 && fy.abs() <= 5.55 {
                     continue;
                 }
             }
@@ -1289,19 +1292,24 @@ fn route_single_task_impl(
         } else {
             FLG_VALID_GND_VIA
         };
-        let mut tree_cells: Vec<(usize, usize, usize)> = Vec::new();
+        let is_nose_led_cluster = |cl: &Cluster| -> bool {
+            net.name == "AGND"
+                && cl.pad_ids.iter().any(|&pid| matches!(board.pads[pid].ref_name.as_str(), "LED1" | "LED2"))
+        };
+        let mut tree_cells: Vec<(usize, usize, usize, bool)> = Vec::new();
         for v in &board.fixed_vias {
             if v.net_id == net_id {
                 let ix = gx(v.xy.x) as usize;
                 let iy = gy(v.xy.y) as usize;
-                tree_cells.push((LAYER_F, ix, iy));
-                tree_cells.push((LAYER_B, ix, iy));
+                tree_cells.push((LAYER_F, ix, iy, false));
+                tree_cells.push((LAYER_B, ix, iy, false));
             }
         }
         let mut todo: Vec<&Cluster> = task.clusters.iter().filter(|c| !c.has_inner_plane_tap).collect();
         todo.sort_by_key(|c| {
+            let is_nose_led = is_nose_led_cluster(c);
             let is_led2 = c.pad_ids.iter().any(|&pid| board.pads[pid].ref_name == "LED2");
-            (c.on_nose, is_led2, c.id)
+            (c.on_nose, is_nose_led, is_led2, c.id)
         });
         let mut todo_anchors: Vec<Vec<(usize, usize, usize)>> = Vec::with_capacity(todo.len());
         let mut all_pad_anchors: Vec<(usize, usize, usize)> = Vec::new();
@@ -1314,8 +1322,7 @@ fn route_single_task_impl(
 
         let mut ground_subs: Vec<GroundTapSub> = Vec::with_capacity(todo.len());
         for (cl, starts) in todo.into_iter().zip(todo_anchors.into_iter()) {
-            let is_nose_led = net.name == "AGND"
-                && cl.pad_ids.iter().any(|&pid| matches!(board.pads[pid].ref_name.as_str(), "LED1" | "LED2"));
+            let is_nose_led = is_nose_led_cluster(cl);
             if starts.is_empty() {
                 if !ignore_peer_occ && pres_factor < 0.9 {
                     if let Some(&pid) = cl.pad_ids.first() {
@@ -1359,7 +1366,19 @@ fn route_single_task_impl(
             let near_targets: Vec<(usize, usize, usize)> = tree_cells
                 .iter()
                 .copied()
-                .filter(|&(_, tx, ty)| dist(s0, Pt::new(wx(tx), wy(ty))) <= max_join)
+                .filter(|&(_, tx, ty, from_led)| {
+                    if cl.on_nose {
+                        if is_nose_led {
+                            if !from_led && wx(tx) < board.afe_cutout_x.1 {
+                                return false;
+                            }
+                        } else if from_led && wx(tx) < board.afe_cutout_x.1 {
+                            return false;
+                        }
+                    }
+                    dist(s0, Pt::new(wx(tx), wy(ty))) <= max_join
+                })
+                .map(|(l, tx, ty, _)| (l, tx, ty))
                 .collect();
 
             let opts = SearchOpts {
@@ -1401,13 +1420,13 @@ fn route_single_task_impl(
                 }
                 for p in &ps {
                     for &(ix, iy) in &p.cells {
-                        tree_cells.push((p.layer, ix, iy));
+                        tree_cells.push((p.layer, ix, iy, is_nose_led));
                     }
                 }
                 for &(vx, vy) in &vs {
                     same_net_vias.push(Pt::new(wx(vx), wy(vy)));
-                    tree_cells.push((LAYER_F, vx, vy));
-                    tree_cells.push((LAYER_B, vx, vy));
+                    tree_cells.push((LAYER_F, vx, vy, is_nose_led));
+                    tree_cells.push((LAYER_B, vx, vy, is_nose_led));
                 }
                 paths_acc.extend(ps.iter().cloned());
                 vias_acc.extend(vs.iter().copied());
@@ -1696,23 +1715,33 @@ fn reroute_dirty_ground_taps(
         }
     }
 
+    let is_nose_led_cluster = |cl: &Cluster| -> bool {
+        net.name == "AGND"
+            && cl.pad_ids.iter().any(|&pid| matches!(board.pads[pid].ref_name.as_str(), "LED1" | "LED2"))
+    };
     let mut clean_ids: HashSet<usize> = HashSet::new();
     let mut local_occ_vec: Vec<usize> = Vec::new();
     let mut local_occ_seen: HashSet<usize> = HashSet::new();
     let mut paths_acc: Vec<GridPath> = Vec::new();
     let mut vias_acc: Vec<(usize, usize)> = Vec::new();
-    let mut tree_cells: Vec<(usize, usize, usize)> = Vec::new();
+    let mut tree_cells: Vec<(usize, usize, usize, bool)> = Vec::new();
     for v in &board.fixed_vias {
         if v.net_id == net_id {
             let ix = gx(v.xy.x) as usize;
             let iy = gy(v.xy.y) as usize;
-            tree_cells.push((LAYER_F, ix, iy));
-            tree_cells.push((LAYER_B, ix, iy));
+            tree_cells.push((LAYER_F, ix, iy, false));
+            tree_cells.push((LAYER_B, ix, iy, false));
         }
     }
 
     for sub in &clean_subs {
         clean_ids.insert(sub.cl_idx);
+        let sub_is_led = task
+            .clusters
+            .iter()
+            .find(|c| c.id == sub.cl_idx)
+            .map(is_nose_led_cluster)
+            .unwrap_or(false);
         for &li in &sub.stamped {
             if local_occ_seen.insert(li) {
                 local_occ_vec.push(li);
@@ -1720,13 +1749,13 @@ fn reroute_dirty_ground_taps(
         }
         for p in &sub.paths {
             for &(ix, iy) in &p.cells {
-                tree_cells.push((p.layer, ix, iy));
+                tree_cells.push((p.layer, ix, iy, sub_is_led));
             }
         }
         for &(vx, vy) in &sub.vias {
             same_net_vias.push(Pt::new(wx(vx), wy(vy)));
-            tree_cells.push((LAYER_F, vx, vy));
-            tree_cells.push((LAYER_B, vx, vy));
+            tree_cells.push((LAYER_F, vx, vy, sub_is_led));
+            tree_cells.push((LAYER_B, vx, vy, sub_is_led));
         }
         paths_acc.extend(sub.paths.iter().cloned());
         vias_acc.extend(sub.vias.iter().copied());
@@ -1746,8 +1775,9 @@ fn reroute_dirty_ground_taps(
         .filter(|c| !c.has_inner_plane_tap && !clean_ids.contains(&c.id))
         .collect();
     todo.sort_by_key(|c| {
+        let is_nose_led = is_nose_led_cluster(c);
         let is_led2 = c.pad_ids.iter().any(|&pid| board.pads[pid].ref_name == "LED2");
-        (c.on_nose, is_led2, c.id)
+        (c.on_nose, is_nose_led, is_led2, c.id)
     });
     let mut todo_anchors: Vec<Vec<(usize, usize, usize)>> = Vec::with_capacity(todo.len());
     let mut all_pad_anchors: Vec<(usize, usize, usize)> = Vec::new();
@@ -1764,8 +1794,7 @@ fn reroute_dirty_ground_taps(
     let mut ground_subs = clean_subs;
 
     for (cl, starts) in todo.into_iter().zip(todo_anchors.into_iter()) {
-        let is_nose_led = net.name == "AGND"
-            && cl.pad_ids.iter().any(|&pid| matches!(board.pads[pid].ref_name.as_str(), "LED1" | "LED2"));
+        let is_nose_led = is_nose_led_cluster(cl);
         if starts.is_empty() {
             ground_subs.push(GroundTapSub {
                 cl_idx: cl.id,
@@ -1795,7 +1824,19 @@ fn reroute_dirty_ground_taps(
         let near_targets: Vec<(usize, usize, usize)> = tree_cells
             .iter()
             .copied()
-            .filter(|&(_, tx, ty)| dist(s0, Pt::new(wx(tx), wy(ty))) <= max_join)
+            .filter(|&(_, tx, ty, from_led)| {
+                if cl.on_nose {
+                    if is_nose_led {
+                        if !from_led && wx(tx) < board.afe_cutout_x.1 {
+                            return false;
+                        }
+                    } else if from_led && wx(tx) < board.afe_cutout_x.1 {
+                        return false;
+                    }
+                }
+                dist(s0, Pt::new(wx(tx), wy(ty))) <= max_join
+            })
+            .map(|(l, tx, ty, _)| (l, tx, ty))
             .collect();
         let opts = SearchOpts {
             pres_factor,
@@ -1835,13 +1876,13 @@ fn reroute_dirty_ground_taps(
             }
             for p in &ps {
                 for &(ix, iy) in &p.cells {
-                    tree_cells.push((p.layer, ix, iy));
+                    tree_cells.push((p.layer, ix, iy, is_nose_led));
                 }
             }
             for &(vx, vy) in &vs {
                 same_net_vias.push(Pt::new(wx(vx), wy(vy)));
-                tree_cells.push((LAYER_F, vx, vy));
-                tree_cells.push((LAYER_B, vx, vy));
+                tree_cells.push((LAYER_F, vx, vy, is_nose_led));
+                tree_cells.push((LAYER_B, vx, vy, is_nose_led));
             }
             paths_acc.extend(ps.iter().cloned());
             vias_acc.extend(vs.iter().copied());
