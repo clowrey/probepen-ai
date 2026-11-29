@@ -336,7 +336,8 @@ pub fn grow_power_polygons(
 
     // Build hard_blocked and rail_seed_map on In2.Cu
     let mut hard_blocked = vec![0u8; NCELLS];
-    let nose_ix = (gx(31.0) as isize).max(0) as usize;
+    let nose_x = board.afe_cutout_x.1 + 0.50;
+    let nose_ix = (gx(nose_x) as isize).max(0) as usize;
     for iy in 0..GH {
         for ix in 0..GW {
             let c = cidx(ix, iy);
@@ -525,10 +526,11 @@ pub fn grow_power_polygons(
                     y1 = y1.max(iy);
                 }
                 if let Some(mut outline) = trace_component_outline(&mask, x0, x1, y0, y1) {
-                    // Clamp safely inside board edge >= 0.42 and x >= 31.05
+                    // Clamp safely inside board edge >= 0.42 and x >= nose_x + 0.05
+                    let nose_clamp_x = nose_x + 0.05;
                     for p in &mut outline {
-                        if p.x < 31.05 {
-                            p.x = 31.05;
+                        if p.x < nose_clamp_x {
+                            p.x = nose_clamp_x;
                         }
                     }
                     // Verify edge clearance on every vertex
@@ -569,9 +571,10 @@ pub fn grow_power_polygons(
     // (without those 1D rail segments) already form a single connected filled island enclosing
     // the entire segment and anchored by at least one same-net via or pad.
     if !chosen_polys.is_empty() {
+        let prune_x = nose_x + 0.15;
         let segs_no_in2_rails: Vec<Seg> = segs
             .iter()
-            .filter(|s| s.fixed || s.layer != LAYER_IN2 || !rail_nid_set.contains(&s.net_id) || s.a.x < 31.2 || s.b.x < 31.2)
+            .filter(|s| s.fixed || s.layer != LAYER_IN2 || !rail_nid_set.contains(&s.net_id) || s.a.x < prune_x || s.b.x < prune_x)
             .cloned()
             .collect();
         let poly_only_filled = FilledZones::compute(board, &segs_no_in2_rails, arcs, vias, &chosen_polys);
@@ -608,7 +611,7 @@ pub fn grow_power_polygons(
             if s.fixed || s.layer != LAYER_IN2 || !rail_nid_set.contains(&s.net_id) {
                 return true;
             }
-            if s.a.x < 31.2 || s.b.x < 31.2 {
+            if s.a.x < prune_x || s.b.x < prune_x {
                 return true;
             }
             let mid = Pt::new((s.a.x + s.b.x) * 0.5, (s.a.y + s.b.y) * 0.5);

@@ -973,9 +973,30 @@ fn run_astar(
             if layer == LAYER_IN2 {
                 if net.role == NetRole::In2SupplyRail {
                     let y = wy(ny);
-                    if y.abs() >= 5.2 {
+                    let x = wx(nx);
+                    if net.name == "+5V_VBUS" && x < 116.0 {
+                        if y <= -7.2 {
+                            step_cost *= 0.45;
+                        } else if y <= -5.2 {
+                            step_cost *= 0.58;
+                        } else if y >= 4.0 {
+                            step_cost *= 2.2;
+                        } else if (x - board.ux).abs() < 6.0 && y.abs() < 5.0 {
+                            step_cost *= 2.5;
+                        } else {
+                            step_cost *= opts.in2_cost_mult;
+                        }
+                    } else if net.name == "+3V0_REF" {
+                        if y >= 5.0 {
+                            step_cost *= 0.55;
+                        } else if y <= -4.0 {
+                            step_cost *= 2.0;
+                        } else {
+                            step_cost *= opts.in2_cost_mult;
+                        }
+                    } else if y.abs() >= 5.2 {
                         step_cost *= 0.65;
-                    } else if (wx(nx) - board.ux).abs() < 6.0 && y.abs() < 5.0 {
+                    } else if (x - board.ux).abs() < 6.0 && y.abs() < 5.0 {
                         step_cost *= 2.5;
                     } else {
                         step_cost *= opts.in2_cost_mult;

@@ -17,7 +17,7 @@
       "rect_mm": [69.85, -8.55, 87.45, -4.55],
       "outside_penalty_mult": 1.0,
       "repel_foreign_step_mult": 5.0,
-      "repel_foreign_via_mm": 10.0
+      "repel_foreign_via_mm": 80.0
     },
     {
       "id": "adcb_south_bus",
@@ -36,7 +36,7 @@
       "rect_mm": [69.85, 4.55, 89.05, 8.55],
       "outside_penalty_mult": 1.0,
       "repel_foreign_step_mult": 5.0,
-      "repel_foreign_via_mm": 10.0
+      "repel_foreign_via_mm": 80.0
     },
     {
       "id": "adc_clk_north_edge",
@@ -45,7 +45,7 @@
       "rect_mm": [69.0, -8.55, 87.35, -8.05],
       "outside_penalty_mult": 1.6,
       "repel_foreign_step_mult": 4.0,
-      "repel_foreign_via_mm": 8.0
+      "repel_foreign_via_mm": 40.0
     },
     {
       "id": "adc_clkb_south_edge",
@@ -54,7 +54,7 @@
       "rect_mm": [69.0, 8.05, 89.0, 8.55],
       "outside_penalty_mult": 1.6,
       "repel_foreign_step_mult": 4.0,
-      "repel_foreign_via_mm": 8.0
+      "repel_foreign_via_mm": 40.0
     }
   ],
   "net_overrides": {},

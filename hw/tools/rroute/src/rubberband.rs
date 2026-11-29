@@ -186,16 +186,16 @@ fn visibility_tighten(
                 }
             }
         }
-        let step = (raw_rounded.len() / 24).max(1);
+        let step = (raw_rounded.len() / 48).max(1);
         for k in (0..raw_rounded.len()).step_by(step) {
             keep_idx.push(k);
         }
         keep_idx.sort_unstable();
         keep_idx.dedup();
-        if keep_idx.len() > 44 {
+        if keep_idx.len() > 72 {
             let m = keep_idx.len();
-            keep_idx = (0..44)
-                .map(|k| keep_idx[(k * (m - 1)) / 43])
+            keep_idx = (0..72)
+                .map(|k| keep_idx[(k * (m - 1)) / 71])
                 .collect();
             keep_idx.sort_unstable();
             keep_idx.dedup();
@@ -751,9 +751,28 @@ pub fn rubberband_and_fit_arcs(
                 simplified
             }
         } else {
-            // Fall back cleanly to visibility-tightened original points (keeping tight pad-exit
-            // original stubs intact while still letting step 2 fit DRC-checked circular fillets)
-            let fb = tighten_with_stems(&ch.orig_pts, &obs_segs, true);
+            // Fall back cleanly to visibility-tightened subdivided original points (keeping tight
+            // pad-exit original stubs intact while allowing shortcuts onto intermediate span points
+            // and still letting step 2 fit DRC-checked circular fillets)
+            let mut orig_sub = Vec::with_capacity(ch.orig_pts.len() * 2);
+            orig_sub.push(ch.orig_pts[0]);
+            let num_orig = ch.orig_pts.len() - 1;
+            for (si, seg_pts) in ch.orig_pts.windows(2).enumerate() {
+                if (ch.pin_start_stem && si == 0) || (ch.pin_end_stem && si + 1 == num_orig) {
+                    orig_sub.push(seg_pts[1]);
+                    continue;
+                }
+                let l = dist(seg_pts[0], seg_pts[1]);
+                let steps = (l / 0.50).ceil().max(1.0) as usize;
+                for k in 1..=steps {
+                    let tt = (k as f64) / (steps as f64);
+                    orig_sub.push(Pt::new(
+                        seg_pts[0].x + (seg_pts[1].x - seg_pts[0].x) * tt,
+                        seg_pts[0].y + (seg_pts[1].y - seg_pts[0].y) * tt,
+                    ));
+                }
+            }
+            let fb = tighten_with_stems(&orig_sub, &obs_segs, true);
             if fb.len() >= 2 {
                 fb
             } else {
