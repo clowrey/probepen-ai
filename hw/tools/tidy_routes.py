@@ -34,6 +34,7 @@ HV_NETS = {"CH1_TIP", "CH1_HV_MID", "CH2_TIP", "CH2_HV_MID"}
 VIA_PAD, VIA_HOLE, HOLE_CLR = 0.225, 0.125, 0.25
 EDGE_CLR = 0.31
 BEND = 0.45           # mm of track a bend is worth
+OFF_ANGLE = 1.0       # mm a segment off the 0/45/90-degree grid is worth (two bends)
 MIN_GAIN = 0.05
 CORE_NETS = {"+3V3_DIG", "+1V1_CORE", "GND"}
 # Pours new tracks must not cross. Only the regulator copper: the other pours (the B.Cu +3V3_DIG pour under
@@ -466,6 +467,10 @@ def tidy_run(bd, net, lay, chain, verts):
             return 0.0, False
         return (BEND if t == 1 else 1.5 * BEND) if t else 0.0, True
 
+    def off_angle(t, d):
+        """A kept straight segment that is not at 0/45/90 degrees costs extra, so a clear octilinear path wins."""
+        return OFF_ANGLE if d is None and bd.tracks[t][3] == "seg" and seg_len(bd, t) > 0.05 else 0.0
+
     INF = float("inf")
     best = [dict() for _ in range(n + 1)]     # vertex -> {dir_in: (cost, back)}
     best[0][None] = (0.0, None)
@@ -477,7 +482,7 @@ def tidy_run(bd, net, lay, chain, verts):
         d = odir(t, fwd)
         for din, (c, _) in orig_best[i].items():
             bc, ok = bend_cost(din, d)
-            cc = c + seg_len(bd, t) + bc
+            cc = c + seg_len(bd, t) + bc + off_angle(t, d)
             dout = d if bd.tracks[t][3] == "seg" else None
             if cc < orig_best[i + 1].get(dout, (INF,))[0]:
                 orig_best[i + 1][dout] = (cc, None)
@@ -489,7 +494,7 @@ def tidy_run(bd, net, lay, chain, verts):
             d = odir(t, fwd)
             bc, ok = bend_cost(din, d)
             if ok:
-                cc = c + seg_len(bd, t) + bc
+                cc = c + seg_len(bd, t) + bc + off_angle(t, d)
                 dout = d if bd.tracks[t][3] == "seg" else None
                 if cc < best[i + 1].get(dout, (INF,))[0]:
                     best[i + 1][dout] = (cc, (i, din, ("orig", i)))
