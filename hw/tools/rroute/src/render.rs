@@ -3,8 +3,8 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
-use crate::geom::pt_seg_dist;
-use crate::gpu::{GpuDrawBox, GpuDrawCircle, GpuDrawSeg};
+use crate::geom::{dist, pt_arc_dist, pt_seg_dist, Pt};
+use crate::gpu::{GpuDrawArc, GpuDrawCircle, GpuDrawPad, GpuDrawSeg};
 use crate::grid::{cidx, gx, gy, lidx, GH, GW, RES, HWY};
 use crate::model::{ArcSeg, BoardModel, NetRole, Seg, Via, LAYER_B, LAYER_F, LAYER_IN1, LAYER_IN2};
 use crate::pour::FilledZones;
@@ -70,86 +70,162 @@ fn raster_cpu_panels(
     panels: &[(u32, u32, u32, u32, f32, f32, f32, u32)],
     pour_owner: &[i32],
     net_ids: [i32; 6],
-    boxes: &[GpuDrawBox],
+    pads: &[GpuDrawPad],
     segs: &[GpuDrawSeg],
+    arcs: &[GpuDrawArc],
     circles: &[GpuDrawCircle],
 ) {
     for &(px0, py0, pw, ph, wx0, wy0, ppm, lmask) in panels {
+        let wx1 = wx0 + (pw as f32) / ppm + 1.0;
+        let wy1 = wy0 + (ph as f32) / ppm + 1.0;
+        let wx_min = wx0 - 1.0;
+        let wy_min = wy0 - 1.0;
+        let p_pads: Vec<GpuDrawPad> = pads
+            .iter()
+            .copied()
+            .filter(|p| {
+                (lmask & (1u32 << p.layer)) != 0
+                    && p.cx + p.hx + p.hy >= wx_min
+                    && p.cx - p.hx - p.hy <= wx1
+                    && p.cy + p.hx + p.hy >= wy_min
+                    && p.cy - p.hx - p.hy <= wy1
+            })
+            .collect();
+        let p_segs: Vec<GpuDrawSeg> = segs
+            .iter()
+            .copied()
+            .filter(|s| {
+                (lmask & (1u32 << s.layer)) != 0
+                    && s.x0.max(s.x1) + s.hw >= wx_min
+                    && s.x0.min(s.x1) - s.hw <= wx1
+                    && s.y0.max(s.y1) + s.hw >= wy_min
+                    && s.y0.min(s.y1) - s.hw <= wy1
+            })
+            .collect();
+        let p_arcs: Vec<GpuDrawArc> = arcs
+            .iter()
+            .copied()
+            .filter(|a| {
+                let ext = a.r + a.hw;
+                (lmask & (1u32 << a.layer)) != 0
+                    && a.cx + ext >= wx_min
+                    && a.cx - ext <= wx1
+                    && a.cy + ext >= wy_min
+                    && a.cy - ext <= wy1
+            })
+            .collect();
+        let p_circles: Vec<GpuDrawCircle> = circles
+            .iter()
+            .copied()
+            .filter(|c| {
+                (lmask & c.layer_mask) != 0
+                    && c.x + c.r >= wx_min
+                    && c.x - c.r <= wx1
+                    && c.y + c.r >= wy_min
+                    && c.y - c.r <= wy1
+            })
+            .collect();
+
         let rows: Vec<Vec<u8>> = (0..ph as usize)
             .into_par_iter()
             .map(|ly| {
-                let mut row = Vec::with_capacity(pw as usize * 3);
-                let py = py0 as usize + ly;
-                let base_src = (py * img_w + px0 as usize) * 3;
-                row.extend_from_slice(&rgb[base_src..base_src + pw as usize * 3]);
-                let wy_mm = (wy0 + ly as f32 / ppm) as f64;
-                let gy_i = gy(wy_mm);
-
+                let mut row = vec![0u8; pw as usize * 3];
                 for lx in 0..pw as usize {
-                    let wx_mm = (wx0 + lx as f32 / ppm) as f64;
-                    let ix_i = gx(wx_mm);
-                    let px = &mut row[lx * 3..lx * 3 + 3];
-                    if ix_i >= 0 && ix_i < GW as isize && gy_i >= 0 && gy_i < GH as isize {
-                        let c = cidx(ix_i as usize, gy_i as usize);
-                        for l in (0..4usize).rev() {
-                            if (lmask & (1 << l)) == 0 { continue; }
-                            let own = pour_owner[lidx(l, c)];
-                            if own < 0 { continue; }
-                            let col = if own == net_ids[1] {
-                                if l == 1 { 0x204035BB } else { 0x1E3D2FA0 }
-                            } else if own == net_ids[0] {
-                                if l == 1 { 0x2A4F48BB } else { 0x25473EA0 }
-                            } else if own == net_ids[4] {
-                                0xD95F02E0
-                            } else if own == net_ids[2] {
-                                0xE6AB02E0
-                            } else if own == net_ids[3] {
-                                0x66A61EE0
-                            } else if own == net_ids[5] {
-                                0xA6761DE0
-                            } else {
-                                0x385848CC
-                            };
-                            blend_px_rgba(px, col);
-                        }
-                    }
-                    let wxf = wx_mm as f32;
-                    let wyf = wy_mm as f32;
-                    for b in boxes {
-                        if (lmask & (1 << b.layer)) != 0 && wxf >= b.x0 && wxf <= b.x1 && wyf >= b.y0 && wyf <= b.y1 {
-                            blend_px_rgba(px, b.color);
-                        }
-                    }
-                    for s in segs {
-                        if (lmask & (1 << s.layer)) == 0 { continue; }
-                        let minx = s.x0.min(s.x1) - s.hw;
-                        let maxx = s.x0.max(s.x1) + s.hw;
-                        let miny = s.y0.min(s.y1) - s.hw;
-                        let maxy = s.y0.max(s.y1) + s.hw;
-                        if wxf >= minx && wxf <= maxx && wyf >= miny && wyf <= maxy {
-                            if pt_seg_dist(crate::geom::Pt::new(wx_mm, wy_mm), crate::geom::Pt::new(s.x0 as f64, s.y0 as f64), crate::geom::Pt::new(s.x1 as f64, s.y1 as f64)) <= s.hw as f64 {
-                                blend_px_rgba(px, s.color);
+                    let mut acc = [0u32; 3];
+                    for ssy in 0..2 {
+                        let wy_mm = (wy0 + (ly as f32 + 0.25 + 0.5 * ssy as f32) / ppm) as f64;
+                        let gy_i = gy(wy_mm);
+                        for ssx in 0..2 {
+                            let wx_mm = (wx0 + (lx as f32 + 0.25 + 0.5 * ssx as f32) / ppm) as f64;
+                            let mut spx = [16u8, 20u8, 28u8];
+                            let ix_i = gx(wx_mm);
+                            if ix_i >= 0 && ix_i < GW as isize && gy_i >= 0 && gy_i < GH as isize {
+                                let c = cidx(ix_i as usize, gy_i as usize);
+                                for l in (0..4usize).rev() {
+                                    if (lmask & (1 << l)) == 0 { continue; }
+                                    let own = pour_owner[lidx(l, c)];
+                                    if own < 0 { continue; }
+                                    let col = if own == net_ids[1] {
+                                        if l == 1 { 0x204035BB } else { 0x1E3D2FA0 }
+                                    } else if own == net_ids[0] {
+                                        if l == 1 { 0x2A4F48BB } else { 0x25473EA0 }
+                                    } else if own == net_ids[4] {
+                                        0xD95F02E0
+                                    } else if own == net_ids[2] {
+                                        0xE6AB02E0
+                                    } else if own == net_ids[3] {
+                                        0x66A61EE0
+                                    } else if own == net_ids[5] {
+                                        0xA6761DE0
+                                    } else {
+                                        0x385848CC
+                                    };
+                                    blend_px_rgba(&mut spx, col);
+                                }
                             }
-                        }
-                    }
-                    for c in circles {
-                        if c.is_hole == 0 && (lmask & c.layer_mask) != 0 {
-                            let dx = wxf - c.x;
-                            let dy = wyf - c.y;
-                            if dx * dx + dy * dy <= c.r * c.r {
-                                blend_px_rgba(px, c.color);
+                            let wxf = wx_mm as f32;
+                            let wyf = wy_mm as f32;
+                            for b in &p_pads {
+                                let dx = wxf - b.cx;
+                                let dy = wyf - b.cy;
+                                if dx.abs() > b.hx + b.hy || dy.abs() > b.hx + b.hy { continue; }
+                                let lxp = (dx * b.ux + dy * b.uy).abs() - (b.hx - b.cr);
+                                let lyp = (-dx * b.uy + dy * b.ux).abs() - (b.hy - b.cr);
+                                let qx = lxp.max(0.0);
+                                let qy = lyp.max(0.0);
+                                let sdf = (qx * qx + qy * qy).sqrt() + lxp.max(lyp).min(0.0) - b.cr;
+                                if sdf <= 0.0 {
+                                    blend_px_rgba(&mut spx, b.color);
+                                }
                             }
-                        }
-                    }
-                    for c in circles {
-                        if c.is_hole != 0 && (lmask & c.layer_mask) != 0 {
-                            let dx = wxf - c.x;
-                            let dy = wyf - c.y;
-                            if dx * dx + dy * dy <= c.r * c.r {
-                                blend_px_rgba(px, c.color);
+                            for s in &p_segs {
+                                let minx = s.x0.min(s.x1) - s.hw;
+                                let maxx = s.x0.max(s.x1) + s.hw;
+                                let miny = s.y0.min(s.y1) - s.hw;
+                                let maxy = s.y0.max(s.y1) + s.hw;
+                                if wxf >= minx && wxf <= maxx && wyf >= miny && wyf <= maxy {
+                                    if pt_seg_dist(Pt::new(wx_mm, wy_mm), Pt::new(s.x0 as f64, s.y0 as f64), Pt::new(s.x1 as f64, s.y1 as f64)) <= s.hw as f64 {
+                                        blend_px_rgba(&mut spx, s.color);
+                                    }
+                                }
                             }
+                            for a in &p_arcs {
+                                let ext = a.r + a.hw;
+                                if (wxf - a.cx).abs() <= ext && (wyf - a.cy).abs() <= ext {
+                                    let c = Pt::new(a.cx as f64, a.cy as f64);
+                                    let st = Pt::new(c.x + (a.r as f64) * (a.a0 as f64).cos(), c.y + (a.r as f64) * (a.a0 as f64).sin());
+                                    let en = Pt::new(c.x + (a.r as f64) * (a.a1 as f64).cos(), c.y + (a.r as f64) * (a.a1 as f64).sin());
+                                    if pt_arc_dist(Pt::new(wx_mm, wy_mm), c, a.r as f64, a.a0 as f64, a.a1 as f64, st, en) <= a.hw as f64 {
+                                        blend_px_rgba(&mut spx, a.color);
+                                    }
+                                }
+                            }
+                            for c in &p_circles {
+                                if c.is_hole == 0 {
+                                    let dx = wxf - c.x;
+                                    let dy = wyf - c.y;
+                                    if dx * dx + dy * dy <= c.r * c.r {
+                                        blend_px_rgba(&mut spx, c.color);
+                                    }
+                                }
+                            }
+                            for c in &p_circles {
+                                if c.is_hole != 0 {
+                                    let dx = wxf - c.x;
+                                    let dy = wyf - c.y;
+                                    if dx * dx + dy * dy <= c.r * c.r {
+                                        blend_px_rgba(&mut spx, c.color);
+                                    }
+                                }
+                            }
+                            acc[0] += spx[0] as u32;
+                            acc[1] += spx[1] as u32;
+                            acc[2] += spx[2] as u32;
                         }
                     }
+                    row[lx * 3] = (acc[0] >> 2) as u8;
+                    row[lx * 3 + 1] = (acc[1] >> 2) as u8;
+                    row[lx * 3 + 2] = (acc[2] >> 2) as u8;
                 }
                 row
             })
@@ -167,26 +243,60 @@ fn prepare_primitives(
     segs: &[Seg],
     arcs: &[ArcSeg],
     vias: &[Via],
-) -> (Vec<GpuDrawBox>, Vec<GpuDrawSeg>, Vec<GpuDrawCircle>, [i32; 6]) {
-    let mut boxes: Vec<GpuDrawBox> = Vec::with_capacity(board.pads.len());
+) -> (Vec<GpuDrawPad>, Vec<GpuDrawSeg>, Vec<GpuDrawArc>, Vec<GpuDrawCircle>, [i32; 6]) {
+    let mut pads: Vec<GpuDrawPad> = Vec::with_capacity(board.pads.len());
     for p in &board.pads {
         let col = match p.layer {
             LAYER_F => 0xD9B56CE0,
             LAYER_B => 0x70B5F5D8,
             _ => 0x80C8A0C0,
         };
-        boxes.push(GpuDrawBox {
-            x0: p.bbox.x0 as f32,
-            y0: p.bbox.y0 as f32,
-            x1: p.bbox.x1 as f32,
-            y1: p.bbox.y1 as f32,
+        let mut best_len = 0.0f64;
+        let mut ux = 1.0f64;
+        let mut uy = 0.0f64;
+        if p.poly.len() >= 2 {
+            for k in 0..p.poly.len() {
+                let a = p.poly[k];
+                let b = p.poly[(k + 1) % p.poly.len()];
+                let l = dist(a, b);
+                if l > best_len {
+                    best_len = l;
+                    ux = (b.x - a.x) / l;
+                    uy = (b.y - a.y) / l;
+                }
+            }
+        }
+        let mut hx = 0.0f64;
+        let mut hy = 0.0f64;
+        for &q in &p.poly {
+            let dx = q.x - p.center.x;
+            let dy = q.y - p.center.y;
+            hx = hx.max((dx * ux + dy * uy).abs());
+            hy = hy.max((-dx * uy + dy * ux).abs());
+        }
+        if hx <= 1e-4 { hx = (p.bbox.x1 - p.bbox.x0) * 0.5; }
+        if hy <= 1e-4 { hy = (p.bbox.y1 - p.bbox.y0) * 0.5; }
+        let cr = if p.poly.len() >= 12 {
+            hx.min(hy)
+        } else {
+            (hx.min(hy) * 0.25).min(0.10)
+        };
+        pads.push(GpuDrawPad {
+            cx: p.center.x as f32,
+            cy: p.center.y as f32,
+            ux: ux as f32,
+            uy: uy as f32,
+            hx: hx as f32,
+            hy: hy as f32,
+            cr: cr as f32,
             layer: p.layer as u32,
             color: col,
+            _pad: 0,
         });
     }
-    boxes.sort_by(|a, b| b.layer.cmp(&a.layer));
+    pads.sort_by(|a, b| b.layer.cmp(&a.layer));
 
-    let mut dsegs: Vec<GpuDrawSeg> = Vec::with_capacity(segs.len() + arcs.len() * 8 + 16);
+    let mut dsegs: Vec<GpuDrawSeg> = Vec::with_capacity(segs.len() + 32);
     for s in segs {
         dsegs.push(GpuDrawSeg {
             x0: s.a.x as f32,
@@ -199,14 +309,26 @@ fn prepare_primitives(
             _pad: 0,
         });
     }
+    let mut darcs: Vec<GpuDrawArc> = Vec::with_capacity(arcs.len());
     for a in arcs {
         let col = layer_rgba(a.layer, board.nets[a.net_id].role);
-        for w in a.to_chords(0.10).windows(2) {
+        if let Some((c, r, a0, a1)) = a.circle_geom() {
+            darcs.push(GpuDrawArc {
+                cx: c.x as f32,
+                cy: c.y as f32,
+                r: r as f32,
+                hw: (a.width * 0.5) as f32,
+                a0: a0 as f32,
+                a1: a1 as f32,
+                layer: a.layer as u32,
+                color: col,
+            });
+        } else {
             dsegs.push(GpuDrawSeg {
-                x0: w[0].x as f32,
-                y0: w[0].y as f32,
-                x1: w[1].x as f32,
-                y1: w[1].y as f32,
+                x0: a.start.x as f32,
+                y0: a.start.y as f32,
+                x1: a.end.x as f32,
+                y1: a.end.y as f32,
                 hw: (a.width * 0.5) as f32,
                 layer: a.layer as u32,
                 color: col,
@@ -299,15 +421,16 @@ fn prepare_primitives(
         get_id("+3V0_REF"),
     ];
     let _ = (RES, HWY);
-    (boxes, dsegs, circles, net_ids)
+    (pads, dsegs, darcs, circles, net_ids)
 }
 
 fn render_stack_image(
     path: &Path,
     board: &BoardModel,
     filled: &FilledZones,
-    boxes: &[GpuDrawBox],
+    pads: &[GpuDrawPad],
     dsegs: &[GpuDrawSeg],
+    darcs: &[GpuDrawArc],
     circles: &[GpuDrawCircle],
     net_ids: [i32; 6],
     wx0: f32,
@@ -351,8 +474,9 @@ fn render_stack_image(
                 &gpu_panels,
                 &filled.owner_net,
                 net_ids,
-                boxes,
+                pads,
                 dsegs,
+                darcs,
                 circles,
             )
             .is_ok()
@@ -367,8 +491,9 @@ fn render_stack_image(
             &gpu_panels,
             &filled.owner_net,
             net_ids,
-            boxes,
+            pads,
             dsegs,
+            darcs,
             circles,
         );
     }
@@ -389,7 +514,7 @@ pub fn render_board_images(
         return Ok(());
     }
     let t0 = Instant::now();
-    let (boxes, dsegs, circles, net_ids) = prepare_primitives(board, segs, arcs, vias);
+    let (pads, dsegs, darcs, circles, net_ids) = prepare_primitives(board, segs, arcs, vias);
 
     if let Some(lp) = layers_png {
         let defs = [
@@ -403,8 +528,9 @@ pub fn render_board_images(
             lp,
             board,
             filled,
-            &boxes,
+            &pads,
             &dsegs,
+            &darcs,
             &circles,
             net_ids,
             -0.5,
@@ -425,8 +551,9 @@ pub fn render_board_images(
             dp,
             board,
             filled,
-            &boxes,
+            &pads,
             &dsegs,
+            &darcs,
             &circles,
             net_ids,
             56.0,

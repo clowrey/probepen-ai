@@ -171,16 +171,17 @@ Router settings that matter here, each learned from a bad result:
 
 `hw/tools/rroute/run.sh` routes the entire board in pure Rust + CUDA GPU (zero Python/KiCad dependencies in the routing loop), starting from a blank board on every run while preserving only the fixed CellKeeper `regulator_ck` copper:
 
-- **Direct `.kicad_pcb` clean-slate I/O (`src/kicad_pcb.rs`)**: strips prior routed `(segment ...)`, `(arc ...)`, `(via ...)`, teardrop zones, and `rroute_rail_*` zones on load so every run routes cleanly from scratch, then writes segments, circular arcs, vias, and power zones back directly.
-- **GPU acceleration (`kernels/rroute_kernels.cu`, `src/gpu.rs`, `--no-gpu` CPU fallback)**:
+- **Direct `.kicad_pcb` clean-slate I/O (`src/kicad_pcb.rs`)**: strips prior routed `(segment ...)`, `(arc ...)`, `(via ...)`, teardrop zones, and `rroute_rail_*` zones on load so every run routes cleanly from scratch, then writes segments, circular arcs, vias, and power zones back directly. Also supports `load_routed_from_kicad_pcb` for `--drc-pcb` round-trip verification.
+- **Parallel solver & GPU guidance (`src/solver.rs`, `src/gpu.rs`, `kernels/rroute_kernels.cu`, `--no-gpu` CPU fallback)**:
   - 4-layer `JFA²` Euclidean Distance Transform + nearest-obstacle seeds,
-  - Batched SM-per-net wavefront guidance (`guide_corridors_gpu`) and `--sweep-pins-only <N>` multi-board pin-swap sweep on the RTX 5070 Ti,
-  - **GPU Voronoi + SDF power polygons (`src/polygons.rs`)**: grows smooth variable-width `POWER_POLYGONS` on `In2.Cu` (`+5V_VBUS`, `+3V3_DIG`, `+3V3_ANA`, `+3V0_REF`) curving around circular vias and `In2` signal jumpers,
-  - **GPU TopoR rubber-band + tangent arcs (`src/rubberband.rs`)**: relaxes signal chains around circular obstacle clearances and fits native `PCB_ARC` fillets while strictly checking clearances,
-  - **Native pour island stitcher (`src/stitch.rs`)** & **GPU layer renderer (`src/render.rs`, `--render-png`, `--detail-png`)**.
+  - Batched SM-per-net wavefront guidance (`guide_corridors_gpu`) producing tight corridor bounding boxes + soft hug hints, `80×80`-cell 4-layer tile-bitmask parallel Rayon color batching with `TLS_SCRATCH` pooling and `O(1)` via checks, incremental `GroundTapSub` plane-tap updates, and ordered sequential `AdcBus` planar river routing (~12 PathFinder iterations, ~34s solve),
+  - `--sweep-pins-only <N>` multi-board pin-swap sweep on the RTX 5070 Ti,
+  - **GPU Voronoi + SDF power polygons (`src/polygons.rs`)**: grows smooth continuous variable-width `POWER_POLYGONS` on `In2.Cu` (`+5V_VBUS`, `+3V3_DIG`, `+3V3_ANA`, `+3V0_REF`) curving around circular vias and `In2` signal jumpers,
+  - **Multi-grid GPU TopoR rubber-band + visibility tangents + sweeping arcs (`src/rubberband.rs`)**: multi-scale (`stride` `16 -> 1`) GPU relaxation + any-angle shortest-path visibility string-tightening (`visibility_tighten`) + binary-searched maximum-radius tangent `PCB_ARC` fillets (`0.47 * seg_len` guard),
+  - **Native pour island stitcher (`src/stitch.rs`)** & **4× SSAA analytic GPU layer renderer (`src/render.rs`, `--render-png`, `--detail-png`)** with oriented rounded-rect pad and circular arc SDFs.
 - **Routing plan (`hw/routing_plan.json` via `--plan`)**: declares soft `corridors` (`rect_mm` or `waypoints_mm`, `preferred_layers`, `repel_foreign_step_mult`, `repel_foreign_via_mm`), `net_overrides`, and legal RP2354B `pin_swap_groups` (`pod`, `north_ctrl`, `south_adc_btn`).
 - **Fast-fail triage (`--stuck-dir hw/out/stuck --max-stagnant 14 --fail-on-stall`)**: emits `stuck_report.json` (Alone Test `HARD_TRAP` / `CROSSING` / `CONGESTION`, dual-flood barrier distance, cut-line capacity, `pinch_<i>.png`, pin-swap hint, `suggested_tier`).
-- **Native Rust KiCad-parity DRC (`rroute --drc-only hw/probepen_ai.kicad_pcb hw/routes.py --dru hw/probepen_ai.kicad_dru`)**: fills all zones + `POWER_POLYGONS` (GPU or `--no-gpu` CPU) and checks clearances, crossings, holes, edge, keepouts, dangling ends, `regulator_ck` parity, and 4-layer net connectivity.
+- **Native Rust KiCad-parity DRC (`--drc-only <board> <routes.py>` and `--drc-pcb <routed.kicad_pcb>`)**: fills all zones + `POWER_POLYGONS` (GPU or `--no-gpu` CPU) and checks exact segment/arc (`pt_arc_dist`/`seg_arc_dist`) clearances, crossings, holes, edge, keepouts, dangling ends, `regulator_ck` parity, and 4-layer net connectivity.
 
 ## 8. Done means
 

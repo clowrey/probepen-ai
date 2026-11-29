@@ -777,6 +777,188 @@ fn det_uuid(tag: u64, idx: usize) -> String {
     )
 }
 
+/// Load routed copper `(segment ...)`, `(arc ...)`, `(via ...)`, and `rroute_rail_*` `(zone ...)`
+/// directly from a routed `.kicad_pcb` file in pure Rust (round-trip verification).
+pub fn load_routed_from_kicad_pcb(
+    board: &BoardModel,
+    path: &Path,
+) -> Result<(Vec<Seg>, Vec<ArcSeg>, Vec<Via>, Vec<PolyZone>), String> {
+    let src = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let root = parse_sexp(&src)?;
+
+    let mut net_num_to_id: HashMap<i64, usize> = HashMap::new();
+    for child in root.children() {
+        if child.tag() == Some("net") {
+            let ch = child.children();
+            if ch.len() >= 3 {
+                if let (Some(num_f), Some(raw_name)) = (ch[1].as_f64(), ch[2].as_str()) {
+                    let clean = raw_name.trim_start_matches('/');
+                    if let Some(&nid) = board.net_by_name.get(clean) {
+                        net_num_to_id.insert(num_f.round() as i64, nid);
+                    }
+                }
+            }
+        }
+    }
+
+    let resolve_net = |node: &Sexp| -> Option<usize> {
+        let n_node = node.find("net")?;
+        let tok = n_node.children().get(1)?;
+        if let Some(num) = tok.as_f64() {
+            return net_num_to_id.get(&(num.round() as i64)).copied();
+        }
+        if let Some(s) = tok.as_str() {
+            let clean = s.trim_start_matches('/');
+            return board.net_by_name.get(clean).copied();
+        }
+        None
+    };
+
+    let parse_layer = |s: &str| -> Option<usize> {
+        match s {
+            "F" | "F.Cu" => Some(0),
+            "In1" | "In1.Cu" => Some(1),
+            "In2" | "In2.Cu" => Some(2),
+            "B" | "B.Cu" => Some(3),
+            _ => None,
+        }
+    };
+
+    let is_fixed_seg = |nid: usize, layer: usize, a: Pt, b: Pt| -> bool {
+        board.fixed_segs.iter().any(|fs| {
+            fs.net_id == nid
+                && fs.layer == layer
+                && ((dist(fs.a, a) < 0.003 && dist(fs.b, b) < 0.003)
+                    || (dist(fs.a, b) < 0.003 && dist(fs.b, a) < 0.003))
+        })
+    };
+    let is_fixed_via = |nid: usize, xy: Pt| -> bool {
+        board
+            .fixed_vias
+            .iter()
+            .any(|fv| fv.net_id == nid && dist(fv.xy, xy) < 0.003)
+    };
+
+    let mut segs: Vec<Seg> = Vec::new();
+    let mut arcs: Vec<ArcSeg> = Vec::new();
+    let mut vias: Vec<Via> = Vec::new();
+    let mut power_polys: Vec<PolyZone> = Vec::new();
+
+    for child in root.children() {
+        match child.tag() {
+            Some("segment") => {
+                let Some(nid) = resolve_net(child) else { continue; };
+                let Some((sx, sy, _)) = child.find("start").and_then(parse_xy_pair) else { continue; };
+                let Some((ex, ey, _)) = child.find("end").and_then(parse_xy_pair) else { continue; };
+                let w = child.find("width").and_then(|x| x.children().get(1)).and_then(|s| s.as_f64()).unwrap_or(0.15);
+                let Some(lstr) = child.find("layer").and_then(|x| x.children().get(1)).and_then(|s| s.as_str()) else { continue; };
+                let Some(layer) = parse_layer(lstr) else { continue; };
+                let a = Pt::new(round4(sx - OX), round4(sy - OY));
+                let b = Pt::new(round4(ex - OX), round4(ey - OY));
+                let fixed = is_fixed_seg(nid, layer, a, b);
+                segs.push(Seg { net_id: nid, layer, width: w, a, b, fixed });
+            }
+            Some("arc") => {
+                let Some(nid) = resolve_net(child) else { continue; };
+                let Some((sx, sy, _)) = child.find("start").and_then(parse_xy_pair) else { continue; };
+                let Some((mx, my, _)) = child.find("mid").and_then(parse_xy_pair) else { continue; };
+                let Some((ex, ey, _)) = child.find("end").and_then(parse_xy_pair) else { continue; };
+                let w = child.find("width").and_then(|x| x.children().get(1)).and_then(|s| s.as_f64()).unwrap_or(0.15);
+                let Some(lstr) = child.find("layer").and_then(|x| x.children().get(1)).and_then(|s| s.as_str()) else { continue; };
+                let Some(layer) = parse_layer(lstr) else { continue; };
+                arcs.push(ArcSeg {
+                    net_id: nid,
+                    layer,
+                    width: w,
+                    start: Pt::new(round4(sx - OX), round4(sy - OY)),
+                    mid: Pt::new(round4(mx - OX), round4(my - OY)),
+                    end: Pt::new(round4(ex - OX), round4(ey - OY)),
+                    fixed: false,
+                });
+            }
+            Some("via") => {
+                let Some(nid) = resolve_net(child) else { continue; };
+                let Some((vx, vy, _)) = child.find("at").and_then(parse_xy_pair) else { continue; };
+                let size = child.find("size").and_then(|x| x.children().get(1)).and_then(|s| s.as_f64()).unwrap_or(0.45);
+                let drill = child.find("drill").and_then(|x| x.children().get(1)).and_then(|s| s.as_f64()).unwrap_or(0.20);
+                let xy = Pt::new(round4(vx - OX), round4(vy - OY));
+                let fixed = is_fixed_via(nid, xy);
+                vias.push(Via { net_id: nid, xy, size, drill, fixed });
+            }
+            Some("zone") => {
+                let zname = child
+                    .find("name")
+                    .and_then(|n| n.children().get(1))
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if !zname.starts_with("rroute_rail_") {
+                    continue;
+                }
+                let Some(nid) = resolve_net(child) else { continue; };
+                let Some(lstr) = child.find("layer").and_then(|x| x.children().get(1)).and_then(|s| s.as_str()) else { continue; };
+                let Some(layer) = parse_layer(lstr) else { continue; };
+                let priority = child.find("priority").and_then(|x| x.children().get(1)).and_then(|s| s.as_f64()).unwrap_or(3.0).round() as i32;
+                let clearance = child
+                    .find("connect_pads")
+                    .and_then(|cp| cp.find("clearance"))
+                    .and_then(|x| x.children().get(1))
+                    .and_then(|s| s.as_f64())
+                    .unwrap_or(0.125);
+                let min_thickness = child
+                    .find("min_thickness")
+                    .and_then(|x| x.children().get(1))
+                    .and_then(|s| s.as_f64())
+                    .unwrap_or(0.12);
+                if let Some(pnode) = child.find("polygon") {
+                    if let Some(pts_node) = pnode.find("pts") {
+                        let mut outline = Vec::new();
+                        for xy_node in pts_node.find_all("xy") {
+                            if let Some((px, py, _)) = parse_xy_pair(xy_node) {
+                                outline.push(Pt::new(round4(px - OX), round4(py - OY)));
+                            }
+                        }
+                        if outline.len() >= 3 {
+                            power_polys.push(PolyZone {
+                                name: zname,
+                                net_id: nid,
+                                layer,
+                                priority,
+                                clearance,
+                                min_thickness,
+                                outline,
+                                filled: Vec::new(),
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for fs in &board.fixed_segs {
+        if !segs.iter().any(|s| {
+            s.net_id == fs.net_id
+                && s.layer == fs.layer
+                && ((dist(s.a, fs.a) < 0.003 && dist(s.b, fs.b) < 0.003)
+                    || (dist(s.a, fs.b) < 0.003 && dist(s.b, fs.a) < 0.003))
+        }) {
+            segs.push(fs.clone());
+        }
+    }
+    for fv in &board.fixed_vias {
+        if !vias
+            .iter()
+            .any(|v| v.net_id == fv.net_id && dist(v.xy, fv.xy) < 0.003)
+        {
+            vias.push(fv.clone());
+        }
+    }
+
+    Ok((segs, arcs, vias, power_polys))
+}
+
 /// Write a complete routed `.kicad_pcb` directly in pure Rust (zero Python/KiCad calls):
 /// strips any previous routed `(segment ...)`, `(arc ...)`, `(via ...)`, teardrop zones, and `rroute_rail_*` zones
 /// (and stale `(filled_polygon ...)` inside base zones), then writes segments, arcs, vias, and power polygon zones.
@@ -914,7 +1096,7 @@ pub fn write_routed_kicad_pcb(
             .collect::<Vec<_>>()
             .join(" ");
         out.push_str(&format!(
-            "(zone\n\t\t(net \"/{}\")\n\t\t(layer \"{}\")\n\t\t(uuid \"{}\")\n\t\t(name \"{}\")\n\t\t(hatch edge 0.5)\n\t\t(priority {})\n\t\t(connect_pads yes\n\t\t\t(clearance {:.3})\n\t\t)\n\t\t(min_thickness {:.3})\n\t\t(fill yes\n\t\t\t(thermal_gap 0.25)\n\t\t\t(thermal_bridge_width 0.35)\n\t\t\t(island_removal_mode 1)\n\t\t)\n\t\t(polygon\n\t\t\t(pts {})\n\t\t)\n\t\t(filled_polygon\n\t\t\t(layer \"{}\")\n\t\t\t(pts {})\n\t\t)\n\t)\n\t",
+            "(zone\n\t\t(net \"/{}\")\n\t\t(layer \"{}\")\n\t\t(uuid \"{}\")\n\t\t(name \"{}\")\n\t\t(hatch edge 0.5)\n\t\t(priority {})\n\t\t(connect_pads yes\n\t\t\t(clearance {:.3})\n\t\t)\n\t\t(min_thickness {:.3})\n\t\t(fill yes\n\t\t\t(thermal_gap 0.25)\n\t\t\t(thermal_bridge_width 0.35)\n\t\t\t(island_removal_mode 1)\n\t\t)\n\t\t(polygon\n\t\t\t(pts {})\n\t\t)\n\t)\n\t",
             net_name,
             kicad_layer_str(pz.layer),
             uid,
@@ -922,8 +1104,6 @@ pub fn write_routed_kicad_pcb(
             pz.priority,
             pz.clearance,
             pz.min_thickness,
-            pts_s,
-            kicad_layer_str(pz.layer),
             pts_s
         ));
     }

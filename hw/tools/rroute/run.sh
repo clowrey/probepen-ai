@@ -32,5 +32,9 @@ hw/tools/rroute/target/release/rroute \
   --drc-only hw/probepen_ai.kicad_pcb hw/routes.py \
   --dru hw/probepen_ai.kicad_dru
 
+hw/tools/rroute/target/release/rroute \
+  --drc-pcb hw/probepen_ai.kicad_pcb \
+  --dru hw/probepen_ai.kicad_dru
+
 t1=$(date +%s)
 echo "=== rroute pure-Rust + GPU pipeline finished in $((t1 - t0))s ==="

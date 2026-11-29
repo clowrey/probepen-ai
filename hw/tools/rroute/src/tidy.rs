@@ -203,23 +203,12 @@ impl<'a> ClearEnv<'a> {
         let hw = w * 0.5;
         let net = &self.board.nets[net_id];
 
-        // Board edge & NPTH
-        let l = dist(a, b);
-        let n = ((l / 0.1).ceil() as usize).max(2);
-        for k in 0..=n {
-            let t = (k as f64) / (n as f64);
-            let p = Pt::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
-            let mut inside = false;
-            for ep in &self.board.edge {
-                if pt_poly_signed_dist(p, ep) >= 0.31 + hw {
-                    inside = true;
-                    break;
-                }
-            }
-            if !inside {
-                return false;
-            }
+        // Nose rule
+        if (a.x < 30.8 || b.x < 30.8) && !net.is_nose_ok {
+            return false;
         }
+
+        // PTH & NPTH holes
         for h in &self.board.holes {
             if h.npth {
                 if pt_seg_dist(h.xy, a, b) < h.r + 0.255 + hw {
@@ -308,6 +297,38 @@ impl<'a> ClearEnv<'a> {
                 }
                 let need = hw + s.width * 0.5 + self.board.min_clearance(net_id, s.net_id);
                 if seg_seg_dist(a, b, s.a, s.b) < need {
+                    return false;
+                }
+            }
+        }
+        // Board edge check (after fast spatial-grid checks, with fast interior AABB accept)
+        if a.x >= 31.6
+            && b.x >= 31.6
+            && a.x <= 131.2
+            && b.x <= 131.2
+            && a.y.abs() <= 8.35 - hw
+            && b.y.abs() <= 8.35 - hw
+        {
+            let mid = Pt::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+            for p in [a, mid, b] {
+                if !self.board.edge.iter().any(|ep| pt_poly_signed_dist(p, ep) >= 0.31 + hw) {
+                    return false;
+                }
+            }
+        } else {
+            let l = dist(a, b);
+            let n = ((l / 0.1).ceil() as usize).max(2);
+            for k in 0..=n {
+                let t = (k as f64) / (n as f64);
+                let p = Pt::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+                let mut inside = false;
+                for ep in &self.board.edge {
+                    if pt_poly_signed_dist(p, ep) >= 0.31 + hw {
+                        inside = true;
+                        break;
+                    }
+                }
+                if !inside {
                     return false;
                 }
             }

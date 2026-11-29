@@ -7,48 +7,99 @@ use crate::grid::{cidx, gx, gy, wx, wy, FLG_NO_TRACK, GH, GW, NCELLS, TOTAL_CELL
 use crate::model::{ArcSeg, BoardModel, NetRole, Seg, Via, LAYER_IN1, LAYER_IN2, VIA_PAD_R};
 use crate::tidy::{pkey, round4, ClearEnv};
 
-fn rdp_clear(
-    pts: &[Pt],
-    eps: f64,
+fn visibility_tighten(
+    raw_pts: &[Pt],
     net_id: usize,
     layer: usize,
     w: f64,
     env: &ClearEnv<'_>,
     segs: &[Option<Seg>],
     seg_grids: &[SpatialGrid; 4],
-    out: &mut Vec<Pt>,
-) {
-    if pts.len() <= 2 {
-        if out.is_empty() && !pts.is_empty() {
-            out.push(pts[0]);
-        }
-        if pts.len() == 2 && dist(*out.last().unwrap(), pts[1]) > 1e-4 {
-            out.push(pts[1]);
-        }
-        return;
+) -> Vec<Pt> {
+    if raw_pts.len() <= 2 {
+        return raw_pts.to_vec();
     }
-    let a = pts[0];
-    let b = *pts.last().unwrap();
-    let mut max_d = -1.0;
-    let mut split = 1usize;
-    for (i, &p) in pts.iter().enumerate().take(pts.len() - 1).skip(1) {
-        let d = pt_seg_dist(p, a, b);
-        if d > max_d {
-            max_d = d;
-            split = i;
+    let pts: Vec<Pt> = if raw_pts.len() > 44 {
+        let mut keep_idx = vec![0usize, raw_pts.len() - 1];
+        for i in 1..(raw_pts.len() - 1) {
+            let p = raw_pts[i];
+            let l1 = dist(raw_pts[i - 1], p);
+            let l2 = dist(p, raw_pts[i + 1]);
+            if l1 > 1e-4 && l2 > 1e-4 {
+                let u1 = Pt::new((raw_pts[i - 1].x - p.x) / l1, (raw_pts[i - 1].y - p.y) / l1);
+                let u2 = Pt::new((raw_pts[i + 1].x - p.x) / l2, (raw_pts[i + 1].y - p.y) / l2);
+                let cos_phi = (u1.x * u2.x + u1.y * u2.y).clamp(-1.0, 1.0);
+                let turn = std::f64::consts::PI - cos_phi.acos();
+                if turn >= 5.0f64.to_radians() {
+                    keep_idx.push(i);
+                }
+            }
         }
-    }
-    if max_d <= eps && dist(a, b) > 1e-4 && env.seg_clear(net_id, layer, a, b, w, segs, seg_grids) {
-        if out.is_empty() {
-            out.push(a);
+        let step = (raw_pts.len() / 24).max(1);
+        for k in (0..raw_pts.len()).step_by(step) {
+            keep_idx.push(k);
         }
-        if dist(*out.last().unwrap(), b) > 1e-4 {
-            out.push(b);
+        keep_idx.sort_unstable();
+        keep_idx.dedup();
+        if keep_idx.len() > 44 {
+            let m = keep_idx.len();
+            keep_idx = (0..44)
+                .map(|k| keep_idx[(k * (m - 1)) / 43])
+                .collect();
+            keep_idx.sort_unstable();
+            keep_idx.dedup();
         }
+        let mut sub = Vec::with_capacity(keep_idx.len());
+        for idx in keep_idx {
+            let q = raw_pts[idx];
+            if sub.last().map_or(true, |&p| dist(p, q) > 1e-4) {
+                sub.push(q);
+            }
+        }
+        sub
     } else {
-        rdp_clear(&pts[..=split], eps, net_id, layer, w, env, segs, seg_grids, out);
-        rdp_clear(&pts[split..], eps, net_id, layer, w, env, segs, seg_grids, out);
+        raw_pts.to_vec()
+    };
+    let n = pts.len();
+    if n <= 2 {
+        return pts;
     }
+
+    let mut dp = vec![f64::INFINITY; n];
+    let mut parent = vec![usize::MAX; n];
+    dp[0] = 0.0;
+
+    for j in 1..n {
+        for i in 0..j {
+            if !dp[i].is_finite() {
+                continue;
+            }
+            let edge_len = dist(pts[i], pts[j]);
+            let cand_cost = dp[i] + edge_len + 0.002;
+            if cand_cost + 1e-9 >= dp[j] {
+                continue;
+            }
+            if edge_len <= 1e-4 || env.seg_clear(net_id, layer, pts[i], pts[j], w, segs, seg_grids) {
+                dp[j] = cand_cost;
+                parent[j] = i;
+            }
+        }
+    }
+
+    if !dp[n - 1].is_finite() {
+        return Vec::new();
+    }
+    let mut rev = Vec::new();
+    let mut cur = n - 1;
+    while cur != usize::MAX {
+        rev.push(pts[cur]);
+        if cur == 0 {
+            break;
+        }
+        cur = parent[cur];
+    }
+    rev.reverse();
+    rev
 }
 
 /// Pure-Rust + GPU TopoR rubber-band tautness & tangent circular arc optimizer.
@@ -353,18 +404,15 @@ pub fn rubberband_and_fit_arcs(
             obs_segs[tid] = None;
         }
 
-        // 1. Simplify with clearance-checked RDP
-        let mut simplified = Vec::new();
-        rdp_clear(
+        // 1. Any-angle visibility shortest-path string-tightening over GPU-relaxed curve
+        let simplified = visibility_tighten(
             &cand_pts,
-            0.025,
             ch.net_id,
             ch.layer,
             ch.width,
             &env,
             &obs_segs,
             &seg_grids,
-            &mut simplified,
         );
         let simp_valid = simplified.len() >= 2
             && simplified
@@ -383,18 +431,15 @@ pub fn rubberband_and_fit_arcs(
                 simplified
             }
         } else {
-            // Fall back cleanly to original tidy points
-            let mut fb = Vec::new();
-            rdp_clear(
+            // Fall back cleanly to visibility-tightened original points
+            let fb = visibility_tighten(
                 &ch.orig_pts,
-                0.015,
                 ch.net_id,
                 ch.layer,
                 ch.width,
                 &env,
                 &obs_segs,
                 &seg_grids,
-                &mut fb,
             );
             if fb.len() >= 2
                 && fb
@@ -411,14 +456,10 @@ pub fn rubberband_and_fit_arcs(
             }
         };
 
-        // 2. Fit tangent circular fillets at interior bends where turn >= 8 degrees
+        // 2. Fit maximum-radius sweeping tangent circular fillets via binary search (turn >= 6 deg)
         let n = final_pts.len();
         let mut fillet_arcs: HashMap<usize, (Pt, Pt, Pt)> = HashMap::new();
-        let want_r = if ch.layer == LAYER_IN2 {
-            0.40
-        } else {
-            (0.42f64).max(2.2 * ch.width)
-        };
+        let max_want_r: f64 = if ch.layer == LAYER_IN2 { 0.85 } else { 2.6 };
         let seg_lens: Vec<f64> = final_pts.windows(2).map(|pw| dist(pw[0], pw[1])).collect();
 
         for i in 1..(n.saturating_sub(1)) {
@@ -433,44 +474,69 @@ pub fn rubberband_and_fit_arcs(
             let cos_phi = (u1.x * u2.x + u1.y * u2.y).clamp(-1.0, 1.0);
             let phi = cos_phi.acos();
             let turn = std::f64::consts::PI - phi;
-            if turn < 8.0f64.to_radians() || phi < 15.0f64.to_radians() {
+            if turn < 6.0f64.to_radians() || phi < 12.0f64.to_radians() {
                 continue;
             }
             let tan_half_turn = (turn * 0.5).tan();
-            let room = (l1 * 0.45).min(l2 * 0.45);
-            let r = want_r.min(room / tan_half_turn);
-            let d = r * tan_half_turn;
-            if d < 0.05 || r < 0.14 {
+            let max_d = (l1 * 0.47).min(l2 * 0.47);
+            let r_hi = max_want_r.min(max_d / tan_half_turn);
+            let r_lo = 0.15;
+            if r_hi < r_lo {
                 continue;
             }
-            let t1 = Pt::new(round4(p.x + u1.x * d), round4(p.y + u1.y * d));
-            let t2 = Pt::new(round4(p.x + u2.x * d), round4(p.y + u2.y * d));
             let bis = Pt::new(u1.x + u2.x, u1.y + u2.y);
             let bl = bis.x.hypot(bis.y);
             if bl < 1e-6 {
                 continue;
             }
-            let to_mid = r / (phi * 0.5).sin() - r;
-            let mid = Pt::new(round4(p.x + (bis.x / bl) * to_mid), round4(p.y + (bis.y / bl) * to_mid));
 
-            let test_arc = ArcSeg {
-                net_id: ch.net_id,
-                layer: ch.layer,
-                width: ch.width,
-                start: t1,
-                mid,
-                end: t2,
-                fixed: false,
+            let build_and_check = |r: f64| -> Option<(Pt, Pt, Pt)> {
+                let d = r * tan_half_turn;
+                if d < 0.045 {
+                    return None;
+                }
+                let t1 = Pt::new(round4(p.x + u1.x * d), round4(p.y + u1.y * d));
+                let t2 = Pt::new(round4(p.x + u2.x * d), round4(p.y + u2.y * d));
+                let to_mid = r / (phi * 0.5).sin() - r;
+                let mid = Pt::new(round4(p.x + (bis.x / bl) * to_mid), round4(p.y + (bis.y / bl) * to_mid));
+                let test_arc = ArcSeg {
+                    net_id: ch.net_id,
+                    layer: ch.layer,
+                    width: ch.width,
+                    start: t1,
+                    mid,
+                    end: t2,
+                    fixed: false,
+                };
+                if test_arc.length_mm() < 0.07 {
+                    return None;
+                }
+                let chords = test_arc.to_chords(0.08);
+                if chords
+                    .windows(2)
+                    .all(|cw| env.seg_clear(ch.net_id, ch.layer, cw[0], cw[1], ch.width, &obs_segs, &seg_grids))
+                {
+                    Some((t1, mid, t2))
+                } else {
+                    None
+                }
             };
-            if test_arc.length_mm() < 0.08 {
-                continue;
-            }
-            let chords = test_arc.to_chords(0.10);
-            if chords
-                .windows(2)
-                .all(|cw| env.seg_clear(ch.net_id, ch.layer, cw[0], cw[1], ch.width, &obs_segs, &seg_grids))
-            {
-                fillet_arcs.insert(i, (t1, mid, t2));
+
+            if let Some(best) = build_and_check(r_hi) {
+                fillet_arcs.insert(i, best);
+            } else if let Some(mut best) = build_and_check(r_lo) {
+                let mut lo = r_lo;
+                let mut hi = r_hi;
+                for _ in 0..6 {
+                    let mid_r = 0.5 * (lo + hi);
+                    if let Some(cand) = build_and_check(mid_r) {
+                        best = cand;
+                        lo = mid_r;
+                    } else {
+                        hi = mid_r;
+                    }
+                }
+                fillet_arcs.insert(i, best);
             }
         }
 
@@ -506,7 +572,7 @@ pub fn rubberband_and_fit_arcs(
                     end: t2,
                     fixed: false,
                 };
-                for cw in arc.to_chords(0.14).windows(2) {
+                for cw in arc.to_chords(0.08).windows(2) {
                     let cs = Seg {
                         net_id: ch.net_id,
                         layer: ch.layer,

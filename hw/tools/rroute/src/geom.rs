@@ -273,3 +273,110 @@ impl SpatialGrid {
         }
     }
 }
+
+#[inline]
+pub fn angle_in_sweep(ang: f64, a0: f64, a1: f64) -> bool {
+    let lo = a0.min(a1);
+    let span = (a1 - a0).abs();
+    let two_pi = 2.0 * std::f64::consts::PI;
+    let d = (ang - lo).rem_euclid(two_pi);
+    d <= span + 1e-9 || d >= two_pi - 1e-9
+}
+
+#[inline]
+pub fn pt_arc_dist(p: Pt, c: Pt, r: f64, a0: f64, a1: f64, start: Pt, end: Pt) -> f64 {
+    let ang = (p.y - c.y).atan2(p.x - c.x);
+    if angle_in_sweep(ang, a0, a1) {
+        ((p.x - c.x).hypot(p.y - c.y) - r).abs()
+    } else {
+        dist(p, start).min(dist(p, end))
+    }
+}
+
+pub fn seg_arc_dist(sa: Pt, sb: Pt, c: Pt, r: f64, a0: f64, a1: f64, start: Pt, end: Pt) -> f64 {
+    let mut best = pt_arc_dist(sa, c, r, a0, a1, start, end)
+        .min(pt_arc_dist(sb, c, r, a0, a1, start, end))
+        .min(pt_seg_dist(start, sa, sb))
+        .min(pt_seg_dist(end, sa, sb));
+    let dx = sb.x - sa.x;
+    let dy = sb.y - sa.y;
+    let l2 = dx * dx + dy * dy;
+    if l2 > 1e-12 {
+        let t_c = (((c.x - sa.x) * dx + (c.y - sa.y) * dy) / l2).clamp(0.0, 1.0);
+        let qc = Pt::new(sa.x + t_c * dx, sa.y + t_c * dy);
+        let ang_c = (qc.y - c.y).atan2(qc.x - c.x);
+        if angle_in_sweep(ang_c, a0, a1) {
+            best = best.min((dist(qc, c) - r).abs());
+        }
+        let fx = sa.x - c.x;
+        let fy = sa.y - c.y;
+        let b = 2.0 * (fx * dx + fy * dy);
+        let qc_term = fx * fx + fy * fy - r * r;
+        let disc = b * b - 4.0 * l2 * qc_term;
+        if disc >= 0.0 {
+            let sdisc = disc.sqrt();
+            for &t in &[(-b - sdisc) / (2.0 * l2), (-b + sdisc) / (2.0 * l2)] {
+                if (0.0..=1.0).contains(&t) {
+                    let ix = sa.x + t * dx;
+                    let iy = sa.y + t * dy;
+                    let ang = (iy - c.y).atan2(ix - c.x);
+                    if angle_in_sweep(ang, a0, a1) {
+                        return 0.0;
+                    }
+                }
+            }
+        }
+    }
+    for k in 1..8 {
+        let ang = a0 + (a1 - a0) * (k as f64) / 8.0;
+        let ap = Pt::new(c.x + r * ang.cos(), c.y + r * ang.sin());
+        best = best.min(pt_seg_dist(ap, sa, sb));
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::FRAC_PI_2;
+
+    #[test]
+    fn test_pt_and_seg_arc_dist() {
+        // Quarter circle centered at (0, 0), r=2.0, from 0 to pi/2
+        let c = Pt::new(0.0, 0.0);
+        let r = 2.0;
+        let start = Pt::new(2.0, 0.0);
+        let end = Pt::new(0.0, 2.0);
+        // Point inside quadrant outside arc along 45 deg
+        let p_in = Pt::new(3.0_f64.sqrt() * 2.0, 3.0_f64.sqrt() * 2.0);
+        let d_in = pt_arc_dist(p_in, c, r, 0.0, FRAC_PI_2, start, end);
+        assert!((d_in - (2.0 * 6.0_f64.sqrt() - 2.0)).abs() < 1e-6);
+        // Point outside quadrant (negative y) -> closest is start (2, 0)
+        let d_out = pt_arc_dist(Pt::new(2.0, -1.0), c, r, 0.0, FRAC_PI_2, start, end);
+        assert!((d_out - 1.0).abs() < 1e-6);
+        // Horizontal segment tangent at top -> intersection at (sqrt(2), sqrt(2))
+        let d_sec = seg_arc_dist(
+            Pt::new(0.0, 1.0),
+            Pt::new(3.0, 1.0),
+            c,
+            r,
+            0.0,
+            FRAC_PI_2,
+            start,
+            end,
+        );
+        assert!(d_sec < 1e-9);
+        // Horizontal segment y=3.0 above arc top (0, 2) -> distance 1.0
+        let d_top = seg_arc_dist(
+            Pt::new(-1.0, 3.0),
+            Pt::new(3.0, 3.0),
+            c,
+            r,
+            0.0,
+            FRAC_PI_2,
+            start,
+            end,
+        );
+        assert!((d_top - 1.0).abs() < 1e-6);
+    }
+}

@@ -21,18 +21,25 @@ use std::env;
 use std::path::PathBuf;
 use std::time::Instant;
 
-fn run_drc_cli(args: &[String]) {
-    if args.len() < 4 {
-        eprintln!(
-            "Usage: rroute --drc-only <board.kicad_pcb|board.json> <routes.py> [--dru <rules.kicad_dru>] [--drc-json <out.json>] [--no-gpu]"
-        );
+fn run_drc_cli(args: &[String], from_pcb: bool) {
+    let min_args = if from_pcb { 3 } else { 4 };
+    if args.len() < min_args {
+        if from_pcb {
+            eprintln!(
+                "Usage: rroute --drc-pcb <routed.kicad_pcb> [--dru <rules.kicad_dru>] [--drc-json <out.json>] [--no-gpu]"
+            );
+        } else {
+            eprintln!(
+                "Usage: rroute --drc-only <board.kicad_pcb|board.json> <routes.py> [--dru <rules.kicad_dru>] [--drc-json <out.json>] [--no-gpu]"
+            );
+        }
         std::process::exit(2);
     }
     let board_path = PathBuf::from(&args[2]);
-    let routes_path = PathBuf::from(&args[3]);
+    let routes_path = if from_pcb { None } else { Some(PathBuf::from(&args[3])) };
     let mut dru_path: Option<PathBuf> = None;
     let mut drc_json: Option<PathBuf> = None;
-    let mut i = 4;
+    let mut i = min_args;
     while i < args.len() {
         if args[i] == "--dru" && i + 1 < args.len() {
             dru_path = Some(PathBuf::from(&args[i + 1]));
@@ -55,11 +62,16 @@ fn run_drc_cli(args: &[String]) {
     let rules = dru_path
         .as_deref()
         .map(|p| drc::DruRules::from_file(p).expect("parse kicad_dru"));
-    let (segs, arcs, vias, power_polys) = drc::load_routes_py(&board, &routes_path).expect("load routes.py");
+    let (segs, arcs, vias, power_polys) = if from_pcb {
+        kicad_pcb::load_routed_from_kicad_pcb(&board, &board_path).expect("load routed kicad_pcb")
+    } else {
+        drc::load_routes_py(&board, routes_path.as_ref().unwrap()).expect("load routes.py")
+    };
     let rep = drc::run_full_drc(&board, &segs, &arcs, &vias, &power_polys, rules.as_ref());
 
     eprintln!(
-        "[rroute-drc] checked {} segs, {} arcs, {} vias, {} power_polys in {:.1} ms (total {:.1} ms): violations={}, unconnected={}",
+        "[{}] checked {} segs, {} arcs, {} vias, {} power_polys in {:.1} ms (total {:.1} ms): violations={}, unconnected={}",
+        if from_pcb { "rroute-drc-pcb" } else { "rroute-drc" },
         segs.len(),
         arcs.len(),
         vias.len(),
@@ -86,7 +98,11 @@ fn run_drc_cli(args: &[String]) {
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.get(1).map(|s| s.as_str()) == Some("--drc-only") {
-        run_drc_cli(&args);
+        run_drc_cli(&args, false);
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("--drc-pcb") {
+        run_drc_cli(&args, true);
         return;
     }
     if args.len() < 3 {

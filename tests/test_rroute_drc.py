@@ -56,6 +56,8 @@ def _load_routes(path: Path):
 
 
 def test_rroute_kicad_pcb_clean_slate_and_outputs():
+    import math
+
     routes = _load_routes(ROUTES_FILE)
     assert len(routes.SEGMENTS) > 500
     assert len(routes.ARCS) >= 100
@@ -64,6 +66,19 @@ def test_rroute_kicad_pcb_clean_slate_and_outputs():
     assert len(routes.POWER_POLYGONS) >= 4
     rail_nets = {p[0] for p in routes.POWER_POLYGONS}
     assert {"+5V_VBUS", "+3V3_DIG", "+3V3_ANA", "+3V0_REF"}.issubset(rail_nets)
+
+    # Confirm TopoR visibility tightening produces true non-octilinear off-angle Euclidean segments (> 2 deg from multiples of 45 deg)
+    off_angle = 0
+    for _net, _lay, _w, x0, y0, x1, y1 in routes.SEGMENTS:
+        dx = x1 - x0
+        dy = y1 - y0
+        if dx * dx + dy * dy < 0.04:
+            continue
+        ang_deg = math.degrees(math.atan2(dy, dx)) % 45.0
+        dist_to_octi = min(ang_deg, 45.0 - ang_deg)
+        if dist_to_octi > 2.0:
+            off_angle += 1
+    assert off_angle >= 50, f"expected >= 50 off-angle TopoR segments, got {off_angle}"
 
 
 def test_rroute_drc_gpu_and_cpu_parity(rroute_bin: Path, tmp_path: Path):
@@ -80,6 +95,25 @@ def test_rroute_drc_gpu_and_cpu_parity(rroute_bin: Path, tmp_path: Path):
             text=True,
         )
         assert r.returncode == 0, f"{tag} DRC failed:\n{r.stderr[-2000:]}"
+        data = json.loads(out_json.read_text(encoding="utf8"))
+        assert data["violations"] == [], data["violations"][:5]
+        assert data["unconnected_items"] == [], data["unconnected_items"][:5]
+
+
+def test_rroute_drc_pcb_roundtrip_gpu_and_cpu(rroute_bin: Path, tmp_path: Path):
+    for extra, tag in (([], "gpu"), (["--no-gpu"], "cpu")):
+        out_json = tmp_path / f"drc_pcb_{tag}.json"
+        r = subprocess.run(
+            [
+                str(rroute_bin), "--drc-pcb", str(PCB_FILE),
+                "--dru", str(DRU_FILE), "--drc-json", str(out_json), *extra,
+            ],
+            cwd=ROOT,
+            env=_gpu_env(),
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 0, f"pcb {tag} DRC failed:\n{r.stderr[-2000:]}"
         data = json.loads(out_json.read_text(encoding="utf8"))
         assert data["violations"] == [], data["violations"][:5]
         assert data["unconnected_items"] == [], data["unconnected_items"][:5]

@@ -6,8 +6,8 @@ use std::time::Instant;
 use rayon::prelude::*;
 
 use crate::geom::{
-    dist, in_poly, octi_dir, pt_poly_dist, pt_poly_signed_dist, pt_seg_dist, seg_cross,
-    seg_poly_dist, seg_seg_dist, BBox, Pt, SpatialGrid,
+    dist, in_poly, octi_dir, pt_arc_dist, pt_poly_dist, pt_poly_signed_dist, pt_seg_dist,
+    seg_arc_dist, seg_cross, seg_poly_dist, seg_seg_dist, BBox, Pt, SpatialGrid,
 };
 use crate::json::escape_json_str;
 use crate::model::{
@@ -450,19 +450,23 @@ pub fn run_full_drc_with_pour(
     let base_clr = dru.clearance.max(0.100);
 
     // Flatten Segs + ArcSeg chords into unified segment array for clearance, crossing, dangling & DSU checks
-    let mut all_segs: Vec<Seg> = Vec::with_capacity(segs_raw.len() + arcs.len() * 8);
-    let mut seg_parent: Vec<isize> = Vec::with_capacity(segs_raw.len() + arcs.len() * 8);
-    let mut check_a: Vec<bool> = Vec::with_capacity(segs_raw.len() + arcs.len() * 8);
-    let mut check_b: Vec<bool> = Vec::with_capacity(segs_raw.len() + arcs.len() * 8);
+    let arc_geoms: Vec<Option<(Pt, f64, f64, f64)>> = arcs.iter().map(|a| a.circle_geom()).collect();
+    let mut all_segs: Vec<Seg> = Vec::with_capacity(segs_raw.len() + arcs.len() * 12);
+    let mut seg_parent: Vec<isize> = Vec::with_capacity(segs_raw.len() + arcs.len() * 12);
+    let mut seg_sub_sweep: Vec<(f64, f64)> = Vec::with_capacity(segs_raw.len() + arcs.len() * 12);
+    let mut check_a: Vec<bool> = Vec::with_capacity(segs_raw.len() + arcs.len() * 12);
+    let mut check_b: Vec<bool> = Vec::with_capacity(segs_raw.len() + arcs.len() * 12);
     for s in segs_raw {
         all_segs.push(s.clone());
         seg_parent.push(-1);
+        seg_sub_sweep.push((0.0, 0.0));
         check_a.push(true);
         check_b.push(true);
     }
     for (ai, a) in arcs.iter().enumerate() {
-        let chords = a.to_chords(0.14);
+        let chords = a.to_chords(0.08);
         let nc = chords.len().saturating_sub(1);
+        let g = arc_geoms[ai];
         for (ci, w) in chords.windows(2).enumerate() {
             all_segs.push(Seg {
                 net_id: a.net_id,
@@ -473,6 +477,13 @@ pub fn run_full_drc_with_pour(
                 fixed: a.fixed,
             });
             seg_parent.push(ai as isize);
+            if let Some((_, _, a0, a1)) = g {
+                let f0 = (ci as f64) / (nc.max(1) as f64);
+                let f1 = ((ci + 1) as f64) / (nc.max(1) as f64);
+                seg_sub_sweep.push((a0 + (a1 - a0) * f0, a0 + (a1 - a0) * f1));
+            } else {
+                seg_sub_sweep.push((0.0, 0.0));
+            }
             check_a.push(ci == 0);
             check_b.push(ci + 1 == nc);
         }
@@ -615,7 +626,30 @@ pub fn run_full_drc_with_pour(
                 } else {
                     base_clr
                 };
-                let d = seg_seg_dist(s.a, s.b, o.a, o.b);
+                let d = if my_parent >= 0 && seg_parent[j] < 0 {
+                    if let Some((c, r, _, _)) = arc_geoms[my_parent as usize] {
+                        let (sa0, sa1) = seg_sub_sweep[i];
+                        seg_arc_dist(o.a, o.b, c, r, sa0, sa1, s.a, s.b)
+                    } else {
+                        seg_seg_dist(s.a, s.b, o.a, o.b)
+                    }
+                } else if seg_parent[j] >= 0 && my_parent < 0 {
+                    if let Some((c, r, _, _)) = arc_geoms[seg_parent[j] as usize] {
+                        let (sa0, sa1) = seg_sub_sweep[j];
+                        seg_arc_dist(s.a, s.b, c, r, sa0, sa1, o.a, o.b)
+                    } else {
+                        seg_seg_dist(s.a, s.b, o.a, o.b)
+                    }
+                } else if my_parent >= 0 && seg_parent[j] >= 0 {
+                    let mut md = seg_seg_dist(s.a, s.b, o.a, o.b);
+                    if let Some((c, r, _, _)) = arc_geoms[seg_parent[j] as usize] {
+                        let (sa0, sa1) = seg_sub_sweep[j];
+                        md = md.min(seg_arc_dist(s.a, s.b, c, r, sa0, sa1, o.a, o.b));
+                    }
+                    md
+                } else {
+                    seg_seg_dist(s.a, s.b, o.a, o.b)
+                };
                 let gap = d - hw - o.width * 0.5;
                 if gap < -1e-3 {
                     local.push(DrcViolation::new(
@@ -640,7 +674,25 @@ pub fn run_full_drc_with_pour(
                 for &pid in &cand {
                     let p = &board.pads[pid];
                     if p.net_id == s.net_id || !bb.overlaps(&p.bbox) { continue; }
-                    let d = seg_poly_dist(s.a, s.b, &p.poly);
+                    let d = if my_parent >= 0 {
+                        if let Some((c, r, _, _)) = arc_geoms[my_parent as usize] {
+                            let (sa0, sa1) = seg_sub_sweep[i];
+                            if in_poly(s.a, &p.poly) || in_poly(s.b, &p.poly) {
+                                0.0
+                            } else {
+                                let np = p.poly.len();
+                                let mut md = pt_arc_dist(p.center, c, r, sa0, sa1, s.a, s.b);
+                                for k in 0..np {
+                                    md = md.min(seg_arc_dist(p.poly[k], p.poly[(k + 1) % np], c, r, sa0, sa1, s.a, s.b));
+                                }
+                                md
+                            }
+                        } else {
+                            seg_poly_dist(s.a, s.b, &p.poly)
+                        }
+                    } else {
+                        seg_poly_dist(s.a, s.b, &p.poly)
+                    };
                     let clr = if net.is_hv || board.nets[p.net_id].is_hv {
                         dru.hv_clearance
                     } else {
@@ -663,7 +715,16 @@ pub fn run_full_drc_with_pour(
             for &vid in &cand {
                 let v = &vias[vid];
                 if v.net_id == s.net_id { continue; }
-                let d = pt_seg_dist(v.xy, s.a, s.b);
+                let d = if my_parent >= 0 {
+                    if let Some((c, r, _, _)) = arc_geoms[my_parent as usize] {
+                        let (sa0, sa1) = seg_sub_sweep[i];
+                        pt_arc_dist(v.xy, c, r, sa0, sa1, s.a, s.b)
+                    } else {
+                        pt_seg_dist(v.xy, s.a, s.b)
+                    }
+                } else {
+                    pt_seg_dist(v.xy, s.a, s.b)
+                };
                 let hole_gap = d - hw - v.drill * 0.5;
                 let clr = if net.is_hv || board.nets[v.net_id].is_hv { dru.hv_clearance } else { base_clr };
                 let pad_gap = d - hw - v.size * 0.5;
@@ -686,7 +747,17 @@ pub fn run_full_drc_with_pour(
             if !s.fixed {
                 for h in &board.holes {
                     if !h.npth && h.net_id == Some(s.net_id) { continue; }
-                    let hole_gap = pt_seg_dist(h.xy, s.a, s.b) - h.r - hw;
+                    let d = if my_parent >= 0 {
+                        if let Some((c, r, _, _)) = arc_geoms[my_parent as usize] {
+                            let (sa0, sa1) = seg_sub_sweep[i];
+                            pt_arc_dist(h.xy, c, r, sa0, sa1, s.a, s.b)
+                        } else {
+                            pt_seg_dist(h.xy, s.a, s.b)
+                        }
+                    } else {
+                        pt_seg_dist(h.xy, s.a, s.b)
+                    };
+                    let hole_gap = d - h.r - hw;
                     let req = if h.npth { dru.hole_clearance.max(0.25) } else { dru.hole_clearance };
                     if hole_gap < req - 2e-3 {
                         local.push(DrcViolation::new(

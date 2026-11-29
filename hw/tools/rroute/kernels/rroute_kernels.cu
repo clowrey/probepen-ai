@@ -22,9 +22,9 @@ struct GpuTask {
     uint16_t dst_orig_owner;
     uint8_t  src_layer_mask;
     uint8_t  dst_layer_mask;
-    uint8_t  _pad0;
+    uint8_t  net_layer_mask;
     uint8_t  _pad1;
-    uint32_t _pad2;
+    uint32_t req_static_um;
 };
 
 struct PortfolioParams {
@@ -330,7 +330,8 @@ extern "C" __global__ void rubberband_relax_step(
     uint32_t w,
     uint32_t h,
     float res_mm,
-    float hwy_mm
+    float hwy_mm,
+    int32_t stride
 ) {
     uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n_verts) return;
@@ -340,14 +341,26 @@ extern "C" __global__ void rubberband_relax_step(
         return;
     }
 
-    GpuRubberVertex vp = vin[v.prev_idx];
-    GpuRubberVertex vn = vin[v.next_idx];
+    int32_t p_idx = (int32_t)i;
+    for (int32_t k = 0; k < stride; ++k) {
+        int32_t np = vin[p_idx].prev_idx;
+        if (np < 0) break;
+        p_idx = np;
+    }
+    int32_t n_idx = (int32_t)i;
+    for (int32_t k = 0; k < stride; ++k) {
+        int32_t nn = vin[n_idx].next_idx;
+        if (nn < 0) break;
+        n_idx = nn;
+    }
+    GpuRubberVertex vp = vin[p_idx];
+    GpuRubberVertex vn = vin[n_idx];
 
-    // 1. Tautness spring force toward midpoint of neighbors
+    // 1. Multi-scale tautness spring force toward midpoint of +/- stride chain neighbors
     float mx = 0.5f * (vp.x + vn.x);
     float my = 0.5f * (vp.y + vn.y);
-    float fx = (mx - v.x) * 0.35f;
-    float fy = (my - v.y) * 0.35f;
+    float fx = (mx - v.x) * 0.42f;
+    float fy = (my - v.y) * 0.42f;
 
     // 2. Smooth radial repulsion from nearest static obstacle (via/pad/keepout/edge) using JFA seed
     int ix = (int)roundf(v.x / res_mm);
@@ -391,8 +404,8 @@ extern "C" __global__ void rubberband_relax_step(
 
     // Clamp max displacement per iteration to prevent overshoot
     float flen = sqrtf(fx * fx + fy * fy);
-    if (flen > 0.032f) {
-        float sc = 0.032f / flen;
+    if (flen > 0.045f) {
+        float sc = 0.045f / flen;
         fx *= sc;
         fy *= sc;
     }
@@ -402,7 +415,7 @@ extern "C" __global__ void rubberband_relax_step(
 }
 
 // ============================================================================
-// GPU PCB Layer Image Rasterizer (4 layers + Composite)
+// GPU PCB Layer Image Rasterizer (4x SSAA, analytic Pad + Arc SDFs)
 // ============================================================================
 
 struct GpuDrawSeg {
@@ -412,6 +425,12 @@ struct GpuDrawSeg {
     uint32_t _pad;
 };
 
+struct GpuDrawArc {
+    float cx, cy, r, hw, a0, a1;
+    uint32_t layer;
+    uint32_t color;
+};
+
 struct GpuDrawCircle {
     float x, y, r;
     uint32_t layer_mask;
@@ -419,10 +438,11 @@ struct GpuDrawCircle {
     uint32_t is_hole;
 };
 
-struct GpuDrawBox {
-    float x0, y0, x1, y1;
+struct GpuDrawPad {
+    float cx, cy, ux, uy, hx, hy, cr;
     uint32_t layer;
     uint32_t color;
+    uint32_t _pad;
 };
 
 __device__ __forceinline__ void blend_pixel(uint8_t* px, uint32_t rgba) {
@@ -456,6 +476,30 @@ __device__ __forceinline__ float dev_pt_seg_d2(float px, float py, float ax, flo
     return ex * ex + ey * ey;
 }
 
+__device__ __forceinline__ bool dev_angle_in_sweep(float ang, float a0, float a1) {
+    float lo = fminf(a0, a1);
+    float span = fabsf(a1 - a0);
+    const float two_pi = 6.28318530718f;
+    float d = ang - lo;
+    d = d - floorf(d / two_pi) * two_pi;
+    return d <= span + 1e-4f || d >= two_pi - 1e-4f;
+}
+
+__device__ __forceinline__ float dev_pt_arc_d2(float wx, float wy, const GpuDrawArc& a) {
+    float dx = wx - a.cx;
+    float dy = wy - a.cy;
+    float ang = atan2f(dy, dx);
+    if (dev_angle_in_sweep(ang, a.a0, a.a1)) {
+        float dr = hypotf(dx, dy) - a.r;
+        return dr * dr;
+    }
+    float sx = a.cx + a.r * cosf(a.a0), sy = a.cy + a.r * sinf(a.a0);
+    float ex = a.cx + a.r * cosf(a.a1), ey = a.cy + a.r * sinf(a.a1);
+    float d1 = (wx - sx) * (wx - sx) + (wy - sy) * (wy - sy);
+    float d2 = (wx - ex) * (wx - ex) + (wy - ey) * (wy - ey);
+    return d1 < d2 ? d1 : d2;
+}
+
 extern "C" __global__ void raster_board_panel(
     uint8_t* __restrict__ rgb,
     uint32_t img_w,
@@ -479,10 +523,12 @@ extern "C" __global__ void raster_board_panel(
     int32_t p3v3a_net_id,
     int32_t p5v_net_id,
     int32_t p3v0_net_id,
-    const GpuDrawBox* __restrict__ boxes,
-    uint32_t n_boxes,
+    const GpuDrawPad* __restrict__ pads,
+    uint32_t n_pads,
     const GpuDrawSeg* __restrict__ segs,
     uint32_t n_segs,
+    const GpuDrawArc* __restrict__ arcs,
+    uint32_t n_arcs,
     const GpuDrawCircle* __restrict__ circles,
     uint32_t n_circles
 ) {
@@ -494,73 +540,103 @@ extern "C" __global__ void raster_board_panel(
     uint32_t px_y = panel_y0 + ly;
     if (px_x >= img_w || px_y >= img_h) return;
 
-    float wx = wx0 + (float)lx / px_per_mm;
-    float wy = wy0 + (float)ly / px_per_mm;
+    uint32_t acc_r = 0u, acc_g = 0u, acc_b = 0u;
+    uint32_t plane = gw * gh;
+
+    for (int ssy = 0; ssy < 2; ++ssy) {
+        float wy = wy0 + ((float)ly + 0.25f + 0.5f * (float)ssy) / px_per_mm;
+        int gy_i = (int)roundf((wy + hwy_mm) / grid_res);
+        for (int ssx = 0; ssx < 2; ++ssx) {
+            float wx = wx0 + ((float)lx + 0.25f + 0.5f * (float)ssx) / px_per_mm;
+            uint8_t spx[3] = {16u, 20u, 28u};
+
+            // 1. Pours + Voronoi Power Polygons
+            int gx_i = (int)roundf(wx / grid_res);
+            if (gx_i >= 0 && gx_i < (int)gw && gy_i >= 0 && gy_i < (int)gh) {
+                uint32_t c = (uint32_t)gy_i * gw + (uint32_t)gx_i;
+                for (int l = 3; l >= 0; --l) {
+                    if ((layer_mask & (1u << l)) == 0u) continue;
+                    int32_t own = pour_owner[l * plane + c];
+                    if (own < 0) continue;
+                    uint32_t col = 0x2A3F2EFF;
+                    if (own == gnd_net_id) col = (l == 1) ? 0x204035BBu : 0x1E3D2FA0u;
+                    else if (own == agnd_net_id) col = (l == 1) ? 0x2A4F48BBu : 0x25473EA0u;
+                    else if (own == p5v_net_id) col = 0xD95F02E0u;
+                    else if (own == p3v3d_net_id) col = 0xE6AB02E0u;
+                    else if (own == p3v3a_net_id) col = 0x66A61EE0u;
+                    else if (own == p3v0_net_id) col = 0xA6761DE0u;
+                    else col = 0x385848CCu;
+                    blend_pixel(spx, col);
+                }
+            }
+
+            // 2. Oriented rounded-rect SMD/PTH pads (analytic SDF)
+            for (uint32_t bi = 0; bi < n_pads; ++bi) {
+                GpuDrawPad b = pads[bi];
+                if ((layer_mask & (1u << b.layer)) == 0u) continue;
+                float dx = wx - b.cx, dy = wy - b.cy;
+                if (fabsf(dx) > b.hx + b.hy || fabsf(dy) > b.hx + b.hy) continue;
+                float lx_p = fabsf(dx * b.ux + dy * b.uy) - (b.hx - b.cr);
+                float ly_p = fabsf(-dx * b.uy + dy * b.ux) - (b.hy - b.cr);
+                float qx = fmaxf(lx_p, 0.0f), qy = fmaxf(ly_p, 0.0f);
+                float sdf = sqrtf(qx * qx + qy * qy) + fminf(fmaxf(lx_p, ly_p), 0.0f) - b.cr;
+                if (sdf <= 0.0f) {
+                    blend_pixel(spx, b.color);
+                }
+            }
+
+            // 3. Straight Segments + Analytic TopoR Circular Arcs
+            for (uint32_t si = 0; si < n_segs; ++si) {
+                GpuDrawSeg s = segs[si];
+                if ((layer_mask & (1u << s.layer)) == 0u) continue;
+                float m = s.hw;
+                float minx = (s.x0 < s.x1 ? s.x0 : s.x1) - m;
+                float maxx = (s.x0 > s.x1 ? s.x0 : s.x1) + m;
+                float miny = (s.y0 < s.y1 ? s.y0 : s.y1) - m;
+                float maxy = (s.y0 > s.y1 ? s.y0 : s.y1) + m;
+                if (wx < minx || wx > maxx || wy < miny || wy > maxy) continue;
+                if (dev_pt_seg_d2(wx, wy, s.x0, s.y0, s.x1, s.y1) <= m * m) {
+                    blend_pixel(spx, s.color);
+                }
+            }
+            for (uint32_t ai = 0; ai < n_arcs; ++ai) {
+                GpuDrawArc a = arcs[ai];
+                if ((layer_mask & (1u << a.layer)) == 0u) continue;
+                float ext = a.r + a.hw;
+                if (fabsf(wx - a.cx) > ext || fabsf(wy - a.cy) > ext) continue;
+                if (dev_pt_arc_d2(wx, wy, a) <= a.hw * a.hw) {
+                    blend_pixel(spx, a.color);
+                }
+            }
+
+            // 4. Vias & Holes (copper pads first, then drill centers)
+            for (uint32_t ci = 0; ci < n_circles; ++ci) {
+                GpuDrawCircle c = circles[ci];
+                if (c.is_hole != 0u || (layer_mask & c.layer_mask) == 0u) continue;
+                float dx = wx - c.x, dy = wy - c.y;
+                if (dx * dx + dy * dy <= c.r * c.r) {
+                    blend_pixel(spx, c.color);
+                }
+            }
+            for (uint32_t ci = 0; ci < n_circles; ++ci) {
+                GpuDrawCircle c = circles[ci];
+                if (c.is_hole == 0u || (layer_mask & c.layer_mask) == 0u) continue;
+                float dx = wx - c.x, dy = wy - c.y;
+                if (dx * dx + dy * dy <= c.r * c.r) {
+                    blend_pixel(spx, c.color);
+                }
+            }
+
+            acc_r += spx[0];
+            acc_g += spx[1];
+            acc_b += spx[2];
+        }
+    }
+
     uint8_t* out = rgb + (px_y * img_w + px_x) * 3u;
-
-    // 1. Pours + Voronoi Power Polygons
-    int gx_i = (int)roundf(wx / grid_res);
-    int gy_i = (int)roundf((wy + hwy_mm) / grid_res);
-    if (gx_i >= 0 && gx_i < (int)gw && gy_i >= 0 && gy_i < (int)gh) {
-        uint32_t plane = gw * gh;
-        uint32_t c = (uint32_t)gy_i * gw + (uint32_t)gx_i;
-        for (int l = 3; l >= 0; --l) {
-            if ((layer_mask & (1u << l)) == 0u) continue;
-            int32_t own = pour_owner[l * plane + c];
-            if (own < 0) continue;
-            uint32_t col = 0x2A3F2EFF;
-            if (own == gnd_net_id) col = (l == 1) ? 0x204035BBu : 0x1E3D2FA0u;
-            else if (own == agnd_net_id) col = (l == 1) ? 0x2A4F48BBu : 0x25473EA0u;
-            else if (own == p5v_net_id) col = 0xD95F02E0u;
-            else if (own == p3v3d_net_id) col = 0xE6AB02E0u;
-            else if (own == p3v3a_net_id) col = 0x66A61EE0u;
-            else if (own == p3v0_net_id) col = 0xA6761DE0u;
-            else col = 0x385848CCu;
-            blend_pixel(out, col);
-        }
-    }
-
-    // 2. Pads (bounding boxes)
-    for (uint32_t bi = 0; bi < n_boxes; ++bi) {
-        GpuDrawBox b = boxes[bi];
-        if ((layer_mask & (1u << b.layer)) == 0u) continue;
-        if (wx >= b.x0 && wx <= b.x1 && wy >= b.y0 && wy <= b.y1) {
-            blend_pixel(out, b.color);
-        }
-    }
-
-    // 3. Segments + Arc chords
-    for (uint32_t si = 0; si < n_segs; ++si) {
-        GpuDrawSeg s = segs[si];
-        if ((layer_mask & (1u << s.layer)) == 0u) continue;
-        float m = s.hw;
-        float minx = (s.x0 < s.x1 ? s.x0 : s.x1) - m;
-        float maxx = (s.x0 > s.x1 ? s.x0 : s.x1) + m;
-        float miny = (s.y0 < s.y1 ? s.y0 : s.y1) - m;
-        float maxy = (s.y0 > s.y1 ? s.y0 : s.y1) + m;
-        if (wx < minx || wx > maxx || wy < miny || wy > maxy) continue;
-        if (dev_pt_seg_d2(wx, wy, s.x0, s.y0, s.x1, s.y1) <= m * m) {
-            blend_pixel(out, s.color);
-        }
-    }
-
-    // 4. Vias & Holes (copper pads first, then drill centers)
-    for (uint32_t ci = 0; ci < n_circles; ++ci) {
-        GpuDrawCircle c = circles[ci];
-        if (c.is_hole != 0u || (layer_mask & c.layer_mask) == 0u) continue;
-        float dx = wx - c.x, dy = wy - c.y;
-        if (dx * dx + dy * dy <= c.r * c.r) {
-            blend_pixel(out, c.color);
-        }
-    }
-    for (uint32_t ci = 0; ci < n_circles; ++ci) {
-        GpuDrawCircle c = circles[ci];
-        if (c.is_hole == 0u || (layer_mask & c.layer_mask) == 0u) continue;
-        float dx = wx - c.x, dy = wy - c.y;
-        if (dx * dx + dy * dy <= c.r * c.r) {
-            blend_pixel(out, c.color);
-        }
-    }
+    out[0] = (uint8_t)(acc_r >> 2);
+    out[1] = (uint8_t)(acc_g >> 2);
+    out[2] = (uint8_t)(acc_b >> 2);
 }
 
 // ============================================================================
@@ -689,12 +765,23 @@ __device__ __forceinline__ bool is_cell_walkable(
     uint32_t escape_r2,
     const uint8_t* __restrict__ hard_block,
     const uint16_t* __restrict__ dilated_owner,
+    const uint16_t* __restrict__ static_d1_um,
     const uint16_t* __restrict__ copper_owner
 ) {
     if (hard_block[global_idx] & (uint8_t)(1u << layer)) return false;
+    if (t.net_layer_mask != 0 && !(t.net_layer_mask & (uint8_t)(1u << layer))) {
+        int sdx = (int)gx - (int)t.src_x;
+        int sdy = (int)gy - (int)t.src_y;
+        bool in_src = ((uint32_t)(sdx * sdx + sdy * sdy) <= escape_r2 && (t.src_layer_mask & (1u << layer)));
+        int ddx = (int)gx - (int)t.dst_x;
+        int ddy = (int)gy - (int)t.dst_y;
+        bool in_dst = ((uint32_t)(ddx * ddx + ddy * ddy) <= escape_r2 && (t.dst_layer_mask & (1u << layer)));
+        if (!in_src && !in_dst) return false;
+    }
 
     uint16_t d_own = dilated_owner[global_idx];
     if (d_own == 0 || d_own == (uint16_t)net_id) return true;
+    if (t.req_static_um > 0u && static_d1_um[global_idx] >= t.req_static_um) return true;
 
     int sdx = (int)gx - (int)t.src_x;
     int sdy = (int)gy - (int)t.src_y;
@@ -733,6 +820,7 @@ extern "C" __global__ void wavefront_route_batch(
     uint32_t escape_r2,
     const uint8_t* __restrict__ hard_block,
     const uint16_t* __restrict__ dilated_owner,
+    const uint16_t* __restrict__ static_d1_um,
     const uint16_t* __restrict__ copper_owner,
     const uint8_t* __restrict__ via_ok,
     const uint32_t* __restrict__ cell_penalty,
@@ -848,7 +936,7 @@ extern "C" __global__ void wavefront_route_batch(
                 if (nx < (int)t.bx0 || nx > (int)t.bx1 || ny < (int)t.by0 || ny > (int)t.by1) continue;
 
                 uint32_t ng_idx = layer * plane + (uint32_t)ny * w + (uint32_t)nx;
-                if (!is_cell_walkable(ng_idx, layer, (uint16_t)nx, (uint16_t)ny, t.net_id, t, escape_r2, hard_block, dilated_owner, copper_owner)) {
+                if (!is_cell_walkable(ng_idx, layer, (uint16_t)nx, (uint16_t)ny, t.net_id, t, escape_r2, hard_block, dilated_owner, static_d1_um, copper_owner)) {
                     continue;
                 }
 
@@ -884,7 +972,7 @@ extern "C" __global__ void wavefront_route_batch(
                 for (uint32_t nl = 0; nl < 4u; ++nl) {
                     if (nl == layer) continue;
                     uint32_t ng_idx = nl * plane + (uint32_t)gy * w + (uint32_t)gx;
-                    if (!is_cell_walkable(ng_idx, nl, gx, gy, t.net_id, t, escape_r2, hard_block, dilated_owner, copper_owner)) {
+                    if (!is_cell_walkable(ng_idx, nl, gx, gy, t.net_id, t, escape_r2, hard_block, dilated_owner, static_d1_um, copper_owner)) {
                         continue;
                     }
                     uint32_t pen = cell_penalty[pen_off + ng_idx];

@@ -87,6 +87,7 @@ pub struct PourReport {
 
 /// Pluggable routing backend trait shared between CPU Rayon and future CUDA/CubeCL GPU kernels.
 pub trait RouterBackend {
+    #[allow(dead_code)]
     fn route_batch(
         &mut self,
         board: &BoardModel,

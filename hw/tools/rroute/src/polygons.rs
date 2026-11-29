@@ -371,24 +371,24 @@ pub fn grow_power_polygons(
     // Foreign vias, holes, and In2 signal jumpers act as obstacles
     for h in &board.holes {
         if h.npth || h.net_id.map_or(true, |nid| !rail_nid_set.contains(&nid)) {
-            raster_disk(&mut hard_blocked, 1, h.xy, h.r + 0.14);
+            raster_disk(&mut hard_blocked, 1, h.xy, h.r + 0.265);
         }
     }
     for v in vias {
         if !rail_nid_set.contains(&v.net_id) {
-            let r = (VIA_PAD_R + 0.04).max(VIA_DRILL_R + 0.14);
+            let r = (VIA_PAD_R + 0.125).max(VIA_DRILL_R + 0.260);
             raster_disk(&mut hard_blocked, 1, v.xy, r);
         }
     }
     for s in segs.iter() {
         if s.layer == LAYER_IN2 && !rail_nid_set.contains(&s.net_id) {
-            raster_cap(&mut hard_blocked, 1, s.a, s.b, s.width * 0.5 + 0.03);
+            raster_cap(&mut hard_blocked, 1, s.a, s.b, s.width * 0.5 + 0.135);
         }
     }
     for a in arcs {
         if a.layer == LAYER_IN2 && !rail_nid_set.contains(&a.net_id) {
             for w in a.to_chords(0.15).windows(2) {
-                raster_cap(&mut hard_blocked, 1, w[0], w[1], a.width * 0.5 + 0.03);
+                raster_cap(&mut hard_blocked, 1, w[0], w[1], a.width * 0.5 + 0.135);
             }
         }
     }
@@ -416,9 +416,9 @@ pub fn grow_power_polygons(
         }
     }
 
-    let req_obs_cells = [0.0f32, 3.6, 3.6, 3.6, 3.6]; // ~0.18 mm extra outside obstacle inflation => >= 0.32 mm to drills, >= 0.22 mm to copper
-    let mut max_balloon_cells = [0.0f32, 17.0, 16.0, 15.0, 12.0]; // up to 1.70 mm wide in open areas!
-    let bisector_gap_cells = 8.5f32; // >= 0.425 mm gap between neighboring power rails
+    let req_obs_cells = [0.0f32, 0.7, 0.7, 0.7, 0.7]; // fine safety margin on top of exact obstacle inflation above
+    let mut max_balloon_cells = [0.0f32, 18.0, 17.0, 16.0, 13.0]; // continuous wide power ribbons in open areas
+    let bisector_gap_cells = 6.0f32; // >= 0.30 mm gap between neighboring power rails
 
     let mut chosen_polys: Vec<PolyZone> = Vec::new();
     let eng_opt = crate::gpu::global();
@@ -459,26 +459,26 @@ pub fn grow_power_polygons(
         for (rid, opt_nid) in rail_nids.iter().enumerate().skip(1) {
             let Some(nid) = opt_nid else { continue; };
             let rname = board.net_name(*nid);
-            // Morphological opening (erode_r2 = 3 => >= 0.20 mm neck) per rail via GPU CCL
+            // Morphological opening (erode_r2 = 2 => >= 0.14 mm neck) per rail via GPU CCL
             let mut blk = vec![1u8; NCELLS];
             for i in 0..NCELLS {
                 if owner[i] == rid as u8 {
                     blk[i] = 0;
                 }
             }
-            let (labels, n_comp) = crate::gpu::try_morph_open_and_ccl(&blk, GW, GH, 3)
+            let (labels, n_comp) = crate::gpu::try_morph_open_and_ccl(&blk, GW, GH, 2)
                 .unwrap_or_else(|| {
                     let d2_b = edt_2d(&blk, GW, GH);
                     let mut core = vec![0u8; NCELLS];
                     for i in 0..NCELLS {
-                        if d2_b[i] > 3 {
+                        if d2_b[i] > 2 {
                             core[i] = 1;
                         }
                     }
                     let d2_c = edt_2d(&core, GW, GH);
                     let mut op = vec![0u8; NCELLS];
                     for i in 0..NCELLS {
-                        if blk[i] == 0 && d2_c[i] <= 3 {
+                        if blk[i] == 0 && d2_c[i] <= 2 {
                             op[i] = 1;
                         }
                     }
@@ -538,8 +538,8 @@ pub fn grow_power_polygons(
                             net_id: *nid,
                             layer: LAYER_IN2,
                             priority: 3,
-                            clearance: 0.16,
-                            min_thickness: 0.14,
+                            clearance: 0.125,
+                            min_thickness: 0.12,
                             outline,
                             filled: Vec::new(),
                         });

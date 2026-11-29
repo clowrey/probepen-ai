@@ -92,9 +92,9 @@ pub struct GpuTask {
     pub dst_orig_owner: u16,
     pub src_layer_mask: u8,
     pub dst_layer_mask: u8,
-    pub _pad0: u8,
+    pub net_layer_mask: u8,
     pub _pad1: u8,
-    pub _pad2: u32,
+    pub req_static_um: u32,
 }
 
 unsafe impl DeviceRepr for GpuTask {}
@@ -162,17 +162,37 @@ unsafe impl ValidAsZeroBits for GpuDrawCircle {}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct GpuDrawBox {
-    pub x0: f32,
-    pub y0: f32,
-    pub x1: f32,
-    pub y1: f32,
+pub struct GpuDrawPad {
+    pub cx: f32,
+    pub cy: f32,
+    pub ux: f32,
+    pub uy: f32,
+    pub hx: f32,
+    pub hy: f32,
+    pub cr: f32,
+    pub layer: u32,
+    pub color: u32,
+    pub _pad: u32,
+}
+
+unsafe impl DeviceRepr for GpuDrawPad {}
+unsafe impl ValidAsZeroBits for GpuDrawPad {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuDrawArc {
+    pub cx: f32,
+    pub cy: f32,
+    pub r: f32,
+    pub hw: f32,
+    pub a0: f32,
+    pub a1: f32,
     pub layer: u32,
     pub color: u32,
 }
 
-unsafe impl DeviceRepr for GpuDrawBox {}
-unsafe impl ValidAsZeroBits for GpuDrawBox {}
+unsafe impl DeviceRepr for GpuDrawArc {}
+unsafe impl ValidAsZeroBits for GpuDrawArc {}
 
 #[derive(Debug, Clone)]
 pub struct PinSwapEval {
@@ -729,9 +749,9 @@ impl GpuEngine {
                     dst_orig_owner: d_o,
                     src_layer_mask: smask,
                     dst_layer_mask: dmask,
-                    _pad0: 0,
+                    net_layer_mask: 0,
                     _pad1: 0,
-                    _pad2: 0,
+                    req_static_um: 0,
                 });
                 box_off += box_cells as u64;
                 q_off += q_cap as u64;
@@ -760,6 +780,7 @@ impl GpuEngine {
         let d_tasks = self.stream.clone_htod(&gpu_tasks).map_err(|e| format!("{:?}", e))?;
         let d_hard = self.stream.clone_htod(&hard_block).map_err(|e| format!("{:?}", e))?;
         let d_dil = self.stream.clone_htod(&dilated_owner).map_err(|e| format!("{:?}", e))?;
+        let d_static_d1: CudaSlice<u16> = self.stream.alloc_zeros(TOTAL_CELLS).map_err(|e| format!("{:?}", e))?;
         let d_cop = self.stream.clone_htod(&copper_owner).map_err(|e| format!("{:?}", e))?;
         let d_via = self.stream.clone_htod(&via_ok).map_err(|e| format!("{:?}", e))?;
         let d_params = self.stream.clone_htod(&gpu_params).map_err(|e| format!("{:?}", e))?;
@@ -819,6 +840,7 @@ impl GpuEngine {
                     .arg(&escape_r2)
                     .arg(&d_hard)
                     .arg(&d_dil)
+                    .arg(&d_static_d1)
                     .arg(&d_cop)
                     .arg(&d_via)
                     .arg(&d_penalty)
@@ -1089,7 +1111,7 @@ impl GpuEngine {
         self.stream.clone_dtoh(&d_owner).map_err(|e| format!("{:?}", e))
     }
 
-    /// Run `iters` iterations of GPU rubber-band relaxation over all signal polyline vertices.
+    /// Run multi-scale GPU rubber-band relaxation over all signal polyline vertices.
     pub fn relax_polylines_gpu(
         &self,
         verts: &mut [GpuRubberVertex],
@@ -1109,24 +1131,28 @@ impl GpuEngine {
         let d_seeds = self.stream.clone_htod(static_obs_seeds).map_err(|e| format!("{:?}", e))?;
         let cfg = LaunchConfig::for_num_elems(n);
 
+        let schedule = [(16i32, 10usize), (8, 10), (4, 10), (2, 10), (1, 12)];
         let mut ping = true;
-        for _ in 0..iters {
-            let (inp, outp) = if ping { (&d_va, &mut d_vb) } else { (&d_vb, &mut d_va) };
-            unsafe {
-                self.stream
-                    .launch_builder(&self.f_rubber_step)
-                    .arg(inp)
-                    .arg(outp)
-                    .arg(&n)
-                    .arg(&d_seeds)
-                    .arg(&wu)
-                    .arg(&hu)
-                    .arg(&res_f)
-                    .arg(&hwy_f)
-                    .launch(cfg)
-                    .map_err(|e| format!("rubber_step: {:?}", e))?;
+        for &(stride, steps) in &schedule {
+            for _ in 0..steps {
+                let (inp, outp) = if ping { (&d_va, &mut d_vb) } else { (&d_vb, &mut d_va) };
+                unsafe {
+                    self.stream
+                        .launch_builder(&self.f_rubber_step)
+                        .arg(inp)
+                        .arg(outp)
+                        .arg(&n)
+                        .arg(&d_seeds)
+                        .arg(&wu)
+                        .arg(&hu)
+                        .arg(&res_f)
+                        .arg(&hwy_f)
+                        .arg(&stride)
+                        .launch(cfg)
+                        .map_err(|e| format!("rubber_step: {:?}", e))?;
+                }
+                ping = !ping;
             }
-            ping = !ping;
         }
         self.stream.synchronize().map_err(|e| format!("{:?}", e))?;
         let final_buf = if ping { &d_va } else { &d_vb };
@@ -1135,19 +1161,20 @@ impl GpuEngine {
         Ok(())
     }
 
-    /// Fast 6-iteration single-board PathFinder on GPU producing dilated `hug_cells` per `net_id`
-    /// so CPU weighted A* converges much faster on cross-board nets.
+    /// Fast 10-iteration single-board PathFinder on GPU producing dilated `hug_cells` and
+    /// tightened `(bx0, by0, bx1, by1)` corridor bounding boxes per `net_id`.
     pub fn guide_corridors_gpu(
         &self,
         board: &BoardModel,
         grid: &RoutingGrid,
         plan: &RoutingPlan,
         tasks: &[NetTask],
-    ) -> Result<(HashMap<usize, Vec<usize>>, f64), String> {
+    ) -> Result<(HashMap<usize, Vec<usize>>, HashMap<usize, (usize, usize, usize, usize)>, f64), String> {
         let t0 = Instant::now();
         let mut hard_block = vec![0u8; TOTAL_CELLS];
         let mut copper_owner = vec![0u16; TOTAL_CELLS];
         let mut dilated_owner = vec![0u16; TOTAL_CELLS];
+        let mut static_d1_um = vec![u16::MAX; TOTAL_CELLS];
         let mut via_ok = vec![0u8; NCELLS];
 
         for l in 0..4 {
@@ -1156,8 +1183,9 @@ impl GpuEngine {
                 .par_iter_mut()
                 .zip(copper_owner[base..base + NCELLS].par_iter_mut())
                 .zip(dilated_owner[base..base + NCELLS].par_iter_mut())
+                .zip(static_d1_um[base..base + NCELLS].par_iter_mut())
                 .enumerate()
-                .for_each(|(c, ((hb, co), dl))| {
+                .for_each(|(c, (((hb, co), dl), sd_um))| {
                     let li = base + c;
                     let fl = grid.flags[li];
                     if (fl & FLG_NO_TRACK) != 0
@@ -1169,7 +1197,10 @@ impl GpuEngine {
                     let sd = grid.static_cu[li];
                     if sd.net1 != 0 {
                         if sd.d1 <= 0.01 { *co = sd.net1; }
-                        if sd.d1 <= 0.16 { *dl = sd.net1; }
+                        if sd.d1 <= 0.50 {
+                            *dl = sd.net1;
+                            *sd_um = ((sd.d1 as f64) * 1000.0).round().clamp(0.0, 65534.0) as u16;
+                        }
                     }
                 });
         }
@@ -1185,10 +1216,11 @@ impl GpuEngine {
         });
 
         let mut gpu_tasks = Vec::new();
+        let mut anchor_bounds: HashMap<usize, (usize, usize, usize, usize)> = HashMap::new();
         let mut box_off = 0u64;
         let mut q_off = 0u64;
         let mut path_off = 0u64;
-        let pad_cells = (4.0 / RES) as u16;
+        let pad_cells = (5.0 / RES) as u16;
         for nt in tasks {
             let net = &board.nets[nt.net_id];
             if matches!(net.role, NetRole::GroundPlane | NetRole::UnusedNc) || nt.clusters.len() < 2 {
@@ -1199,6 +1231,10 @@ impl GpuEngine {
             for l in 0..4 {
                 if l_ok[l] { lmask |= 1u8 << l; }
             }
+            let extra_clr = if net.is_hv { 0.155 } else if net.is_analog { 0.018 } else { 0.0 };
+            let req_um = ((net.outer_width * 0.5 + 0.072 + extra_clr) * 1000.0)
+                .round()
+                .clamp(1.0, 65000.0) as u32;
             let cl_cells: Vec<(usize, usize, usize)> = nt
                 .clusters
                 .iter()
@@ -1208,6 +1244,14 @@ impl GpuEngine {
                 })
                 .collect();
             if cl_cells.len() < 2 { continue; }
+            let mut ab = (GW, GH, 0usize, 0usize);
+            for &(_, ax, ay) in &cl_cells {
+                ab.0 = ab.0.min(ax);
+                ab.1 = ab.1.min(ay);
+                ab.2 = ab.2.max(ax);
+                ab.3 = ab.3.max(ay);
+            }
+            anchor_bounds.insert(nt.net_id, ab);
             let anchor = cl_cells[0];
             for &other in &cl_cells[1..] {
                 let sx = anchor.1 as u16;
@@ -1242,9 +1286,9 @@ impl GpuEngine {
                     dst_orig_owner: (nt.net_id + 1) as u16,
                     src_layer_mask: (lmask & (1u8 << anchor.0)).max(1),
                     dst_layer_mask: (lmask & (1u8 << other.0)).max(1),
-                    _pad0: 0,
+                    net_layer_mask: lmask,
                     _pad1: 0,
-                    _pad2: 0,
+                    req_static_um: req_um,
                 });
                 box_off += box_cells as u64;
                 q_off += q_cap as u64;
@@ -1253,7 +1297,7 @@ impl GpuEngine {
         }
         let num_tasks = gpu_tasks.len();
         if num_tasks == 0 {
-            return Ok((HashMap::new(), 0.0));
+            return Ok((HashMap::new(), HashMap::new(), 0.0));
         }
 
         let params = [GpuPortfolioParams {
@@ -1266,6 +1310,7 @@ impl GpuEngine {
         let d_tasks = self.stream.clone_htod(&gpu_tasks).map_err(|e| format!("{:?}", e))?;
         let d_hard = self.stream.clone_htod(&hard_block).map_err(|e| format!("{:?}", e))?;
         let d_dil = self.stream.clone_htod(&dilated_owner).map_err(|e| format!("{:?}", e))?;
+        let d_static_d1 = self.stream.clone_htod(&static_d1_um).map_err(|e| format!("{:?}", e))?;
         let d_cop = self.stream.clone_htod(&copper_owner).map_err(|e| format!("{:?}", e))?;
         let d_via = self.stream.clone_htod(&via_ok).map_err(|e| format!("{:?}", e))?;
         let d_params = self.stream.clone_htod(&params).map_err(|e| format!("{:?}", e))?;
@@ -1290,8 +1335,6 @@ impl GpuEngine {
         let num_tasks_u32 = num_tasks as u32;
         let num_boards_u32 = 1u32;
         let total_u32 = TOTAL_CELLS as u32;
-        let present_mult = 150u32;
-        let hist_step = 80u32;
         let zero_off = 0u32;
         let cfg_batch = LaunchConfig {
             grid_dim: (num_tasks_u32, 1, 1),
@@ -1302,12 +1345,14 @@ impl GpuEngine {
         let cfg_acc = LaunchConfig { grid_dim: (1, 1, 1), block_dim: (256, 1, 1), shared_mem_bytes: 0 };
 
         for it in 0..6u32 {
+            let pm = 180u32 + it * 160u32;
+            let hs = 100u32 + it * 70u32;
             unsafe {
                 self.stream
                     .launch_builder(&self.f_wavefront)
                     .arg(&d_tasks).arg(&num_tasks_u32).arg(&num_tasks_u32).arg(&zero_off)
                     .arg(&wu).arg(&hu).arg(&escape_r2)
-                    .arg(&d_hard).arg(&d_dil).arg(&d_cop).arg(&d_via)
+                    .arg(&d_hard).arg(&d_dil).arg(&d_static_d1).arg(&d_cop).arg(&d_via)
                     .arg(&d_penalty).arg(&d_params)
                     .arg(&mut d_state).arg(&mut d_stamp).arg(&mut d_qa).arg(&mut d_qb)
                     .arg(&it).arg(&mut d_costs).arg(&mut d_lens).arg(&mut d_paths).arg(&mut d_qov)
@@ -1324,7 +1369,7 @@ impl GpuEngine {
                 self.stream
                     .launch_builder(&self.f_pf_update)
                     .arg(&d_occ).arg(&mut d_hist).arg(&mut d_penalty)
-                    .arg(&total_u32).arg(&total_u32).arg(&present_mult).arg(&hist_step).arg(&mut d_ov)
+                    .arg(&total_u32).arg(&total_u32).arg(&pm).arg(&hs).arg(&mut d_ov)
                     .launch(cfg_grid).map_err(|e| format!("{:?}", e))?;
             }
         }
@@ -1333,23 +1378,37 @@ impl GpuEngine {
         let h_paths = self.stream.clone_dtoh(&d_paths).map_err(|e| format!("{:?}", e))?;
 
         let mut map: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut net_bounds: HashMap<usize, (usize, usize, usize, usize, bool)> = HashMap::new();
         for (ti, gt) in gpu_tasks.iter().enumerate() {
-            let len = h_lens[ti] as usize;
-            if len == 0 { continue; }
             let nid = (gt.net_id as usize).saturating_sub(1);
+            let len = h_lens[ti] as usize;
+            let nb = net_bounds.entry(nid).or_insert_with(|| {
+                let ab = anchor_bounds.get(&nid).copied().unwrap_or((GW, GH, 0, 0));
+                (ab.0, ab.1, ab.2, ab.3, true)
+            });
+            if len == 0 {
+                nb.4 = false;
+                continue;
+            }
             let entry = map.entry(nid).or_default();
             let off = gt.path_offset as usize;
-            for k in (0..len).step_by(2) {
+            for k in 0..len {
                 let c = (h_paths[off + k] as usize) % NCELLS;
-                let ix = (c % GW) as isize;
-                let iy = (c / GW) as isize;
-                for dy in -5isize..=5 {
-                    for dx in -5isize..=5 {
-                        if dx * dx + dy * dy <= 25 {
-                            let nx = ix + dx;
-                            let ny = iy + dy;
-                            if nx >= 0 && nx < GW as isize && ny >= 0 && ny < GH as isize {
-                                entry.push((ny as usize) * GW + (nx as usize));
+                let ix = c % GW;
+                let iy = c / GW;
+                nb.0 = nb.0.min(ix);
+                nb.1 = nb.1.min(iy);
+                nb.2 = nb.2.max(ix);
+                nb.3 = nb.3.max(iy);
+                if k % 2 == 0 {
+                    for dy in -5isize..=5 {
+                        for dx in -5isize..=5 {
+                            if dx * dx + dy * dy <= 25 {
+                                let nx = ix as isize + dx;
+                                let ny = iy as isize + dy;
+                                if nx >= 0 && nx < GW as isize && ny >= 0 && ny < GH as isize {
+                                    entry.push((ny as usize) * GW + (nx as usize));
+                                }
                             }
                         }
                     }
@@ -1360,7 +1419,22 @@ impl GpuEngine {
             v.sort_unstable();
             v.dedup();
         }
-        Ok((map, t0.elapsed().as_secs_f64() * 1000.0))
+        let corr_pad = (3.5 / RES) as usize;
+        let mut corridors: HashMap<usize, (usize, usize, usize, usize)> = HashMap::new();
+        for (nid, (x0, y0, x1, y1, ok)) in net_bounds {
+            if ok && x0 <= x1 && y0 <= y1 {
+                corridors.insert(
+                    nid,
+                    (
+                        x0.saturating_sub(corr_pad),
+                        y0.saturating_sub(corr_pad),
+                        (x1 + corr_pad).min(GW - 1),
+                        (y1 + corr_pad).min(GH - 1),
+                    ),
+                );
+            }
+        }
+        Ok((map, corridors, t0.elapsed().as_secs_f64() * 1000.0))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1372,28 +1446,84 @@ impl GpuEngine {
         panels: &[(u32, u32, u32, u32, f32, f32, f32, u32)], // (x0, y0, pw, ph, wx0, wy0, ppm, lmask)
         pour_owner: &[i32],
         net_ids: [i32; 6], // [agnd, gnd, 3v3d, 3v3a, 5v, 3v0]
-        boxes: &[GpuDrawBox],
+        pads: &[GpuDrawPad],
         segs: &[GpuDrawSeg],
+        arcs: &[GpuDrawArc],
         circles: &[GpuDrawCircle],
     ) -> Result<(), String> {
         let mut d_rgb = self.stream.clone_htod(rgb).map_err(|e| format!("{:?}", e))?;
         let d_pour = self.stream.clone_htod(pour_owner).map_err(|e| format!("{:?}", e))?;
-        let empty_b = [GpuDrawBox::default()];
+        let empty_p = [GpuDrawPad::default()];
         let empty_s = [GpuDrawSeg::default()];
+        let empty_a = [GpuDrawArc::default()];
         let empty_c = [GpuDrawCircle::default()];
-        let d_boxes = self.stream.clone_htod(if boxes.is_empty() { &empty_b[..] } else { boxes }).map_err(|e| format!("{:?}", e))?;
-        let d_segs = self.stream.clone_htod(if segs.is_empty() { &empty_s[..] } else { segs }).map_err(|e| format!("{:?}", e))?;
-        let d_circles = self.stream.clone_htod(if circles.is_empty() { &empty_c[..] } else { circles }).map_err(|e| format!("{:?}", e))?;
 
         let gw_u32 = GW as u32;
         let gh_u32 = GH as u32;
         let res_f = RES as f32;
         let hwy_f = crate::grid::HWY as f32;
-        let nb = boxes.len() as u32;
-        let ns = segs.len() as u32;
-        let nc = circles.len() as u32;
 
         for &(px0, py0, pw, ph, wx0, wy0, ppm, lmask) in panels {
+            let wx1 = wx0 + (pw as f32) / ppm + 1.0;
+            let wy1 = wy0 + (ph as f32) / ppm + 1.0;
+            let wx_min = wx0 - 1.0;
+            let wy_min = wy0 - 1.0;
+
+            let p_pads: Vec<GpuDrawPad> = pads
+                .iter()
+                .copied()
+                .filter(|p| {
+                    (lmask & (1u32 << p.layer)) != 0
+                        && p.cx + p.hx + p.hy >= wx_min
+                        && p.cx - p.hx - p.hy <= wx1
+                        && p.cy + p.hx + p.hy >= wy_min
+                        && p.cy - p.hx - p.hy <= wy1
+                })
+                .collect();
+            let p_segs: Vec<GpuDrawSeg> = segs
+                .iter()
+                .copied()
+                .filter(|s| {
+                    (lmask & (1u32 << s.layer)) != 0
+                        && s.x0.max(s.x1) + s.hw >= wx_min
+                        && s.x0.min(s.x1) - s.hw <= wx1
+                        && s.y0.max(s.y1) + s.hw >= wy_min
+                        && s.y0.min(s.y1) - s.hw <= wy1
+                })
+                .collect();
+            let p_arcs: Vec<GpuDrawArc> = arcs
+                .iter()
+                .copied()
+                .filter(|a| {
+                    let ext = a.r + a.hw;
+                    (lmask & (1u32 << a.layer)) != 0
+                        && a.cx + ext >= wx_min
+                        && a.cx - ext <= wx1
+                        && a.cy + ext >= wy_min
+                        && a.cy - ext <= wy1
+                })
+                .collect();
+            let p_circles: Vec<GpuDrawCircle> = circles
+                .iter()
+                .copied()
+                .filter(|c| {
+                    (lmask & c.layer_mask) != 0
+                        && c.x + c.r >= wx_min
+                        && c.x - c.r <= wx1
+                        && c.y + c.r >= wy_min
+                        && c.y - c.r <= wy1
+                })
+                .collect();
+
+            let d_pads = self.stream.clone_htod(if p_pads.is_empty() { &empty_p[..] } else { &p_pads }).map_err(|e| format!("{:?}", e))?;
+            let d_segs = self.stream.clone_htod(if p_segs.is_empty() { &empty_s[..] } else { &p_segs }).map_err(|e| format!("{:?}", e))?;
+            let d_arcs = self.stream.clone_htod(if p_arcs.is_empty() { &empty_a[..] } else { &p_arcs }).map_err(|e| format!("{:?}", e))?;
+            let d_circles = self.stream.clone_htod(if p_circles.is_empty() { &empty_c[..] } else { &p_circles }).map_err(|e| format!("{:?}", e))?;
+            let np = p_pads.len() as u32;
+            let ns = p_segs.len() as u32;
+            let na = p_arcs.len() as u32;
+            let nc = p_circles.len() as u32;
+
             let cfg = LaunchConfig {
                 grid_dim: (pw.div_ceil(16), ph.div_ceil(16), 1),
                 block_dim: (16, 16, 1),
@@ -1424,10 +1554,12 @@ impl GpuEngine {
                     .arg(&net_ids[3])
                     .arg(&net_ids[4])
                     .arg(&net_ids[5])
-                    .arg(&d_boxes)
-                    .arg(&nb)
+                    .arg(&d_pads)
+                    .arg(&np)
                     .arg(&d_segs)
                     .arg(&ns)
+                    .arg(&d_arcs)
+                    .arg(&na)
                     .arg(&d_circles)
                     .arg(&nc)
                     .launch(cfg)
