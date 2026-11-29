@@ -119,6 +119,11 @@ locally are used; no paid or hosted routing service.
    Before straightening it runs `hw/tools/trim_stubs.py`, which pulls every supply track (the In2 rails of
    `hw/rails.py` included) back to its last via, pad or joining track: copper past that point is an antenna
    that splits the plane around it. DRC reporting any dangling track fails `tests/test_pcb.py`.
+   First `hw/tools/prune_rails.py` removes In2 rail stretches that no via needs: `hw/rails.py` lays the rails out
+   as rectangles, and where two of them close a loop or a bar feeds nothing, the stretch only cuts the plane.
+   It keeps every group of the net's vias joined as before. Last, `hw/tools/stitch_islands.py --inner` gives
+   pockets of In1 / In2 ground that rails and tracks fence in a via, instead of letting island removal
+   delete them.
    Supply nets join through their pours: don't add tracks that duplicate a pour (the router does, since it
    routes pin to pin; the +1V1_CORE ring it laid on B.Cu under the MCU beside the F.Cu core pour was removed).
    `tests/test_pcb.py` fails when the committed routing still has jogs left to straighten.

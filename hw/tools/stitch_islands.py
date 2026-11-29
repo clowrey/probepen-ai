@@ -8,8 +8,13 @@ at a point that is
   - at least 0.35 mm (0.10 drill radius + 0.25 hole clearance) from every other net's copper on every other layer,
   - outside rule areas that forbid vias.
 
+With --inner it does the same for the inner planes: a pocket of In1 / In2 ground that rails and tracks
+fence in has no via, so KiCad's island removal deletes it and leaves a hole in the plane. Island removal is
+switched off for the fill, each such pocket gets a via (to ground on another layer), and removal is switched
+back on, so pockets that found no site still go.
+
 Run with KiCad's Python:
-    kicad-python hw/tools/stitch_islands.py IN.kicad_pcb OUT.kicad_pcb
+    kicad-python hw/tools/stitch_islands.py IN.kicad_pcb OUT.kicad_pcb [--inner]
 """
 import math
 import sys
@@ -31,8 +36,15 @@ def seg_dist(px, py, ax, ay, bx, by):
     return math.hypot(px - ax - k * (bx - ax), py - ay - k * (by - ay))
 
 
-def main(src, dst):
+def main(src, dst, inner=False):
     b = pcbnew.LoadBoard(src)
+    layers = INNER if inner else OUTER
+    saved = []
+    if inner:
+        for z in b.Zones():
+            if not z.GetIsRuleArea() and z.GetNetname() in NETS and any(z.IsOnLayer(il) for il in INNER):
+                saved.append((z, z.GetIslandRemovalMode()))
+                z.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_NEVER)
     pcbnew.ZONE_FILLER(b).Fill(b.Zones())
     tracks = list(b.GetTracks())
     pads = [p for fp in b.GetFootprints() for p in fp.Pads()]
@@ -42,7 +54,7 @@ def main(src, dst):
         net = zone.GetNetname()
         if zone.GetIsRuleArea() or net not in NETS:
             continue
-        for layer in OUTER:
+        for layer in layers:
             if not zone.IsOnLayer(layer):
                 continue
             fill = zone.GetFilledPolysList(layer)
@@ -61,13 +73,26 @@ def main(src, dst):
                 for o in range(inner.OutlineCount()):
                     line = inner.Outline(o)
                     cands += [line.CPoint(i) for i in range(line.PointCount())]
+                # then a 0.25 mm grid over the piece, so a pocket with no usable corner still finds a spot
+                bb = inner.BBox()
+                gx = bb.GetLeft()
+                while gx <= bb.GetRight():
+                    gy = bb.GetTop()
+                    while gy <= bb.GetBottom():
+                        q = pcbnew.VECTOR2I(int(gx), int(gy))
+                        if inner.Contains(q):
+                            cands.append(q)
+                        gy += MM(0.25)
+                    gx += MM(0.25)
                 site = None
                 for c in cands:
                     cx, cy = TO(c.x), TO(c.y)
                     if any(z.Outline().Contains(c) for z in no_via):
                         continue
+                    tie = [il for il in (pcbnew.F_Cu, pcbnew.In1_Cu, pcbnew.In2_Cu, pcbnew.B_Cu) if il != layer] \
+                        if inner else INNER
                     if not any(z.GetNetname() == net and not z.GetIsRuleArea() and z.IsOnLayer(il)
-                               and z.GetFilledPolysList(il).Contains(c) for z in b.Zones() for il in INNER):
+                               and z.GetFilledPolysList(il).Contains(c) for z in b.Zones() for il in tie):
                         continue
                     ok = True
                     for t in tracks:
@@ -109,10 +134,12 @@ def main(src, dst):
                 b.Add(v)
                 tracks.append(v)
                 added += 1
+    for z, mode in saved:
+        z.SetIslandRemovalMode(mode)
     pcbnew.ZONE_FILLER(b).Fill(b.Zones())
     pcbnew.SaveBoard(dst, b)
     print("stitched", added, "pour pieces")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    main(sys.argv[1], sys.argv[2], "--inner" in sys.argv[3:])
