@@ -7,6 +7,149 @@ use crate::grid::{cidx, gx, gy, wx, wy, FLG_NO_TRACK, GH, GW, NCELLS, TOTAL_CELL
 use crate::model::{ArcSeg, BoardModel, NetRole, Pad, Seg, Via, LAYER_IN1, LAYER_IN2, VIA_PAD_R};
 use crate::tidy::{pad_elongation, pkey, round4, ClearEnv};
 
+fn proj_pt_seg_param(p: Pt, a: Pt, b: Pt) -> Option<(f64, Pt)> {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let len_sq = dx * dx + dy * dy;
+    if len_sq <= 1e-8 {
+        return None;
+    }
+    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len_sq).clamp(0.0, 1.0);
+    let q = Pt::new(round4(a.x + dx * t), round4(a.y + dy * t));
+    Some((t, q))
+}
+
+/// Split trunk segments at exact mid-segment T-junctions before chain extraction so true branch
+/// points become degree-3 anchors instead of freezing entire trunks and leaving V-tail jogs.
+fn split_midsegment_tees(
+    board: &BoardModel,
+    vias: &[Via],
+    locked_nets: &HashSet<usize>,
+    segs: &mut Vec<Seg>,
+) {
+    let mut by_net_layer: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for (idx, s) in segs.iter().enumerate() {
+        if s.fixed || locked_nets.contains(&s.net_id) {
+            continue;
+        }
+        let role = board.nets[s.net_id].role;
+        if role == NetRole::UnusedNc || (role == NetRole::In2SupplyRail && s.layer == LAYER_IN2) {
+            continue;
+        }
+        by_net_layer.entry((s.net_id, s.layer)).or_default().push(idx);
+    }
+
+    let mut new_segs: Vec<Seg> = Vec::new();
+    for ((net_id, layer), tids) in by_net_layer {
+        if tids.len() < 2 {
+            continue;
+        }
+        let net_vias: Vec<Pt> = vias.iter().filter(|v| v.net_id == net_id).map(|v| v.xy).collect();
+        let net_pads: Vec<&Pad> = board.nets[net_id]
+            .pad_ids
+            .iter()
+            .map(|&pid| &board.pads[pid])
+            .filter(|p| p.layer == layer)
+            .collect();
+
+        let mut ends: HashMap<(i64, i64), usize> = HashMap::new();
+        for &t in &tids {
+            *ends.entry(pkey(segs[t].a)).or_insert(0) += 1;
+            *ends.entry(pkey(segs[t].b)).or_insert(0) += 1;
+        }
+
+        let mut trunk_splits: HashMap<usize, Vec<(f64, Pt, usize, bool)>> = HashMap::new();
+        for &t in &tids {
+            let st = &segs[t];
+            let (ea, eb) = (pkey(st.a), pkey(st.b));
+            for (is_a, ep) in [(true, st.a), (false, st.b)] {
+                let k = pkey(ep);
+                if ends.get(&k).copied().unwrap_or(0) != 1 {
+                    continue;
+                }
+                if net_vias.iter().any(|&vp| dist(ep, vp) < 0.045)
+                    || net_pads
+                        .iter()
+                        .any(|pad| pt_poly_dist(ep, &pad.poly) <= st.width * 0.5 + 0.02)
+                {
+                    continue;
+                }
+                for &u in &tids {
+                    if u == t {
+                        continue;
+                    }
+                    let su = &segs[u];
+                    if (su.width - st.width).abs() > 1e-6 {
+                        continue;
+                    }
+                    let (ua, ub) = (pkey(su.a), pkey(su.b));
+                    if ua == ea || ub == ea || ua == eb || ub == eb {
+                        continue;
+                    }
+                    if let Some((param, q)) = proj_pt_seg_param(ep, su.a, su.b) {
+                        if dist(ep, q) <= 0.015 && dist(q, su.a) > 0.02 && dist(q, su.b) > 0.02 {
+                            trunk_splits.entry(u).or_default().push((param, q, t, is_a));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        for (u, mut splits) in trunk_splits {
+            splits.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let mut split_pts: Vec<Pt> = Vec::new();
+            let mut snaps: Vec<(usize, bool, Pt)> = Vec::with_capacity(splits.len());
+            for (_param, q, t, is_a) in splits {
+                let q_kept = if let Some(&prev) = split_pts.last() {
+                    if dist(prev, q) <= 0.015 {
+                        prev
+                    } else {
+                        split_pts.push(q);
+                        q
+                    }
+                } else {
+                    split_pts.push(q);
+                    q
+                };
+                snaps.push((t, is_a, q_kept));
+            }
+            for (t, is_a, q_kept) in snaps {
+                if is_a {
+                    segs[t].a = q_kept;
+                } else {
+                    segs[t].b = q_kept;
+                }
+            }
+            if let Some(&first_q) = split_pts.first() {
+                let orig = segs[u].clone();
+                segs[u].b = first_q;
+                let mut prev = first_q;
+                for &q in &split_pts[1..] {
+                    new_segs.push(Seg {
+                        net_id: orig.net_id,
+                        layer: orig.layer,
+                        width: orig.width,
+                        a: prev,
+                        b: q,
+                        fixed: orig.fixed,
+                    });
+                    prev = q;
+                }
+                new_segs.push(Seg {
+                    net_id: orig.net_id,
+                    layer: orig.layer,
+                    width: orig.width,
+                    a: prev,
+                    b: orig.b,
+                    fixed: orig.fixed,
+                });
+            }
+        }
+    }
+    segs.extend(new_segs);
+}
+
 fn visibility_tighten(
     raw_pts: &[Pt],
     net_id: usize,
@@ -15,6 +158,7 @@ fn visibility_tighten(
     env: &ClearEnv<'_>,
     segs: &[Option<Seg>],
     seg_grids: &[SpatialGrid; 4],
+    allow_orig_adjacent: bool,
 ) -> Vec<Pt> {
     let mut raw_rounded: Vec<Pt> = Vec::with_capacity(raw_pts.len());
     for &p in raw_pts {
@@ -26,7 +170,7 @@ fn visibility_tighten(
     if raw_rounded.len() <= 2 {
         return raw_rounded;
     }
-    let pts: Vec<Pt> = if raw_rounded.len() > 44 {
+    let pts: Vec<Pt> = if !allow_orig_adjacent && raw_rounded.len() > 44 {
         let mut keep_idx = vec![0usize, raw_rounded.len() - 1];
         for i in 1..(raw_rounded.len() - 1) {
             let p = raw_rounded[i];
@@ -86,7 +230,10 @@ fn visibility_tighten(
             if cand_cost + 1e-9 >= dp[j] {
                 continue;
             }
-            if edge_len <= 1e-4 || env.seg_clear(net_id, layer, pts[i], pts[j], w, segs, seg_grids) {
+            if (allow_orig_adjacent && j == i + 1)
+                || edge_len <= 1e-4
+                || env.seg_clear(net_id, layer, pts[i], pts[j], w, segs, seg_grids)
+            {
                 dp[j] = cand_cost;
                 parent[j] = i;
             }
@@ -146,12 +293,13 @@ fn visibility_tighten(
 pub fn rubberband_and_fit_arcs(
     board: &BoardModel,
     grid: &RoutingGrid,
-    segs_in: Vec<Seg>,
+    mut segs_in: Vec<Seg>,
     pre_arcs: &[ArcSeg],
     vias: &[Via],
     locked_nets: &HashSet<usize>,
 ) -> (Vec<Seg>, Vec<ArcSeg>) {
     let t0 = Instant::now();
+    split_midsegment_tees(board, vias, locked_nets, &mut segs_in);
     let env = ClearEnv::new(board, vias);
 
     let mut segs: Vec<Option<Seg>> = segs_in.into_iter().map(Some).collect();
@@ -188,9 +336,7 @@ pub fn rubberband_and_fit_arcs(
                 continue;
             }
             let role = board.nets[s.net_id].role;
-            if matches!(role, NetRole::GroundPlane | NetRole::UnusedNc)
-                || (role == NetRole::In2SupplyRail && s.layer == LAYER_IN2)
-            {
+            if role == NetRole::UnusedNc || (role == NetRole::In2SupplyRail && s.layer == LAYER_IN2) {
                 continue;
             }
             set.insert((s.net_id, s.layer));
@@ -304,11 +450,14 @@ pub fn rubberband_and_fit_arcs(
             if net_vias.iter().any(|&vp| dist(p, vp) < 0.035) {
                 return true;
             }
+            let o0 = if pkey(s0.a) == k { s0.b } else { s0.a };
+            let o1 = if pkey(s1.a) == k { s1.b } else { s1.a };
             if net_pad_objs.iter().any(|pad| {
                 dist(p, pad.center) < 0.035
-                    || ((pad.is_thermal_ep
-                        || (pad.bbox.x1 - pad.bbox.x0).min(pad.bbox.y1 - pad.bbox.y0) > 2.0)
-                        && pt_poly_dist(p, &pad.poly) < w * 0.5 + 0.01)
+                    || (pt_poly_dist(p, &pad.poly) <= w * 0.5 + 0.02
+                        && (pad.is_thermal_ep
+                            || (pad.bbox.x1 - pad.bbox.x0).min(pad.bbox.y1 - pad.bbox.y0) > 2.0
+                            || (dist(o0, pad.center) >= 0.04 && dist(o1, pad.center) >= 0.04)))
             }) {
                 return true;
             }
@@ -358,9 +507,9 @@ pub fn rubberband_and_fit_arcs(
                 // Skip chains wholly inside one pad or threading through an intermediate own pad
                 if net_pads.iter().any(|poly| {
                     (in_poly(pts[0], poly) && in_poly(last_pt, poly))
-                        || (!in_poly(pts[0], poly)
-                            && !in_poly(last_pt, poly)
-                            && (1..pts.len() - 1).any(|k| in_poly(pts[k], poly)))
+                        || (pt_poly_dist(pts[0], poly) > w * 0.5 + 0.02
+                            && pt_poly_dist(last_pt, poly) > w * 0.5 + 0.02
+                            && (1..pts.len() - 1).any(|k| pt_poly_dist(pts[k], poly) <= w * 0.5 + 0.02))
                 }) {
                     continue;
                 }
@@ -498,13 +647,12 @@ pub fn rubberband_and_fit_arcs(
         };
 
         // Temporarily remove old segments of this chain so self-overlap doesn't block shortcut/arc checks
-        let mut saved_segs = Vec::with_capacity(ch.tids.len());
         for &tid in &ch.tids {
-            saved_segs.push((tid, segs[tid].take()));
+            segs[tid] = None;
             obs_segs[tid] = None;
         }
 
-        let tighten_with_stems = |pts_in: &[Pt], obs: &[Option<Seg>]| -> Vec<Pt> {
+        let tighten_with_stems = |pts_in: &[Pt], obs: &[Option<Seg>], allow_adj: bool| -> Vec<Pt> {
             let s_idx = if ch.pin_start_stem { 1 } else { 0 };
             let e_idx = if ch.pin_end_stem {
                 pts_in.len().saturating_sub(1)
@@ -522,6 +670,7 @@ pub fn rubberband_and_fit_arcs(
                 &env,
                 obs,
                 &seg_grids,
+                allow_adj,
             );
             if mid.is_empty() {
                 return Vec::new();
@@ -584,7 +733,7 @@ pub fn rubberband_and_fit_arcs(
         };
 
         // 1. Any-angle visibility shortest-path string-tightening over GPU-relaxed curve
-        let simplified = tighten_with_stems(&cand_pts, &obs_segs);
+        let simplified = tighten_with_stems(&cand_pts, &obs_segs, false);
         let simp_valid = simplified.len() >= 2
             && simplified
                 .windows(2)
@@ -602,20 +751,13 @@ pub fn rubberband_and_fit_arcs(
                 simplified
             }
         } else {
-            // Fall back cleanly to visibility-tightened original points
-            let fb = tighten_with_stems(&ch.orig_pts, &obs_segs);
-            if fb.len() >= 2
-                && fb
-                    .windows(2)
-                    .all(|pw| env.seg_clear(ch.net_id, ch.layer, pw[0], pw[1], ch.width, &obs_segs, &seg_grids))
-            {
+            // Fall back cleanly to visibility-tightened original points (keeping tight pad-exit
+            // original stubs intact while still letting step 2 fit DRC-checked circular fillets)
+            let fb = tighten_with_stems(&ch.orig_pts, &obs_segs, true);
+            if fb.len() >= 2 {
                 fb
             } else {
-                for (tid, so) in saved_segs {
-                    obs_segs[tid] = so.clone();
-                    segs[tid] = so;
-                }
-                continue;
+                ch.orig_pts.clone()
             }
         };
 
@@ -642,13 +784,13 @@ pub fn rubberband_and_fit_arcs(
             }
             let tan_half_turn = (turn * 0.5).tan();
             let mut max_d = (l1 * 0.47).min(l2 * 0.47);
-            if (ch.pin_start_stem && i == 1 && l1 < 1.65)
-                || (ch.pin_end_stem && i + 2 == n && l2 < 1.65)
+            if (ch.pin_start_stem && i == 1 && l1 < 0.90)
+                || (ch.pin_end_stem && i + 2 == n && l2 < 0.90)
             {
                 max_d = max_d.min(0.22);
             }
             let r_hi = max_want_r.min(max_d / tan_half_turn);
-            let r_lo = 0.15;
+            let r_lo = 0.08;
             if r_hi < r_lo {
                 continue;
             }
@@ -660,7 +802,7 @@ pub fn rubberband_and_fit_arcs(
 
             let build_and_check = |r: f64| -> Option<(Pt, Pt, Pt)> {
                 let d = r * tan_half_turn;
-                if d < 0.045 {
+                if d < 0.03 {
                     return None;
                 }
                 let t1 = Pt::new(round4(p.x + u1.x * d), round4(p.y + u1.y * d));
@@ -676,7 +818,7 @@ pub fn rubberband_and_fit_arcs(
                     end: t2,
                     fixed: false,
                 };
-                if test_arc.length_mm() < 0.07 {
+                if test_arc.length_mm() < 0.05 {
                     return None;
                 }
                 let chords = test_arc.to_chords(0.08);

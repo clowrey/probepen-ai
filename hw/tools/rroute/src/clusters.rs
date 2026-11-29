@@ -1,5 +1,5 @@
 use crate::geom::{dist, in_poly, pt_poly_dist, pt_seg_dist, seg_poly_dist, seg_seg_dist, Pt};
-use crate::model::{BoardModel, NetRole, LAYER_B, LAYER_F};
+use crate::model::{BoardModel, NetRole, LAYER_B, LAYER_F, LAYER_IN1};
 
 #[derive(Debug, Clone)]
 pub struct Cluster {
@@ -200,8 +200,17 @@ pub fn build_net_tasks(board: &BoardModel) -> Vec<NetTask> {
                         on_nose = true;
                     }
                     if p.pth && net.role == NetRole::GroundPlane {
-                        // PTH GND pads tap In1/In2 directly ONLY if they sit inside the inner ground plane (x > afe_cutout_x.1)
-                        if p.center.x > board.afe_cutout_x.1 + 0.5 {
+                        let in_inner_plane = board.zones.iter().any(|z| {
+                            z.net_id == net.id
+                                && z.layers[LAYER_IN1]
+                                && z.polys.iter().any(|poly| in_poly(p.center, poly))
+                        });
+                        let in_ko = board.areas.iter().any(|a| {
+                            a.no_pour
+                                && a.layers[LAYER_IN1]
+                                && a.polys.iter().any(|poly| in_poly(p.center, poly))
+                        });
+                        if in_inner_plane && !in_ko {
                             has_tap = true;
                         }
                     }

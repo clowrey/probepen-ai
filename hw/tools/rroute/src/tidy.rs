@@ -102,7 +102,7 @@ pub fn routes_to_segments(
             pt
         };
 
-        for gp in &r.paths {
+        for (gp_idx, gp) in r.paths.iter().enumerate() {
             if gp.cells.len() < 2 {
                 continue;
             }
@@ -144,7 +144,18 @@ pub fn routes_to_segments(
                 pts.push(p);
             }
 
-            // Drop redundant intra-pad paths that never leave one pad or hit a via/fixed_seg
+            let end_touches_other_path = |ep: Pt| -> bool {
+                r.paths.iter().enumerate().any(|(i2, gp2)| {
+                    i2 != gp_idx
+                        && gp2.layer == gp.layer
+                        && gp2.cells.iter().any(|&(ix2, iy2)| {
+                            let q = Pt::new(wx(ix2), wy(iy2));
+                            dist(q, ep) < 1e-4
+                        })
+                })
+            };
+
+            // Drop redundant intra-pad paths that never leave one pad or hit a via/fixed_seg/other path
             if pts.len() >= 2 {
                 let end_touches_via_or_fixed = |ep: Pt| -> bool {
                     net_vpts.iter().any(|&vp| dist(ep, vp) < 0.045)
@@ -154,30 +165,31 @@ pub fn routes_to_segments(
                 };
                 if !end_touches_via_or_fixed(pts[0])
                     && !end_touches_via_or_fixed(*pts.last().unwrap())
+                    && !end_touches_other_path(pts[0])
+                    && !end_touches_other_path(*pts.last().unwrap())
                     && net_pads_on_layer.iter().any(|p| {
-                        pts.iter()
-                            .all(|&q| pt_poly_dist(q, &p.poly) <= gp.width * 0.5 + 0.02)
+                        pts.iter().all(|&q| in_poly(q, &p.poly))
                     })
                 {
                     continue;
                 }
             }
 
-            let normalize_pad_end = |path: &mut Vec<Pt>| {
-                if path.is_empty() {
-                    return;
-                }
-                if net_vpts.iter().any(|&vp| dist(path[0], vp) < 0.045)
+            let normalize_pad_end = |path: &mut Vec<Pt>, skip_pad_id: Option<usize>| -> Option<usize> {
+                if path.is_empty()
+                    || end_touches_other_path(path[0])
+                    || net_vpts.iter().any(|&vp| dist(path[0], vp) < 0.045)
                     || board.fixed_segs.iter().any(|s| {
                         s.net_id == r.net_id
                             && (dist(path[0], s.a) < 0.045 || dist(path[0], s.b) < 0.045)
                     })
                 {
-                    return;
+                    return None;
                 }
                 let best_pad = net_pads_on_layer
                     .iter()
                     .copied()
+                    .filter(|p| Some(p.id) != skip_pad_id)
                     .filter_map(|p| {
                         let d_poly = pt_poly_dist(path[0], &p.poly);
                         if d_poly <= gp.width * 0.5 + 0.03 {
@@ -193,10 +205,11 @@ pub fn routes_to_segments(
                     })
                     .map(|x| x.0);
                 let Some(p) = best_pad else {
-                    return;
+                    return None;
                 };
                 while path.len() >= 2
                     && pt_poly_dist(path[1], &p.poly) <= 0.015
+                    && !end_touches_other_path(path[0])
                     && !net_vpts.iter().any(|&vp| dist(path[1], vp) < 0.045)
                     && !net_pads_on_layer
                         .iter()
@@ -238,13 +251,63 @@ pub fn routes_to_segments(
                         }
                     }
                 }
+                Some(p.id)
             };
 
-            normalize_pad_end(&mut pts);
+            let start_pad = normalize_pad_end(&mut pts, None);
             pts.reverse();
-            normalize_pad_end(&mut pts);
+            let _end_pad = normalize_pad_end(&mut pts, start_pad);
             pts.reverse();
             pts.dedup_by(|a, b| dist(*a, *b) <= 1e-4);
+
+            for &p in &net_pads_on_layer {
+                if pts.iter().all(|&q| dist(q, p.center) >= 0.04) && pts.len() >= 2 {
+                    let mut best_idx = None;
+                    let mut best_d = gp.width * 0.5 + 0.02;
+                    let mut best_proj = Pt::new(0.0, 0.0);
+                    for (si, w) in pts.windows(2).enumerate() {
+                        let d_seg = seg_poly_dist(w[0], w[1], &p.poly);
+                        if d_seg <= best_d {
+                            let dx = w[1].x - w[0].x;
+                            let dy = w[1].y - w[0].y;
+                            let l2 = dx * dx + dy * dy;
+                            let t = if l2 > 1e-8 {
+                                (((p.center.x - w[0].x) * dx + (p.center.y - w[0].y) * dy) / l2).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let pr = Pt::new(round4(w[0].x + dx * t), round4(w[0].y + dy * t));
+                            if pt_poly_dist(pr, &p.poly) <= gp.width * 0.5 + 0.02 {
+                                best_d = d_seg;
+                                best_idx = Some(si);
+                                best_proj = pr;
+                            }
+                        }
+                    }
+                    if let Some(si) = best_idx {
+                        if dist(best_proj, pts[si]) > 0.02 && dist(best_proj, pts[si + 1]) > 0.02 {
+                            pts.insert(si + 1, best_proj);
+                        }
+                        let a = snap_pt(best_proj);
+                        let b = Pt::new(round4(p.center.x), round4(p.center.y));
+                        if dist(a, b) > 1e-4 {
+                            let ka = pkey(a);
+                            let kb = pkey(b);
+                            let edge = if ka <= kb { (ka, kb) } else { (kb, ka) };
+                            if seen_seg.insert((r.net_id, gp.layer, edge.0, edge.1)) {
+                                segs.push(Seg {
+                                    net_id: r.net_id,
+                                    layer: gp.layer,
+                                    width: gp.width,
+                                    a,
+                                    b,
+                                    fixed: false,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
 
             for w in pts.windows(2) {
                 let a = snap_pt(w[0]);
@@ -676,11 +739,14 @@ pub fn tidy_segments(
                 if net_vias.iter().any(|&vp| dist(p, vp) < 0.035) {
                     return true;
                 }
+                let o0 = if pkey(s0.a) == k { s0.b } else { s0.a };
+                let o1 = if pkey(s1.a) == k { s1.b } else { s1.a };
                 if net_pad_objs.iter().any(|pad| {
                     dist(p, pad.center) < 0.035
-                        || ((pad.is_thermal_ep
-                            || (pad.bbox.x1 - pad.bbox.x0).min(pad.bbox.y1 - pad.bbox.y0) > 2.0)
-                            && pt_poly_dist(p, &pad.poly) < w * 0.5 + 0.01)
+                        || (pt_poly_dist(p, &pad.poly) <= w * 0.5 + 0.02
+                            && (pad.is_thermal_ep
+                                || (pad.bbox.x1 - pad.bbox.x0).min(pad.bbox.y1 - pad.bbox.y0) > 2.0
+                                || (dist(o0, pad.center) >= 0.04 && dist(o1, pad.center) >= 0.04)))
                         || (pad_elongation(pad).is_some()
                             && in_poly(p, &pad.poly)
                             && dist(p, pad.center) >= 0.18
@@ -748,9 +814,9 @@ pub fn tidy_segments(
                 // Skip runs wholly within one pad or threading through an intermediate own pad
                 if net_pads.iter().any(|poly| {
                     (in_poly(pts[0], poly) && in_poly(pts[n], poly))
-                        || (!in_poly(pts[0], poly)
-                            && !in_poly(pts[n], poly)
-                            && (1..n).any(|k| in_poly(pts[k], poly)))
+                        || (pt_poly_dist(pts[0], poly) > w * 0.5 + 0.02
+                            && pt_poly_dist(pts[n], poly) > w * 0.5 + 0.02
+                            && (1..n).any(|k| pt_poly_dist(pts[k], poly) <= w * 0.5 + 0.02))
                 }) {
                     continue;
                 }

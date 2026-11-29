@@ -528,7 +528,7 @@ impl RoutingGrid {
                         .iter()
                         .map(|poly| pt_poly_signed_dist(p, poly))
                         .fold(f64::NEG_INFINITY, f64::max);
-                    if agnd_sd >= 0.28 {
+                    if agnd_sd >= 0.28 && x >= board.afe_cutout_x.1 {
                         base_fl |= FLG_VALID_AGND_VIA;
                     } else if gnd_sd >= 0.28 && agnd_sd <= -0.66 {
                         base_fl |= FLG_VALID_GND_VIA;

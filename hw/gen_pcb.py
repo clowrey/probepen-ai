@@ -745,9 +745,19 @@ def build() -> pcbnew.BOARD:
         ]
 
     inner_layers = [pcbnew.In1_Cu, pcbnew.In2_Cu]
+    afe_ko_poly = [
+        (AFE_X0, AFE_Y0),
+        (AFE_X1, AFE_Y0),
+        (AFE_X1, -1.50),
+        (1.40, -1.50),
+        (1.40, 1.50),
+        (AFE_X1, 1.50),
+        (AFE_X1, AFE_Y1),
+        (AFE_X0, AFE_Y1),
+    ]
     afe_ko = zone(
         board, None, inner_layers,
-        [(AFE_X0, AFE_Y0), (AFE_X1, AFE_Y0), (AFE_X1, AFE_Y1), (AFE_X0, AFE_Y1)],
+        afe_ko_poly,
         rule_area=True, name="AFE high-Z keepout",
     )
     afe_ko.SetDoNotAllowTracks(True)                 # no inner-layer jumpers under the probe pads and dividers
@@ -790,9 +800,9 @@ def build() -> pcbnew.BOARD:
     taper_top = [(round(x, 4), round(-half_width_at(x, margin=inset), 4)) for x in taper_xs]
     taper_bot = [(round(x, 4), round(half_width_at(x, margin=inset), 4)) for x in reversed(taper_xs)]
 
-    # No copper is poured nose-side of the input dividers (x < AFE_X1) on any layer: the probe pads and the
-    # 1 Mohm nodes see no plane, and no ring of ground is left around the nose. AGND reaches the centre
-    # terminal pad by one wide track down the middle.
+    # CH1/CH2 probe pads and 1 Mohm dividers see no inner plane, while a center AGND tongue
+    # (y=-1.40..+1.40 under J5.2, tapering to -1.15..+1.15 between dividers) connects J5.2's
+    # 12 PTH barrels solidly to the main AGND planes.
     body_xs = [AFE_X1 + (TX1 - AFE_X1) * k / 4.0 for k in range(5)]
     body_top = [(round(x, 4), round(-half_width_at(x, margin=inset), 4)) for x in body_xs]
     body_bot = [(round(x, 4), round(half_width_at(x, margin=inset), 4)) for x in reversed(body_xs)]
@@ -814,6 +824,18 @@ def build() -> pcbnew.BOARD:
         (ISL_NOTCH_X, round(-HW_Y + inset, 4)), (ISL_NOTCH_X, ISL_NOTCH_Y), (isl_x1, ISL_NOTCH_Y),
         (isl_x1, isl_y1), (31.0, isl_y1), (31.0, round(HW_Y - inset, 4)),
         *body_bot,
+        # Center AGND tongue under J5.2 (all 12 PTH barrels) back to main AGND planes
+        (AFE_X1, 1.15), (17.45, 1.15), (17.20, 1.40), (1.40, 1.40),
+        (1.40, -1.40), (17.20, -1.40), (17.45, -1.15), (AFE_X1, -1.15),
+    ]
+    island_b = [
+        *body_top,
+        (ISL_NOTCH_X, round(-HW_Y + inset, 4)), (ISL_NOTCH_X, ISL_NOTCH_Y), (isl_x1, ISL_NOTCH_Y),
+        (isl_x1, isl_y1), (31.0, isl_y1), (31.0, round(HW_Y - inset, 4)),
+        *body_bot,
+        # Center AGND tongue on B.Cu starting at J5.2's B.Cu pad (x=4.20), clear of LED1/LED2 at x=2.20
+        (AFE_X1, 1.15), (17.45, 1.15), (17.20, 1.40), (4.20, 1.40),
+        (4.20, -1.40), (17.20, -1.40), (17.45, -1.15), (AFE_X1, -1.15),
     ]
     zone(board, nets["AGND"], [pcbnew.In1_Cu], island, priority=1, clearance=0.40, name="In1 AGND", min_thickness=0.14)
     # In2.Cu is ground as well (GND, AGND under the front end), with the supply rails of hw/rails.py drawn on it as tracks (hw/route.py)
@@ -822,9 +844,10 @@ def build() -> pcbnew.BOARD:
     bx0, by0, bx1, by1 = rails.B_POUR_3V3
     zone(board, nets["+3V3_DIG"], [pcbnew.B_Cu], [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1)], priority=5,
          clearance=0.2, name="B +3V3_DIG under MCU", min_thickness=0.15)
-    for layer, tag in ((pcbnew.F_Cu, "F"), (pcbnew.B_Cu, "B")):
-        zone(board, nets["GND"], [layer], gnd_in1_poly, priority=0, clearance=0.20, name=f"{tag} GND pour", min_thickness=0.15)
-        zone(board, nets["AGND"], [layer], island, priority=1, clearance=0.25, name=f"{tag} AGND pour", min_thickness=0.15)
+    zone(board, nets["GND"], [pcbnew.F_Cu], gnd_in1_poly, priority=0, clearance=0.20, name="F GND pour", min_thickness=0.15)
+    zone(board, nets["AGND"], [pcbnew.F_Cu], island, priority=1, clearance=0.25, name="F AGND pour", min_thickness=0.15)
+    zone(board, nets["GND"], [pcbnew.B_Cu], gnd_in1_poly, priority=0, clearance=0.20, name="B GND pour", min_thickness=0.15)
+    zone(board, nets["AGND"], [pcbnew.B_Cu], island_b, priority=1, clearance=0.25, name="B AGND pour", min_thickness=0.15)
 
     # ---- Core regulator copper copied from CellKeeper: local pours, +1V1 inside the pad ring, cut-outs ----
     def rel(pts):

@@ -1448,9 +1448,9 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
             let start_dp = u1_dp.center;
             let start_dm = u1_dm.center;
             let split_cands = [
-                Pt::new(98.60, 0.55),
-                Pt::new(98.75, 0.55),
-                Pt::new(98.45, 0.55),
+                Pt::new(98.60, 0.575),
+                Pt::new(98.75, 0.575),
+                Pt::new(98.45, 0.575),
             ];
             let mut routed_pair1: Option<(Vec<Seg>, Vec<ArcSeg>, Vec<Seg>, Vec<ArcSeg>)> = None;
             'pair1_spline: for &x0 in &[94.55, 94.58, 94.62, 94.66] {
@@ -1477,7 +1477,7 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                     continue;
                 }
                 for &x1 in &[97.20, 96.80, 97.60, 98.00, 96.40] {
-                    let y1 = 0.55;
+                    let y1 = 0.575;
                     for &split_f in &[0.25, 0.22, 0.30, 0.18, 0.15, 0.12] {
                         let Some((s_dp_arcs, s_dm_arcs, g_dp, g_dm)) =
                             coupled_s_curve_biarc_split(dp_id, dm_id, p0, Pt::new(x1, y1), hp, w, split_f)

@@ -143,6 +143,9 @@ pub fn stitch_pour_islands(
                 }
 
                 let pt = Pt::new(wx(ix), wy(iy));
+                if pt.x < board.afe_cutout_x.1 {
+                    continue;
+                }
                 if outer_no_pour_bboxes
                     .iter()
                     .any(|bb| pt.x >= bb.x0 && pt.x <= bb.x1 && pt.y >= bb.y0 && pt.y <= bb.y1)

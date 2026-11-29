@@ -762,6 +762,22 @@ pub fn parse_kicad_pcb(path: &Path) -> Result<BoardModel, String> {
         });
     }
 
+    // Canonicalize pad ordering so KiCad's random-UUID footprint dump order never shifts cluster anchors
+    pads.sort_by(|a, b| {
+        a.ref_name
+            .cmp(&b.ref_name)
+            .then_with(|| a.pad_num.cmp(&b.pad_num))
+            .then_with(|| a.layer.cmp(&b.layer))
+            .then_with(|| ((a.center.x * 1000.0).round() as i64).cmp(&((b.center.x * 1000.0).round() as i64)))
+            .then_with(|| ((a.center.y * 1000.0).round() as i64).cmp(&((b.center.y * 1000.0).round() as i64)))
+    });
+    for n in &mut nets {
+        n.pad_ids.clear();
+    }
+    for (pid, p) in pads.iter().enumerate() {
+        nets[p.net_id].pad_ids.push(pid);
+    }
+
     let mut pad_grid = [
         SpatialGrid::new(1.0),
         SpatialGrid::new(1.0),

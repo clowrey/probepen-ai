@@ -610,6 +610,7 @@ struct SearchOpts<'a> {
     plane_flag: u16,
     allow_target_cells: bool,
     ignore_peer_occ: bool,
+    forbid_j5_corridor: bool,
     max_expansions: usize,
 }
 
@@ -887,6 +888,13 @@ fn run_astar(
             }
             let nx = nx_i as usize;
             let ny = ny_i as usize;
+            if opts.forbid_j5_corridor {
+                let fx = wx(nx);
+                let fy = wy(ny);
+                if fx >= 3.4 && fx <= 17.8 && fy.abs() <= 1.85 {
+                    continue;
+                }
+            }
             let nc = cidx(nx, ny);
             let nli = lidx(layer, nc);
             if scratch.closed_gen[nli] == gid {
@@ -1291,7 +1299,10 @@ fn route_single_task_impl(
             }
         }
         let mut todo: Vec<&Cluster> = task.clusters.iter().filter(|c| !c.has_inner_plane_tap).collect();
-        todo.sort_by_key(|c| (c.on_nose, c.id));
+        todo.sort_by_key(|c| {
+            let is_led2 = c.pad_ids.iter().any(|&pid| board.pads[pid].ref_name == "LED2");
+            (c.on_nose, is_led2, c.id)
+        });
         let mut todo_anchors: Vec<Vec<(usize, usize, usize)>> = Vec::with_capacity(todo.len());
         let mut all_pad_anchors: Vec<(usize, usize, usize)> = Vec::new();
         for cl in &todo {
@@ -1303,6 +1314,8 @@ fn route_single_task_impl(
 
         let mut ground_subs: Vec<GroundTapSub> = Vec::with_capacity(todo.len());
         for (cl, starts) in todo.into_iter().zip(todo_anchors.into_iter()) {
+            let is_nose_led = net.name == "AGND"
+                && cl.pad_ids.iter().any(|&pid| matches!(board.pads[pid].ref_name.as_str(), "LED1" | "LED2"));
             if starts.is_empty() {
                 if !ignore_peer_occ && pres_factor < 0.9 {
                     if let Some(&pid) = cl.pad_ids.first() {
@@ -1363,6 +1376,7 @@ fn route_single_task_impl(
                 plane_flag,
                 allow_target_cells: !near_targets.is_empty(),
                 ignore_peer_occ,
+                forbid_j5_corridor: is_nose_led,
                 max_expansions: 250_000,
             };
 
@@ -1564,6 +1578,7 @@ fn route_single_task_impl(
             plane_flag: 0,
             allow_target_cells: true,
             ignore_peer_occ,
+            forbid_j5_corridor: false,
             max_expansions: 500_000,
         };
 
@@ -1730,7 +1745,10 @@ fn reroute_dirty_ground_taps(
         .iter()
         .filter(|c| !c.has_inner_plane_tap && !clean_ids.contains(&c.id))
         .collect();
-    todo.sort_by_key(|c| (c.on_nose, c.id));
+    todo.sort_by_key(|c| {
+        let is_led2 = c.pad_ids.iter().any(|&pid| board.pads[pid].ref_name == "LED2");
+        (c.on_nose, is_led2, c.id)
+    });
     let mut todo_anchors: Vec<Vec<(usize, usize, usize)>> = Vec::with_capacity(todo.len());
     let mut all_pad_anchors: Vec<(usize, usize, usize)> = Vec::new();
     for cl in &todo {
@@ -1746,6 +1764,8 @@ fn reroute_dirty_ground_taps(
     let mut ground_subs = clean_subs;
 
     for (cl, starts) in todo.into_iter().zip(todo_anchors.into_iter()) {
+        let is_nose_led = net.name == "AGND"
+            && cl.pad_ids.iter().any(|&pid| matches!(board.pads[pid].ref_name.as_str(), "LED1" | "LED2"));
         if starts.is_empty() {
             ground_subs.push(GroundTapSub {
                 cl_idx: cl.id,
@@ -1791,6 +1811,7 @@ fn reroute_dirty_ground_taps(
             plane_flag,
             allow_target_cells: !near_targets.is_empty(),
             ignore_peer_occ: false,
+            forbid_j5_corridor: is_nose_led,
             max_expansions: 250_000,
         };
         let res = run_astar(board, grid, plan, scratch, net_id, &starts, &near_targets, &opts).or_else(|| {
@@ -2268,18 +2289,19 @@ pub fn solve_board(
                 deadlock_rip_nets = actually_shared_nets.clone();
                 let mut decayed = HashSet::new();
                 for &li in &shared_cells {
-                    let lay = li / NCELLS;
                     let c = li % NCELLS;
                     let cx = (c % GW) as isize;
                     let cy = (c / GW) as isize;
-                    for dy in -14isize..=14 {
-                        for dx in -14isize..=14 {
-                            let nx = cx + dx;
-                            let ny = cy + dy;
-                            if nx >= 0 && nx < GW as isize && ny >= 0 && ny < GH as isize {
-                                let nli = lidx(lay, cidx(nx as usize, ny as usize));
-                                if decayed.insert(nli) {
-                                    grid.hist[nli] *= 0.25;
+                    for &dlay in &[LAYER_F, LAYER_B] {
+                        for dy in -14isize..=14 {
+                            for dx in -14isize..=14 {
+                                let nx = cx + dx;
+                                let ny = cy + dy;
+                                if nx >= 0 && nx < GW as isize && ny >= 0 && ny < GH as isize {
+                                    let nli = lidx(dlay, cidx(nx as usize, ny as usize));
+                                    if decayed.insert(nli) {
+                                        grid.hist[nli] *= 0.25;
+                                    }
                                 }
                             }
                         }
@@ -2387,7 +2409,7 @@ pub fn solve_board(
             planar_seq_list.sort_by_key(|&ti| {
                 let n = &board.nets[tasks[ti].net_id];
                 let k = phase0_key(n);
-                if iter % 4 == 3 && deadlock_rip_nets.is_empty() {
+                if iter % 4 == 3 && deadlock_rip_nets.is_empty() && n.role != NetRole::AdcBus {
                     (k.0, -k.1, k.2)
                 } else {
                     k
@@ -2395,7 +2417,9 @@ pub fn solve_board(
             });
             if !deadlock_rip_nets.is_empty() {
                 for &ti in &planar_seq_list {
-                    if deadlock_rip_nets.contains(&tasks[ti].net_id) {
+                    if board.nets[tasks[ti].net_id].role == NetRole::AdcBus
+                        || deadlock_rip_nets.contains(&tasks[ti].net_id)
+                    {
                         if let Some(old) = routes[ti].take() {
                             rip_up_route(grid, &old);
                         }
@@ -2534,6 +2558,19 @@ pub fn solve_board(
                 }
                 if !placed {
                     color_batches.push((tm, vec![ti]));
+                }
+            }
+
+            if !deadlock_rip_nets.is_empty() {
+                for &ti in &parallel_list {
+                    if deadlock_rip_nets.contains(&tasks[ti].net_id) {
+                        if let Some(old) = routes[ti].take() {
+                            rip_up_route(grid, &old);
+                        }
+                    }
+                }
+                if (iter / 4) % 2 == 1 {
+                    color_batches.reverse();
                 }
             }
 
