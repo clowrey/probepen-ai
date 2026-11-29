@@ -99,56 +99,105 @@ Expected: about 50–60 MHz −3 dB, flat to about 30 MHz on the ±5 V range: Ha
 For 2-channel 125 MS/s, content between 62.5 MHz and the roll-off aliases; the
 Hantek and FNIRSI accept that too.
 
-### 5.2 More ranges: FNIRSI-style parallel taps + gain in both stages
+### 5.2 More ranges at no added cost: one switched divider leg + a gain step in U3
 
-Three dividers, always connected, each to its own tap with the same 0.978 V bias
-(so 0 V at the tip is mid-scale on every tap), about 3 MΩ each so the input stays
-about 1 MΩ. A switch at each tap connects one tap to U3:
+(Revised after a cost/space review. The first draft proposed three FNIRSI-style
+parallel taps; that needs 3 switches per channel and 12 control lines, the board has
+9 free GPIOs, and the most sensitive tap pushed the tip capacitance to ~20–25 pF.)
 
-| Tap | Ratio | Tip window (U3 input 0.05–2.2 V) | Top / bottom compensation |
-|---|---|---|---|
-| T1 (existing) | 1/28.8 | −27 … +35 V | as now (fit CT1) |
-| T2 (new) | ~1/5.8 | −5.4 … +7.1 V | ~2 pF / ~10 pF |
-| T3 (new) | ~1/1.45 | −1.35 … +1.8 V | ≥10 pF / ~4.5 pF + strays: needs a larger top C so strays don't dominate (input C on this tap ~10–15 pF, still well under a ×1 probe's 50+ pF) |
+**Divider: switch the foot of the existing leg.** Keep R1+R2 (940 kΩ) and give the
+divider node two bottom legs, each a single resistor (+ its compensation cap) to
+**REF_MID** (0.978 V, the same pivot U4 uses, so 0 V at the tip stays mid-scale):
 
-Gain: give U3 a switchable ×1/×3 (non-inverting about REF_MID, one switch in its
-feedback) and keep U4's ×2.94/×0.538. The ADC sees 128 mV/div (1.024 V over 8 div):
+- Leg C, always connected: ~**495 kΩ** ∥ C_C → ratio **÷2.9** on its own.
+- Leg A, through a switch to REF_MID: ~**34 kΩ** ∥ C_A (the existing ÷28.8 leg) →
+  with the switch on, A ∥ C gives **÷28.8** (tune A for the exact ratio).
+
+One switch half per channel. It sits at the low-impedance end of leg A (REF_MID when
+on), so its on-resistance (6–9 Ω against 34 kΩ) and its on-resistance flatness don't
+matter. The input is ≥974 kΩ in both states (≈1.44 MΩ on ÷2.9). This replaces the
+R3U/R3 pair (bias from +3V0_REF and AGND) with a single resistor per leg to REF_MID.
+
+**Gain: make U3 a switchable ×1/×3** (non-inverting about REF_MID): Rf from OUT to −IN,
+Rg from −IN through the second switch half to REF_MID. Switch off: follower; on:
+1 + Rf/Rg. Keep Rf small (~330 Ω, Rg ~165 Ω) so the switch's 3.5–6 pF at −IN doesn't
+eat phase margin; check in SPICE. U4 keeps ×2.94 / ×0.538.
+
+The ADC sees 128 mV/div (1.024 V over 8 div):
 
 | Range | Tap × U3 × U4 | V/div at the tip | Tip FS (±4 div) |
 |---|---|---|---|
-| R1 | T3 × 3 × 2.94 | **21 mV** | ±85 mV |
-| R2 | T3 × 1 × 2.94 | 63 mV | ±0.25 V |
-| R3 | T2 × 1 × 2.94 | 0.25 V | ±1.0 V |
-| R4 | T1 × 3 × 2.94 | 0.42 V | ±1.7 V |
-| R5 | T1 × 1 × 2.94 | 1.25 V | ±5 V |
-| R6 | T1 × 1 × 0.538 | 6.9 V | ±28 V |
+| R1 | ÷2.9 × 3 × 2.94 | **42 mV** | ±0.17 V |
+| R2 | ÷2.9 × 1 × 2.94 | 126 mV | ±0.5 V |
+| R3 | ÷28.8 × 3 × 2.94 | 0.42 V | ±1.7 V |
+| R4 | ÷2.9 × 1 × 0.538 | 0.69 V | ±2.8 V |
+| R5 | ÷28.8 × 1 × 2.94 | 1.25 V | ±5 V |
+| R6 | ÷28.8 × 1 × 0.538 | 6.9 V | ±28 V |
 
-Six hardware ranges (now two), most sensitive 21 mV/div (now 1.25 V/div); 1-2-5
-steps in between by digital zoom of up to about 2.5×, as the Hantek does at 10 mV/div.
-Bandwidth on R1: noise gains 3 and 3.94 → about 80 and 63 MHz per stage → about 50 MHz
-before the ADC RC: no worse than the other ranges.
+Six hardware ranges (now two); 1-2-5 steps in between by up to ~3× digital zoom.
+The ÷2.9 tap's window (U3 input 0.05–2.2 V) is −2.7 … +3.5 V at the tip: all of 3.3 V
+logic on the sensitive tap, a good fit for a pen.
 
-Ratios and values above are starting points; settle them with a SPICE run and the
-bench check in section 6.
+**Why ÷2.9 and not ÷1.45 (21 mV/div).** Compensation sets the tip capacitance: the top
+cap must be (R_bottom / R_top) × the stray capacitance on the divider node (U3 input,
+BAV199, switch, traces: ~8–10 pF). ÷2.9 needs a top cap of ~0.53 × 10 pF ≈ **5 pF**;
+÷1.45 needs ~2.2 × 10 pF ≈ **22 pF**, which loads fast logic nodes like a ×1 probe.
+With the larger top cap, leg A's compensation cap becomes ~5 pF × 27.8 ≈ 150 pF
+(switched with leg A). If 21 mV/div matters more than tip loading, change leg C to
+~2.1 MΩ and accept the ~22 pF.
 
-### 5.3 Which switch: CMOS, PhotoMOS, or phototransistor optos
+Noise is not a limit on R1: op-amp 8 nV/√Hz over 50 MHz ≈ 57 µV, ×2.9 ≈ 0.17 mV at the
+tip, against 1.3 mV per ADC count on that range; the divider's kT/C noise is tens of µV.
 
-| Option | Fit | Notes |
-|---|---|---|
-| **74LVC2G66** (already on the board) | **good** at tap nodes and in feedback | Taps sit at 0.05–2.2 V, inside the 3.3 V rails and behind the BAV199 clamp, so a CMOS switch is safe there. 6 Ω on. **No new part type** (one more package per channel). Its off/on capacitance (a few pF) must be included in each tap's compensation; calibrate in the on state |
-| **PhotoMOS / OptoMOS** (DS213: CPC1017N; FNIRSI: KAQY214; Hantek: AQY280) | good, best where the switch must see the tip voltage or needs isolation | e.g. SUPSiC **GAQY221S** (LCSC C7435105, ~$0.27 @1k, AQY221-type low C×R, ~1 pF off, 40 V), TLP172AM (C2152276, ~$0.40), AQY210SX (C126989, ~$0.58, 25 Ω, 1 µA leak), GAQY210S (C7435113). All **SMT Extended** on JLC; none is Basic. LED 2–5 mA each from a GPIO. Lower capacitance than the CMOS switch, so the better choice for the high-impedance T3 tap; and the only sensible way to add an **AC-coupling bypass** (FNIRSI method: PhotoMOS across a series cap) |
-| **Phototransistor optos** (EL357N, PC817/EL817: cheap) | **not in the signal path** | one-directional (only conducts one polarity), 0.1–0.2 V saturation offset, on-resistance that varies with current (distortion), dark current and capacitance that drift with temperature. Fine for driving logic, not for switching a measured signal. None of the five scopes uses them in the input |
+Cost: per channel one 74LVC2G66 (both halves used) and about five 0402 passives,
+minus the R3U/R3 pair. GPIOs: 2 per channel, 4 new (9 free). No new part types.
 
-Recommendation: 74LVC2G66 for tap selection and the U3 gain switch (zero new part
-types), or one PhotoMOS type (GAQY221S) for all switches if T3's capacitance turns
-out to matter. That adds one Extended part, and could replace the 74LVC2G66 entirely
-so the Extended count doesn't grow. Either way the input impedance stays about 1 MΩ:
-a scope input should stay high-impedance; what the switch choice changes is the
-input *capacitance* (lower with PhotoMOS).
+### 5.3 Switch choice: 74LVC2G66 against PhotoMOS
 
-Control lines: 3 taps + 1 (U3) + 2 (U4) = 6 per channel, 12 total. If GPIOs run out, a
-74HC595 shift register (as in the Hantek) drives them from 3 pins; it is a common
-JLC part (check its Basic status when choosing).
+For the 4 new switches (2 per channel), from datasheets (TI SN74LVC2G66, Panasonic
+PhotoMOS RF catalog ASCTB469E) and LCSC prices on 2026-11-28:
+
+| | **74LVC2G66** (already used, U6) | **AQY221N2S** (genuine low-C PhotoMOS) | **GAQY221S** (SUPSiC, cheap) |
+|---|---|---|---|
+| LCSC | C282354 (DP, TSSOP-8); C548672 (GT, XSON8) | C425153 (198 in stock) | C7435105 |
+| Price, 1k | $0.13 per package (2 switches) | $2.62 each ($4.04 at 1) | $0.26 each |
+| Added cost per board | **≈ $0.26** (2 packages) | **≈ $10.50** (4 relays) + 4 resistors | ≈ $1.05 + 4 resistors |
+| New JLC part type | **none** | 1 Extended (+$3 per order) | 1 Extended |
+| Board area for 4 switches | **≈ 30 mm²** (2 × TSSOP-8 4.9 × 3.0); ≈ 4 mm² as XSON8 GT (1.95 × 1.0) | ≈ 125 mm² (4 × SOP-4, ~7 × 4.4 with leads) + LED resistors | same as AQY221N2S |
+| Control | CMOS input, ~0 mA | LED, **5 mA minimum recommended** each (up to 20 mA lit) | LED, 7 mA each |
+| On-resistance | 6–9 Ω (3 V) | 9.5 Ω typ, 12.5 Ω max | ~2 Ω (listing; datasheet not readable) |
+| Off capacitance | 3.5 pF (6 pF on) | **1.0 pF** typ, 1.5 pF max | probably ~13 pF: a 2 Ω part matches the low-Ron AQY221**R2S** (13 pF), not the N2S |
+| Off leakage | ≤0.1 µA max at 25 °C, ≤1 µA hot (typically pA) | **10 pA typ**, 10 nA max | not stated |
+| Signal range | must stay within 0–3.3 V (true here, behind the BAV199 clamp, at REF_MID or the U3 −IN node) | ±40 V, isolated | ±40 V |
+| Switching time | ns | 0.03 ms typ, 0.5 ms max | ~50 µs |
+| Tip capacitance on ÷2.9 | ~5 pF | ~4 pF | worse than the CMOS switch |
+
+**Verdict: the 74LVC2G66.** About 40× cheaper per board than the genuine low-C
+PhotoMOS, about a quarter of the area, no LED current, no new part type. The PhotoMOS's
+advantages (1 pF, 10 pA) save only about 1 pF of tip capacitance in this layout, because the
+switches sit at REF_MID and in U3's feedback, not on the high-impedance node. The cheap
+clone is the low-on-resistance variant, so it doesn't even win on capacitance.
+
+Where PhotoMOS would earn its place: an **AC-coupling bypass** at the tip (FNIRSI's
+KAQY214 method; it sees the full input voltage, which a CMOS switch can't), or a
+**÷1 range** that bypasses the 940 kΩ. Neither is needed for the ranges above.
+
+**Phototransistor optos** (EL357N, PC817/EL817, cheap) are out for the signal path:
+they conduct one polarity only, add a 0.1–0.2 V saturation offset, and have an
+on-resistance that varies with current and leakage/capacitance that drift with
+temperature. None of the five scopes uses them in the input; the opto parts in the
+Hantek, OWON and ET829 isolate the multimeter.
+
+**Leakage to check on the first board:** in the ÷2.9 state the switch at leg A's foot
+is off, and its leakage flows through leg A into the divider node (Thevenin ≈ 330 kΩ).
+At the datasheet maximum (0.1 µA) that is 33 mV at the node (≈2 divisions at
+42 mV/div); typical CMOS leakage of tens of pA gives µV. Calibrate the offset per
+range with the tip grounded, and measure drift warm/cold. Fallback if it drifts:
+an AQY221N2S at leg A's foot only (2 per board).
+
+**Smaller footprint option:** move U6 and the two new switches to the XSON8 package
+(74LVC2G66GT, C548672, 1.95 × 1.0 mm, $0.12): still one part type, about 7× less area,
+but needs JLC assembly (not hand-solderable).
 
 ### 5.4 Variable offset
 
