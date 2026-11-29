@@ -226,6 +226,30 @@ caps; set them with a 1 kHz square wave. Residual error per range can also be
 corrected digitally (a short FIR per range from a measured step), since the
 response is fixed per tap.
 
+## 5.7 ADC quality measured on the Hantek (overclocked AD9288-40)
+
+SDG2042X 1.4 Vpp sine, sine fits; "per converter" = even/odd samples.
+
+| Clock per converter | ENOB (1–20 MHz in) | ENOB at 40 MHz | per converter | offset mismatch |
+|---|---|---|---|---|
+| 50 MHz (100 MS/s) | 5.9–6.1 | — | 6.0–6.2 | 0.2 counts |
+| 100 MHz (200 MS/s) | 4.4–4.5 | 4.5 | 5.2–6.1 | **4 counts (Hantek doesn't calibrate this mode)** |
+| 125 MHz (250 MS/s) | 5.5–5.6 | 4.9 | 5.4 / 5.9 | 0.4 counts |
+
+What it means for the pen:
+
+- **125 MHz works but costs ~0.2–0.7 bit**, unevenly: one converter degrades more (lower
+  ENOB, worse DNL). The -80 grade here should do better than Hantek's -40; measure it.
+- **Calibrate the offset between converters for every clock setting.** It is the only
+  mismatch that matters: 4 counts costs ~1.1 bit (Hantek's 200 MS/s mode); 0.4 counts
+  is harmless. Gain mismatch (0.1–0.6 %) and timing skew (~10 ps) are negligible at 8 bits,
+  as long as the two clocks are 180° apart to within ~50 ps.
+- **Encode clock jitter target ≲ 50 ps rms** to stay at Hantek level at 30–40 MHz
+  (Hantek: ≤ 46–88 ps, upper bound). Measure the RP2354 PIO clock with the same test.
+- **Noise floor ~1 count rms** sets ~6 ENOB in the Hantek; aim for the same in section 5.2.
+- Keep raw codes: the Hantek rescales samples digitally (≈13/12), leaving every 12th code
+  empty. Apply gain calibration in the display/maths, not to the stored samples.
+
 ## 6. Bench check on the first board
 
 The same tests run on the Hantek (scripts drive the SDG2042X over LAN):
