@@ -72,6 +72,13 @@ pub fn stitch_pour_islands(
         (is_outer, std::cmp::Reverse(isl_cells[i].len()))
     });
 
+    let outer_no_pour_bboxes: Vec<crate::geom::BBox> = board
+        .areas
+        .iter()
+        .filter(|a| a.no_pour && (a.layers[LAYER_F] || a.layers[LAYER_B]))
+        .flat_map(|a| a.polys.iter().map(|poly| crate::geom::BBox::from_pts(poly)))
+        .collect();
+
     let mut added = 0usize;
     for ii in order {
         let nid = filled.island_nets[ii];
@@ -136,6 +143,12 @@ pub fn stitch_pour_islands(
                 }
 
                 let pt = Pt::new(wx(ix), wy(iy));
+                if outer_no_pour_bboxes
+                    .iter()
+                    .any(|bb| pt.x >= bb.x0 && pt.x <= bb.x1 && pt.y >= bb.y0 && pt.y <= bb.y1)
+                {
+                    continue;
+                }
                 // Strict no via in SMD pad bbox +/- 0.06 mm
                 if smd_pads.iter().any(|p| {
                     pt.x >= p.bbox.x0 - 0.06
