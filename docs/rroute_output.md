@@ -4,7 +4,7 @@ This summary documents the pure-Rust + RTX 5070 Ti CUDA routing pipeline in [`hw
 
 ## Rendered Vector Layer Views (SVG)
 
-Pure vector SVGs generated directly from board coordinates (`PCB_ARC`, visibility-tightened segments, polygonal pads, vias, holes, and vectorized `In1.Cu`/`In2.Cu` pours/Voronoi polygons with `evenodd` clearance cutouts) — **2.0 MB** (`board_layers.svg`, vs 11 MB PNG) and **932 KB** (`layer_detail.svg`, vs 15 MB PNG).
+Pure vector SVGs generated directly from board coordinates (`PCB_ARC`, visibility-tightened segments, polygonal pads, vias, holes, and vectorized `In1.Cu`/`In2.Cu` pours/Voronoi polygons with `evenodd` clearance cutouts) — **2.0 MB** (`board_layers.svg`, vs 11 MB PNG) and **983 KB** (`layer_detail.svg`, vs 15 MB PNG).
 
 ### Full 4-Layer Vertical Stack & Composite
 
@@ -24,38 +24,41 @@ Pure vector SVGs generated directly from board coordinates (`PCB_ARC`, visibilit
 - **Design & Routing Rules**: [`docs/ROUTING_GUIDE.md`](ROUTING_GUIDE.md) (§7b)
 
 ### Key Highlights
-- **GPU-guided parallel solver**: 4-layer `JFA²` Euclidean Distance Transform + wavefront guidance (`guide_corridors_gpu`), `80×80` tile-bitmask parallel Rayon coloring, thread-local `AstarScratch` pooling, `O(1)` via checks, incremental `GroundTapSub` plane taps, and ordered sequential `AdcBus` planar river routing (12 PathFinder iterations, ~34.4s solve).
-- **TopoR visibility string-tightening & circular arcs**: Multi-scale (`stride` `16 → 1`) GPU relaxation + any-angle shortest-path visibility tightening (`visibility_tighten`) and binary-searched sweeping `PCB_ARC` fillets (`220` arcs, `210.8 ms`).
-- **Consolidated GPU Voronoi power ribbons**: Smooth variable-width `In2.Cu` polygons for `+5V_VBUS`, `+3V3_DIG`, `+3V3_ANA`, and `+3V0_REF` flowing around vias and jumpers (`13` Voronoi zones, `1708.7 ms`).
-- **Exact DRC & Vector SVG + 4× SSAA Renderer**: Exact segment/arc (`pt_arc_dist` / `seg_arc_dist`) DRC checks across both `--drc-only` (`hw/routes.py`) and `--drc-pcb` (`hw/probepen_ai.kicad_pcb`, GPU and `--no-gpu`), native vector SVG exporter (`--render-svg` / `--detail-svg` / `--render-pcb`, ~93 ms), and 2×2 SSAA analytic pad/arc PNG renders (`317.6 ms`).
+- **GPU-guided parallel solver**: 4-layer `JFA²` Euclidean Distance Transform + wavefront guidance (`guide_corridors_gpu`), `80×80` tile-bitmask parallel Rayon coloring, thread-local `AstarScratch` pooling, `O(1)` via checks, incremental `GroundTapSub` plane taps, centerline-inset pad anchoring, and ordered sequential `AdcBus` planar river routing (20 PathFinder iterations, ~37.5s solve).
+- **TopoR visibility string-tightening & circular arcs**: Pad-center normalization along elongated pads, multi-scale (`stride` `16 → 1`) GPU relaxation + any-angle shortest-path visibility tightening (`visibility_tighten`) and binary-searched sweeping `PCB_ARC` fillets (`238` arcs, `221.5 ms`).
+- **Consolidated GPU Voronoi power ribbons**: Smooth variable-width `In2.Cu` polygons for `+5V_VBUS`, `+3V3_DIG`, `+3V3_ANA`, and `+3V0_REF` flowing around vias and jumpers (`15` Voronoi zones, `1933.9 ms`).
+- **Exact DRC & Vector SVG + 4× SSAA Renderer**: Exact segment/arc (`pt_arc_dist` / `seg_arc_dist`) DRC checks across both `--drc-only` (`hw/routes.py`) and `--drc-pcb` (`hw/probepen_ai.kicad_pcb`, GPU and `--no-gpu`), native vector SVG exporter (`--render-svg` / `--detail-svg` / `--render-pcb`, `95.7 ms`), and 2×2 SSAA analytic pad/arc PNG renders (`328.3 ms`).
 
 ## Verified `hw/tools/rroute/run.sh` Output
 
 ```text
 [rroute-gpu] active on NVIDIA GeForce RTX 5070 Ti
-[rroute] loaded 141 nets, 744 pads, 110 tasks, 4 corridors from blank board in 0.457s (parse 0.219s)
-[rroute-gpu] computed 108 net guide corridors (108 tight bboxes) in 681.1 ms
-[rroute] iter 0 done: shared_occ_hits=11740, incomplete=[]
-[rroute] iter 1: shared_cells=5876, dirty_nets=69, pres=1.02
-[rroute] iter 5: shared_cells=317, dirty_nets=15, pres=2.75
-[rroute] iter 10: shared_cells=299, dirty_nets=25, pres=9.44
-[rroute] converged cleanly at iteration 12
+[rroute] loaded 141 nets, 744 pads, 110 tasks, 4 corridors from blank board in 0.458s (parse 0.268s)
+[rroute-gpu] computed 108 net guide corridors (108 tight bboxes) in 699.1 ms
+[rroute] iter 0 done: shared_occ_hits=11222, incomplete=[]
+[rroute] iter 1: shared_cells=5617, dirty_nets=66, pres=1.02
+[rroute] iter 5: shared_cells=585, dirty_nets=35, pres=2.75
+[rroute] iter 10: shared_cells=40, dirty_nets=2, pres=9.44
+[rroute] iter 15: shared_cells=85, dirty_nets=2, pres=32.45
+[rroute] iter 18: shared_cells=39, dirty_nets=2, pres=68.06
+[rroute] iter 19: shared_cells=27, dirty_nets=2, pres=87.11
+[rroute] converged cleanly at iteration 20
 [rroute] pour check: B_+3V3_DIG_components=1, F_+1V1_CORE_components=1, ok=true
-[rroute] solve finished in 34.419s; incomplete (0): []
-[tidy] round 0: 99 runs straightened
-[tidy] round 1: 12 runs straightened
-[tidy] round 2: 1 runs straightened
-[tidy] round 3: 2 runs straightened
-[rroute-stitch] stitched 30 pour island vias in 287.0 ms
-[rroute-rubberband] 403 chains (gpu=true): 1299 segs, 220 TopoR arcs fitted in 210.8 ms
-[rroute-stitch] stitched 7 pour island vias in 203.1 ms
-[rroute-polygons] grew 13 GPU Voronoi power zones (rroute_rail_+5V_VBUS_1,rroute_rail_+3V3_DIG_1,rroute_rail_+3V3_DIG_2,rroute_rail_+3V3_DIG_3,rroute_rail_+3V3_DIG_4,rroute_rail_+3V3_DIG_5,rroute_rail_+3V3_DIG_6,rroute_rail_+3V3_DIG_7,rroute_rail_+3V3_DIG_8,rroute_rail_+3V3_DIG_9,rroute_rail_+3V3_ANA_1,rroute_rail_+3V3_ANA_2,rroute_rail_+3V0_REF_1, gpu=true) in 1708.7 ms
-[rroute] post-processed -> 1172 segs, 220 TopoR arcs, 339 vias, 13 Voronoi power_polys in 2.513s
-[rroute] Rust GPU KiCad-parity DRC (509.5 ms): 0 violations, 0 unconnected
-[rroute-render] rendered PNGs in 317.6 ms
-[rroute] total elapsed: 38.446s
-[rroute-drc] checked 1172 segs, 220 arcs, 339 vias, 13 power_polys in 522.4 ms (total 751.6 ms): violations=0, unconnected=0
-[rroute-drc-pcb] checked 1172 segs, 220 arcs, 339 vias, 13 power_polys in 526.8 ms (total 729.3 ms): violations=0, unconnected=0
-=== rroute pure-Rust + GPU pipeline finished in 40s ===
-[rroute-drc-pcb] checked 1172 segs, 220 arcs, 339 vias, 13 power_polys in 585.7 ms (total 602.2 ms): violations=0, unconnected=0
+[rroute] solve finished in 37.472s; incomplete (0): []
+[tidy] round 0: 154 runs straightened
+[tidy] round 1: 15 runs straightened
+[tidy] round 2: 0 runs straightened
+[rroute-rubberband] 317 chains (gpu=true): 1705 segs, 238 TopoR arcs fitted in 221.5 ms
+[rroute-stitch] stitched 33 pour island vias in 206.9 ms
+[rroute-polygons] grew 15 GPU Voronoi power zones (rroute_rail_+5V_VBUS_1,rroute_rail_+3V3_DIG_1,rroute_rail_+3V3_DIG_2,rroute_rail_+3V3_DIG_3,rroute_rail_+3V3_DIG_4,rroute_rail_+3V3_DIG_5,rroute_rail_+3V3_DIG_6,rroute_rail_+3V3_DIG_7,rroute_rail_+3V3_DIG_8,rroute_rail_+3V3_DIG_9,rroute_rail_+3V3_DIG_10,rroute_rail_+3V3_DIG_11,rroute_rail_+3V3_ANA_1,rroute_rail_+3V3_ANA_2,rroute_rail_+3V0_REF_1, gpu=true) in 1933.9 ms
+[rroute-stitch] stitched 2 pour island vias in 631.2 ms
+[rroute] post-processed -> 1572 segs, 238 TopoR arcs, 337 vias, 15 Voronoi power_polys in 3.105s
+[rroute] Rust GPU KiCad-parity DRC (593.8 ms): 0 violations, 0 unconnected
+[rroute-render] rendered PNGs in 328.3 ms
+[rroute-render] rendered SVGs in 95.7 ms
+[rroute] total elapsed: 42.334s
+[rroute-drc] checked 1565 segs, 238 arcs, 337 vias, 15 power_polys in 596.6 ms (total 789.0 ms): violations=0, unconnected=0
+[rroute-drc-pcb] checked 1572 segs, 238 arcs, 337 vias, 15 power_polys in 593.4 ms (total 782.0 ms): violations=0, unconnected=0
+=== rroute pure-Rust + GPU pipeline finished in 59s ===
+[rroute-drc-pcb] checked 1572 segs, 238 arcs, 337 vias, 15 power_polys in 674.1 ms (total 693.4 ms): violations=0, unconnected=0
 ```

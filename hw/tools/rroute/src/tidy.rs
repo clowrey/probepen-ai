@@ -5,12 +5,32 @@ use crate::geom::{
     pt_poly_signed_dist, pt_seg_dist, seg_poly_dist, seg_seg_dist, BBox, Pt, SpatialGrid,
 };
 use crate::grid::{wx, wy};
-use crate::model::{BoardModel, Seg, Via, LAYER_B, LAYER_IN1, VIA_DRILL_R, VIA_PAD_R};
+use crate::model::{BoardModel, Pad, Seg, Via, LAYER_B, LAYER_IN1, VIA_DRILL_R, VIA_PAD_R};
 use crate::solver::NetRoute;
 
 const BEND_COST: f64 = 0.45;
 const OFF_ANGLE_COST: f64 = 1.0;
 const MIN_GAIN: f64 = 0.04;
+
+/// Returns `Some(true)` for horizontally elongated pads, `Some(false)` for vertically elongated pads,
+/// and `None` for compact, thermal-EP, or giant bus pads (> 2.0 mm minor axis).
+pub fn pad_elongation(p: &Pad) -> Option<bool> {
+    if p.is_thermal_ep {
+        return None;
+    }
+    let sx = p.bbox.x1 - p.bbox.x0;
+    let sy = p.bbox.y1 - p.bbox.y0;
+    if sx.min(sy) > 2.0 {
+        return None;
+    }
+    if sx >= 1.15 && sx >= sy * 1.8 {
+        Some(true)
+    } else if sy >= 1.15 && sy >= sx * 1.8 {
+        Some(false)
+    } else {
+        None
+    }
+}
 
 #[inline]
 pub fn pkey(p: Pt) -> (i64, i64) {
@@ -75,21 +95,146 @@ pub fn routes_to_segments(board: &BoardModel, routes: &[NetRoute]) -> (Vec<Seg>,
             if gp.cells.len() < 2 {
                 continue;
             }
-            // Merge collinear grid points
+            let net_pads_on_layer: Vec<&Pad> = board.nets[r.net_id]
+                .pad_ids
+                .iter()
+                .map(|&pid| &board.pads[pid])
+                .filter(|p| {
+                    p.layer == gp.layer
+                        && !p.is_thermal_ep
+                        && (p.bbox.x1 - p.bbox.x0).min(p.bbox.y1 - p.bbox.y0) <= 2.0
+                })
+                .collect();
+            let is_pin_or_via = |q: Pt| -> bool {
+                net_vpts.iter().any(|&vp| dist(q, vp) < 0.045)
+                    || board.fixed_segs.iter().any(|s| {
+                        s.net_id == r.net_id && (dist(q, s.a) < 0.045 || dist(q, s.b) < 0.045)
+                    })
+                    || net_pads_on_layer
+                        .iter()
+                        .any(|p| dist(q, p.center) < 0.04)
+            };
+
+            // Merge collinear grid points (preserving via and pad-center vertices)
             let mut pts: Vec<Pt> = Vec::new();
             for &(ix, iy) in &gp.cells {
                 let p = Pt::new(wx(ix), wy(iy));
                 if pts.len() >= 2 {
                     let a = pts[pts.len() - 2];
                     let b = pts[pts.len() - 1];
-                    let d1 = octi_dir(b.x - a.x, b.y - a.y);
-                    let d2 = octi_dir(p.x - b.x, p.y - b.y);
-                    if d1.is_some() && d1 == d2 {
-                        pts.pop();
+                    if !is_pin_or_via(b) {
+                        let d1 = octi_dir(b.x - a.x, b.y - a.y);
+                        let d2 = octi_dir(p.x - b.x, p.y - b.y);
+                        if d1.is_some() && d1 == d2 {
+                            pts.pop();
+                        }
                     }
                 }
                 pts.push(p);
             }
+
+            // Drop redundant intra-pad paths that never leave one pad or hit a via/fixed_seg
+            if pts.len() >= 2 {
+                let end_touches_via_or_fixed = |ep: Pt| -> bool {
+                    net_vpts.iter().any(|&vp| dist(ep, vp) < 0.045)
+                        || board.fixed_segs.iter().any(|s| {
+                            s.net_id == r.net_id && (dist(ep, s.a) < 0.045 || dist(ep, s.b) < 0.045)
+                        })
+                };
+                if !end_touches_via_or_fixed(pts[0])
+                    && !end_touches_via_or_fixed(*pts.last().unwrap())
+                    && net_pads_on_layer.iter().any(|p| {
+                        pts.iter()
+                            .all(|&q| pt_poly_dist(q, &p.poly) <= gp.width * 0.5 + 0.02)
+                    })
+                {
+                    continue;
+                }
+            }
+
+            let normalize_pad_end = |path: &mut Vec<Pt>| {
+                if path.is_empty() {
+                    return;
+                }
+                if net_vpts.iter().any(|&vp| dist(path[0], vp) < 0.045)
+                    || board.fixed_segs.iter().any(|s| {
+                        s.net_id == r.net_id
+                            && (dist(path[0], s.a) < 0.045 || dist(path[0], s.b) < 0.045)
+                    })
+                {
+                    return;
+                }
+                let best_pad = net_pads_on_layer
+                    .iter()
+                    .copied()
+                    .filter_map(|p| {
+                        let d_poly = pt_poly_dist(path[0], &p.poly);
+                        if d_poly <= gp.width * 0.5 + 0.03 {
+                            Some((p, d_poly, dist(path[0], p.center)))
+                        } else {
+                            None
+                        }
+                    })
+                    .min_by(|a, b| {
+                        a.1.partial_cmp(&b.1)
+                            .unwrap()
+                            .then_with(|| a.2.partial_cmp(&b.2).unwrap())
+                    })
+                    .map(|x| x.0);
+                let Some(p) = best_pad else {
+                    return;
+                };
+                while path.len() >= 2
+                    && pt_poly_dist(path[1], &p.poly) <= 0.015
+                    && !net_vpts.iter().any(|&vp| dist(path[1], vp) < 0.045)
+                    && !net_pads_on_layer
+                        .iter()
+                        .any(|o| o.id != p.id && pt_poly_dist(path[1], &o.poly) <= 0.02)
+                {
+                    path.remove(0);
+                }
+                let pc = Pt::new(round4(p.center.x), round4(p.center.y));
+                match pad_elongation(p) {
+                    Some(true) if (path[0].x - pc.x).abs() >= 0.18 => {
+                        let margin =
+                            (gp.width * 0.5 + 0.05).min((p.bbox.x1 - p.bbox.x0) * 0.3);
+                        let ex = round4(path[0].x.clamp(p.bbox.x0 + margin, p.bbox.x1 - margin));
+                        let exit_pt = Pt::new(ex, pc.y);
+                        if dist(path[0], exit_pt) < 1e-4 {
+                            path.insert(0, pc);
+                        } else {
+                            path.insert(0, exit_pt);
+                            path.insert(0, pc);
+                        }
+                    }
+                    Some(false) if (path[0].y - pc.y).abs() >= 0.18 => {
+                        let margin =
+                            (gp.width * 0.5 + 0.05).min((p.bbox.y1 - p.bbox.y0) * 0.3);
+                        let ey = round4(path[0].y.clamp(p.bbox.y0 + margin, p.bbox.y1 - margin));
+                        let exit_pt = Pt::new(pc.x, ey);
+                        if dist(path[0], exit_pt) < 1e-4 {
+                            path.insert(0, pc);
+                        } else {
+                            path.insert(0, exit_pt);
+                            path.insert(0, pc);
+                        }
+                    }
+                    _ => {
+                        if dist(path[0], pc) > 1e-4 {
+                            path.insert(0, pc);
+                        } else {
+                            path[0] = pc;
+                        }
+                    }
+                }
+            };
+
+            normalize_pad_end(&mut pts);
+            pts.reverse();
+            normalize_pad_end(&mut pts);
+            pts.reverse();
+            pts.dedup_by(|a, b| dist(*a, *b) <= 1e-4);
+
             for w in pts.windows(2) {
                 let a = snap_pt(w[0]);
                 let b = snap_pt(w[1]);
@@ -409,13 +554,13 @@ pub fn tidy_segments(board: &BoardModel, segs_in: Vec<Seg>, vias: &[Via]) -> Vec
                 .filter(|v| v.net_id == net_id)
                 .map(|v| v.xy)
                 .collect();
-            let net_pads: Vec<&[Pt]> = board.nets[net_id]
+            let net_pad_objs: Vec<&Pad> = board.nets[net_id]
                 .pad_ids
                 .iter()
                 .map(|&pid| &board.pads[pid])
                 .filter(|p| p.layer == layer)
-                .map(|p| p.poly.as_slice())
                 .collect();
+            let net_pads: Vec<&[Pt]> = net_pad_objs.iter().map(|p| p.poly.as_slice()).collect();
 
             // Collect movable segment IDs for (net_id, layer)
             let tids: Vec<usize> = segs
@@ -485,10 +630,22 @@ pub fn tidy_segments(board: &BoardModel, segs_in: Vec<Seg>, vias: &[Via]) -> Vec
                 }
                 let p = Pt::new(k.0 as f64 / 1000.0, k.1 as f64 / 1000.0);
                 let w = s0.width.max(s1.width);
-                if net_vias.iter().any(|&vp| dist(p, vp) < VIA_PAD_R + w * 0.5) {
+                if net_vias.iter().any(|&vp| dist(p, vp) < 0.035) {
                     return true;
                 }
-                if net_pads.iter().any(|poly| pt_poly_dist(p, poly) < w * 0.5 + 0.01) {
+                if net_pad_objs.iter().any(|pad| {
+                    dist(p, pad.center) < 0.035
+                        || ((pad.is_thermal_ep
+                            || (pad.bbox.x1 - pad.bbox.x0).min(pad.bbox.y1 - pad.bbox.y0) > 2.0)
+                            && pt_poly_dist(p, &pad.poly) < w * 0.5 + 0.01)
+                        || (pad_elongation(pad).is_some()
+                            && in_poly(p, &pad.poly)
+                            && dist(p, pad.center) >= 0.18
+                            && (dist(s0.a, pad.center) < 0.04
+                                || dist(s0.b, pad.center) < 0.04
+                                || dist(s1.a, pad.center) < 0.04
+                                || dist(s1.b, pad.center) < 0.04))
+                }) {
                     return true;
                 }
                 false
@@ -545,10 +702,12 @@ pub fn tidy_segments(board: &BoardModel, segs_in: Vec<Seg>, vias: &[Via]) -> Vec
                 let n = chain.len();
                 let w = segs[chain[0].0].as_ref().unwrap().width;
 
-                // Skip runs threading through own pads
+                // Skip runs wholly within one pad or threading through an intermediate own pad
                 if net_pads.iter().any(|poly| {
-                    (1..n).any(|k| in_poly(pts[k], poly))
-                        || (in_poly(pts[0], poly) && in_poly(pts[n], poly))
+                    (in_poly(pts[0], poly) && in_poly(pts[n], poly))
+                        || (!in_poly(pts[0], poly)
+                            && !in_poly(pts[n], poly)
+                            && (1..n).any(|k| in_poly(pts[k], poly)))
                 }) {
                     continue;
                 }
@@ -655,9 +814,11 @@ pub fn tidy_segments(board: &BoardModel, segs_in: Vec<Seg>, vias: &[Via]) -> Vec
                     }
                 }
 
-                // Pad-entry slide on P[n]
+                // Pad-entry slide on P[n] (disabled when endpoint is already anchored at pad center)
                 let end_p = pts[n];
-                if let Some(&pad_poly) = net_pads.iter().find(|poly| in_poly(end_p, poly)) {
+                let end_at_center = net_pad_objs.iter().any(|pad| dist(end_p, pad.center) < 0.04);
+                if !end_at_center {
+                    if let Some(&pad_poly) = net_pads.iter().find(|poly| in_poly(end_p, poly)) {
                     let deep_inside = |q: Pt| -> bool {
                         in_poly(q, pad_poly) && pt_poly_boundary_dist(q, pad_poly) >= w * 0.5 + 0.02
                     };
@@ -692,6 +853,7 @@ pub fn tidy_segments(board: &BoardModel, segs_in: Vec<Seg>, vias: &[Via]) -> Vec
                                 }
                             }
                         }
+                    }
                     }
                 }
 
@@ -810,32 +972,48 @@ fn prune_dangling_stubs(board: &BoardModel, segs: &mut Vec<Seg>, vias: &[Via]) {
             if s.fixed { continue; }
             let hw = s.width * 0.5;
             let mut both_ok = true;
+            let touches_external = |ep: Pt| -> bool {
+                if vias.iter().any(|v| v.net_id == s.net_id && dist(ep, v.xy) <= v.size * 0.5 + hw + 0.02) {
+                    return true;
+                }
+                if board.holes.iter().any(|h| !h.npth && h.net_id == Some(s.net_id) && dist(ep, h.xy) <= h.r + 0.25) {
+                    return true;
+                }
+                for j in 0..n {
+                    if i == j || !keep[j] { continue; }
+                    let o = &segs[j];
+                    if o.layer == s.layer && o.net_id == s.net_id
+                        && pt_seg_dist(ep, o.a, o.b) <= hw + o.width * 0.5 + 0.015
+                    {
+                        return true;
+                    }
+                }
+                false
+            };
             for ep in [s.a, s.b] {
                 let mut ok = board.pads.iter().any(|p| {
                     p.layer == s.layer && p.net_id == s.net_id && pt_poly_dist(ep, &p.poly) <= hw + 0.02
                 });
                 if !ok {
-                    ok = vias.iter().any(|v| v.net_id == s.net_id && dist(ep, v.xy) <= v.size * 0.5 + hw + 0.02);
-                }
-                if !ok {
-                    ok = board.holes.iter().any(|h| !h.npth && h.net_id == Some(s.net_id) && dist(ep, h.xy) <= h.r + 0.25);
-                }
-                if !ok {
-                    for j in 0..n {
-                        if i == j || !keep[j] { continue; }
-                        let o = &segs[j];
-                        if o.layer == s.layer && o.net_id == s.net_id
-                            && pt_seg_dist(ep, o.a, o.b) <= hw + o.width * 0.5 + 0.015
-                        {
-                            ok = true;
-                            break;
-                        }
-                    }
+                    ok = touches_external(ep);
                 }
                 if !ok {
                     both_ok = false;
                     break;
                 }
+            }
+            if both_ok
+                && board.pads.iter().any(|p| {
+                    !p.is_thermal_ep
+                        && p.layer == s.layer
+                        && p.net_id == s.net_id
+                        && pt_poly_dist(s.a, &p.poly) <= 0.02
+                        && pt_poly_dist(s.b, &p.poly) <= 0.02
+                })
+                && !touches_external(s.a)
+                && !touches_external(s.b)
+            {
+                both_ok = false;
             }
             if !both_ok {
                 keep[i] = false;

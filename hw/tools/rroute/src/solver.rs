@@ -6,7 +6,7 @@ use rayon::prelude::*;
 
 use crate::backend::{CpuRayonBackend, NetParams, RouterBackend};
 use crate::clusters::{Cluster, NetTask};
-use crate::geom::{dist, octi_turn_steps, pt_poly_dist, Pt};
+use crate::geom::{dist, octi_turn_steps, pt_poly_dist, pt_poly_signed_dist, Pt};
 use crate::grid::{
     cidx, gx, gy, lidx, make_disk_offsets, make_step_delta_offsets, wx, wy, FLG_AFE_TOP_DIG,
     FLG_B_3V3_CORE, FLG_MCU_COLLAR, FLG_VALID_AGND_VIA, FLG_VALID_GND_VIA, GH, GW, NCELLS, RES,
@@ -256,7 +256,9 @@ pub fn cluster_anchor_cells(
 
     for &pid in &cl.pad_ids {
         let p = &board.pads[pid];
-        let mut cands: Vec<(usize, usize, f64)> = Vec::new();
+        let span_x = p.bbox.x1 - p.bbox.x0;
+        let span_y = p.bbox.y1 - p.bbox.y0;
+        let mut all_cands: Vec<(usize, usize, f64, f64)> = Vec::new();
         let i0 = (gx(p.bbox.x0) - 1).max(0) as usize;
         let i1 = (gx(p.bbox.x1) + 1).min((GW - 1) as isize) as usize;
         let j0 = (gy(p.bbox.y0) - 1).max(0) as usize;
@@ -267,11 +269,29 @@ pub fn cluster_anchor_cells(
                 if pt_poly_dist(pt, &p.poly) <= 0.02 {
                     let c = cidx(ix, iy);
                     if grid.static_track_legal(board, net_id, p.layer, c, width, true) {
-                        cands.push((ix, iy, dist(pt, p.center)));
+                        let sd = pt_poly_signed_dist(pt, &p.poly);
+                        all_cands.push((ix, iy, dist(pt, p.center), sd));
                     }
                 }
             }
         }
+        let inset = (width * 0.45).min(span_x.min(span_y) * 0.35);
+        let mut cands: Vec<(usize, usize, f64)> = all_cands
+            .iter()
+            .filter(|v| v.3 >= inset)
+            .map(|v| (v.0, v.1, v.2))
+            .collect();
+        if cands.is_empty() {
+            cands = all_cands
+                .iter()
+                .filter(|v| v.3 >= 0.0)
+                .map(|v| (v.0, v.1, v.2))
+                .collect();
+        }
+        if cands.is_empty() {
+            cands = all_cands.iter().map(|v| (v.0, v.1, v.2)).collect();
+        }
+
         if cands.is_empty() {
             let ix = gx(p.center.x).clamp(0, (GW - 1) as isize) as usize;
             let iy = gy(p.center.y).clamp(0, (GH - 1) as isize) as usize;
@@ -284,11 +304,103 @@ pub fn cluster_anchor_cells(
             if seen.insert((p.layer, best.0, best.1)) {
                 out.push((p.layer, best.0, best.1));
             }
-            if p.bbox.x1 - p.bbox.x0 > 1.2 || p.bbox.y1 - p.bbox.y0 > 1.2 {
-                let min_x = cands.iter().min_by_key(|v| v.0).unwrap();
-                let max_x = cands.iter().max_by_key(|v| v.0).unwrap();
-                let min_y = cands.iter().min_by_key(|v| v.1).unwrap();
-                let max_y = cands.iter().max_by_key(|v| v.1).unwrap();
+            if span_x > 1.2 && span_x >= span_y * 1.4 {
+                let mut axis: Vec<_> = cands
+                    .iter()
+                    .copied()
+                    .filter(|v| (wy(v.1) - p.center.y).abs() <= 0.03)
+                    .collect();
+                if axis.is_empty() {
+                    axis = cands
+                        .iter()
+                        .copied()
+                        .filter(|v| (wy(v.1) - p.center.y).abs() <= 0.06)
+                        .collect();
+                }
+                if axis.is_empty() {
+                    axis = cands.clone();
+                }
+                let tip_inset: Vec<_> = axis
+                    .iter()
+                    .copied()
+                    .filter(|v| wx(v.0) >= p.bbox.x0 + 0.12 && wx(v.0) <= p.bbox.x1 - 0.12)
+                    .collect();
+                if !tip_inset.is_empty() {
+                    axis = tip_inset;
+                }
+                if let Some(&min_x) = axis
+                    .iter()
+                    .min_by_key(|v| (v.0, ((wy(v.1) - p.center.y).abs() * 10000.0).round() as i64))
+                {
+                    if seen.insert((p.layer, min_x.0, min_x.1)) {
+                        out.push((p.layer, min_x.0, min_x.1));
+                    }
+                }
+                if let Some(&max_x) = axis
+                    .iter()
+                    .min_by_key(|v| (std::cmp::Reverse(v.0), ((wy(v.1) - p.center.y).abs() * 10000.0).round() as i64))
+                {
+                    if seen.insert((p.layer, max_x.0, max_x.1)) {
+                        out.push((p.layer, max_x.0, max_x.1));
+                    }
+                }
+            } else if span_y > 1.2 && span_y >= span_x * 1.4 {
+                let mut axis: Vec<_> = cands
+                    .iter()
+                    .copied()
+                    .filter(|v| (wx(v.0) - p.center.x).abs() <= 0.03)
+                    .collect();
+                if axis.is_empty() {
+                    axis = cands
+                        .iter()
+                        .copied()
+                        .filter(|v| (wx(v.0) - p.center.x).abs() <= 0.06)
+                        .collect();
+                }
+                if axis.is_empty() {
+                    axis = cands.clone();
+                }
+                let tip_inset: Vec<_> = axis
+                    .iter()
+                    .copied()
+                    .filter(|v| wy(v.1) >= p.bbox.y0 + 0.12 && wy(v.1) <= p.bbox.y1 - 0.12)
+                    .collect();
+                if !tip_inset.is_empty() {
+                    axis = tip_inset;
+                }
+                if let Some(&min_y) = axis
+                    .iter()
+                    .min_by_key(|v| (v.1, ((wx(v.0) - p.center.x).abs() * 10000.0).round() as i64))
+                {
+                    if seen.insert((p.layer, min_y.0, min_y.1)) {
+                        out.push((p.layer, min_y.0, min_y.1));
+                    }
+                }
+                if let Some(&max_y) = axis
+                    .iter()
+                    .min_by_key(|v| (std::cmp::Reverse(v.1), ((wx(v.0) - p.center.x).abs() * 10000.0).round() as i64))
+                {
+                    if seen.insert((p.layer, max_y.0, max_y.1)) {
+                        out.push((p.layer, max_y.0, max_y.1));
+                    }
+                }
+            } else if span_x > 1.8 && span_y > 1.8 {
+                let min_x = cands
+                    .iter()
+                    .min_by_key(|v| (v.0, ((wy(v.1) - p.center.y).abs() * 10000.0).round() as i64))
+                    .unwrap();
+                let max_x = cands
+                    .iter()
+                    .min_by_key(|v| (std::cmp::Reverse(v.0), ((wy(v.1) - p.center.y).abs() * 10000.0).round() as i64))
+                    .unwrap();
+                let min_y = cands
+                    .iter()
+                    .min_by_key(|v| (v.1, ((wx(v.0) - p.center.x).abs() * 10000.0).round() as i64))
+                    .unwrap();
+                let max_y = cands
+                    .iter()
+                    .min_by_key(|v| (std::cmp::Reverse(v.1), ((wx(v.0) - p.center.x).abs() * 10000.0).round() as i64))
+                    .unwrap();
                 for &q in &[min_x, max_x, min_y, max_y] {
                     if seen.insert((p.layer, q.0, q.1)) {
                         out.push((p.layer, q.0, q.1));
