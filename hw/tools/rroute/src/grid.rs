@@ -684,6 +684,41 @@ impl RoutingGrid {
         }
     }
 
+    pub fn block_vias_near_pre_route(
+        &mut self,
+        segs: &[crate::model::Seg],
+        arcs: &[crate::model::ArcSeg],
+    ) {
+        let mut mark_seg = |a: Pt, b: Pt, rad: f64| {
+            let x0 = gx(a.x.min(b.x) - rad).max(0) as usize;
+            let x1 = gx(a.x.max(b.x) + rad).min((GW - 1) as isize) as usize;
+            let y0 = gy(a.y.min(b.y) - rad).max(0) as usize;
+            let y1 = gy(a.y.max(b.y) + rad).min((GH - 1) as isize) as usize;
+            for iy in y0..=y1 {
+                let py = wy(iy);
+                for ix in x0..=x1 {
+                    let pt = Pt::new(wx(ix), py);
+                    if pt_seg_dist(pt, a, b) < rad {
+                        let c = cidx(ix, iy);
+                        for l in 0..4 {
+                            self.flags[lidx(l, c)] |= FLG_NO_VIA;
+                        }
+                    }
+                }
+            }
+        };
+        for s in segs {
+            let rad = VIA_DRILL_R + 0.258 + s.width * 0.5;
+            mark_seg(s.a, s.b, rad);
+        }
+        for arc in arcs {
+            let rad = VIA_DRILL_R + 0.258 + arc.width * 0.5;
+            for cw in arc.to_chords(0.05).windows(2) {
+                mark_seg(cw[0], cw[1], rad);
+            }
+        }
+    }
+
     #[inline]
     pub fn add_occ(&mut self, li: usize, net_id: usize) {
         let nid = (net_id + 1) as u16;

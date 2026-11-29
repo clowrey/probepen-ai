@@ -2000,6 +2000,7 @@ pub fn solve_board(
                 pre_arcs,
             };
             stamp_route(grid, &r);
+            grid.block_vias_near_pre_route(&r.pre_segs, &r.pre_arcs);
             routes[ti] = Some(r);
             locked_diff_nets.insert(net_id);
         }

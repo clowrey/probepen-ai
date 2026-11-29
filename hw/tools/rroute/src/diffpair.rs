@@ -595,7 +595,11 @@ fn emit_coupled_centerline(
         }
         let miter_sb = hp * (turn * 0.5).tan() + 0.02;
         let rem_in = (l1 - prev_t_off - 0.01).max(0.0);
-        let rem_out = l2 * 0.48;
+        let rem_out = if i + 1 == n - 1 {
+            (l2 - 0.01).max(0.0)
+        } else {
+            l2 * 0.48
+        };
         if rem_in < 0.14 || rem_out < 0.14 {
             prev_t_off = miter_sb;
             continue;
@@ -1058,13 +1062,14 @@ fn emit_biarc_fan(
 
 /// Concentric offset S-curve bi-arc between two horizontal coupled centerline ports (`p0 -> p1`).
 /// Maintains exact `2*hp` perpendicular spacing and zero skew by swapping `R ± hp` across inflection `M`.
-fn coupled_s_curve_biarc(
+fn coupled_s_curve_biarc_split(
     dp_net: usize,
     dm_net: usize,
     p0: Pt,
     p1: Pt,
     hp: f64,
     w: f64,
+    split_frac: f64,
 ) -> Option<(Vec<ArcSeg>, Vec<ArcSeg>, Pt, Pt)> {
     let l = p1.x - p0.x;
     let h = p1.y - p0.y;
@@ -1072,12 +1077,14 @@ fn coupled_s_curve_biarc(
         return None;
     }
     let ah = h.abs();
-    let r = (l * l + ah * ah) / (4.0 * ah);
-    if r <= hp + 0.05 {
+    let r_sum = (l * l + ah * ah) / (2.0 * ah);
+    let r1 = r_sum * split_frac;
+    let r2 = r_sum * (1.0 - split_frac);
+    if r1 <= hp + 0.08 || r2 <= hp + 0.08 {
         return None;
     }
-    let o1 = Pt::new(p0.x, p0.y - r);
-    let o2 = Pt::new(p1.x, p1.y + r);
+    let o1 = Pt::new(p0.x, p0.y - r1);
+    let o2 = Pt::new(p1.x, p1.y + r2);
     let theta = 2.0 * ah.atan2(l);
     let a1s = std::f64::consts::FRAC_PI_2;
     let a1e = a1s - theta;
@@ -1092,18 +1099,18 @@ fn coupled_s_curve_biarc(
             net_id: dp_net,
             layer: LAYER_F,
             width: w,
-            start: pt_on(o1, r - hp, a1s),
-            mid: pt_on(o1, r - hp, a1m),
-            end: pt_on(o1, r - hp, a1e),
+            start: pt_on(o1, r1 - hp, a1s),
+            mid: pt_on(o1, r1 - hp, a1m),
+            end: pt_on(o1, r1 - hp, a1e),
             fixed: false,
         },
         ArcSeg {
             net_id: dp_net,
             layer: LAYER_F,
             width: w,
-            start: pt_on(o2, r + hp, a2s),
-            mid: pt_on(o2, r + hp, a2m),
-            end: pt_on(o2, r + hp, a2e),
+            start: pt_on(o2, r2 + hp, a2s),
+            mid: pt_on(o2, r2 + hp, a2m),
+            end: pt_on(o2, r2 + hp, a2e),
             fixed: false,
         },
     ];
@@ -1112,24 +1119,35 @@ fn coupled_s_curve_biarc(
             net_id: dm_net,
             layer: LAYER_F,
             width: w,
-            start: pt_on(o1, r + hp, a1s),
-            mid: pt_on(o1, r + hp, a1m),
-            end: pt_on(o1, r + hp, a1e),
+            start: pt_on(o1, r1 + hp, a1s),
+            mid: pt_on(o1, r1 + hp, a1m),
+            end: pt_on(o1, r1 + hp, a1e),
             fixed: false,
         },
         ArcSeg {
             net_id: dm_net,
             layer: LAYER_F,
             width: w,
-            start: pt_on(o2, r - hp, a2s),
-            mid: pt_on(o2, r - hp, a2m),
-            end: pt_on(o2, r - hp, a2e),
+            start: pt_on(o2, r2 - hp, a2s),
+            mid: pt_on(o2, r2 - hp, a2m),
+            end: pt_on(o2, r2 - hp, a2e),
             fixed: false,
         },
     ];
-    let end_dp = pt_on(o2, r + hp, a2e);
-    let end_dm = pt_on(o2, r - hp, a2e);
+    let end_dp = pt_on(o2, r2 + hp, a2e);
+    let end_dm = pt_on(o2, r2 - hp, a2e);
     Some((dp_arcs, dm_arcs, end_dp, end_dm))
+}
+
+fn coupled_s_curve_biarc(
+    dp_net: usize,
+    dm_net: usize,
+    p0: Pt,
+    p1: Pt,
+    hp: f64,
+    w: f64,
+) -> Option<(Vec<ArcSeg>, Vec<ArcSeg>, Pt, Pt)> {
+    coupled_s_curve_biarc_split(dp_net, dm_net, p0, p1, hp, w, 0.5)
 }
 
 #[inline]
@@ -1167,6 +1185,7 @@ fn route_coupled_leg(
     end_stem_dp: Option<Pt>,
     end_stem_dm: Option<Pt>,
     end_pad_dir: (f64, f64),
+    sp_pin_len: f64,
     commit: bool,
 ) -> Option<(Vec<Seg>, Vec<ArcSeg>, Vec<Seg>, Vec<ArcSeg>)> {
     let unit_dir = |a: Pt, b: Pt| -> (f64, f64) {
@@ -1187,7 +1206,7 @@ fn route_coupled_leg(
             continue;
         }
         for &sp in split_cands {
-            let sp_pin = r4p(Pt::new(sp.x - sx_u * 0.22, sp.y - sy_u * 0.22));
+            let sp_pin = r4p(Pt::new(sp.x - sx_u * sp_pin_len, sp.y - sy_u * sp_pin_len));
             if !env.coupled_seg_clear(dp_net, dm_net, sp_pin, sp, w, hp) {
                 continue;
             }
@@ -1434,7 +1453,7 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                 Pt::new(98.45, 0.55),
             ];
             let mut routed_pair1: Option<(Vec<Seg>, Vec<ArcSeg>, Vec<Seg>, Vec<ArcSeg>)> = None;
-            'pair1_search: for &x0 in &[94.68, 94.72, 94.76] {
+            'pair1_spline: for &x0 in &[94.55, 94.58, 94.62, 94.66] {
                 let p0 = Pt::new(x0, 1.60);
                 let stub_dp = Seg {
                     net_id: dp_id,
@@ -1457,61 +1476,185 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                 {
                     continue;
                 }
-                for &g in &[
-                    Pt::new(95.22, 1.40),
-                    Pt::new(95.24, 1.40),
-                    Pt::new(95.20, 1.40),
-                ] {
-                    let Some((s_dp_arcs, s_dm_arcs, g_dp, g_dm)) =
-                        coupled_s_curve_biarc(dp_id, dm_id, p0, g, hp, w)
-                    else {
-                        continue;
+                for &x1 in &[97.20, 96.80, 97.60, 98.00, 96.40] {
+                    let y1 = 0.55;
+                    for &split_f in &[0.25, 0.22, 0.30, 0.18, 0.15, 0.12] {
+                        let Some((s_dp_arcs, s_dm_arcs, g_dp, g_dm)) =
+                            coupled_s_curve_biarc_split(dp_id, dm_id, p0, Pt::new(x1, y1), hp, w, split_f)
+                        else {
+                            continue;
+                        };
+                        if !s_dp_arcs.iter().all(|a| env.arc_clear(a))
+                            || !s_dm_arcs.iter().all(|a| env.arc_clear(a))
+                        {
+                            continue;
+                        }
+                        for &sp_x in &[98.60, 98.70, 98.50] {
+                            let sp_dp = r4p(Pt::new(sp_x, y1 - hp));
+                            let sp_dm = r4p(Pt::new(sp_x, y1 + hp));
+                            let mut trunk_ok = true;
+                            let mut t_dp = Vec::new();
+                            let mut t_dm = Vec::new();
+                            if sp_x > x1 + 1e-4 {
+                                if !env.seg_clear(dp_id, g_dp, sp_dp, w)
+                                    || !env.seg_clear(dm_id, g_dm, sp_dm, w)
+                                {
+                                    trunk_ok = false;
+                                } else {
+                                    t_dp.push(Seg {
+                                        net_id: dp_id,
+                                        layer: LAYER_F,
+                                        width: w,
+                                        a: g_dp,
+                                        b: sp_dp,
+                                        fixed: false,
+                                    });
+                                    t_dm.push(Seg {
+                                        net_id: dm_id,
+                                        layer: LAYER_F,
+                                        width: w,
+                                        a: g_dm,
+                                        b: sp_dm,
+                                        fixed: false,
+                                    });
+                                }
+                            }
+                            if !trunk_ok {
+                                continue;
+                            }
+                            let Some((out_dps, out_dpa)) = emit_biarc_fan(
+                                &env,
+                                dp_id,
+                                sp_dp,
+                                None,
+                                (1.0, 0.0),
+                                r12_2.center,
+                                (1.0, 0.0),
+                                w,
+                                true,
+                            ) else {
+                                continue;
+                            };
+                            let Some((out_dms, out_dma)) = emit_biarc_fan(
+                                &env,
+                                dm_id,
+                                sp_dm,
+                                None,
+                                (1.0, 0.0),
+                                r13_2.center,
+                                (1.0, 0.0),
+                                w,
+                                true,
+                            ) else {
+                                continue;
+                            };
+                            let mut s_dp = vec![stub_dp.clone()];
+                            s_dp.extend(t_dp);
+                            s_dp.extend(out_dps);
+                            let mut a_dp = s_dp_arcs.clone();
+                            a_dp.extend(out_dpa);
+                            let mut s_dm = vec![stub_dm.clone()];
+                            s_dm.extend(t_dm);
+                            s_dm.extend(out_dms);
+                            let mut a_dm = s_dm_arcs.clone();
+                            a_dm.extend(out_dma);
+                            if !route_has_intra_pair_clearance(&s_dp, &a_dp, &s_dm, &a_dm, w + 0.105) {
+                                continue;
+                            }
+                            for s in s_dp.iter().chain(s_dm.iter()) {
+                                env.add_obs_seg(s);
+                            }
+                            for a in a_dp.iter().chain(a_dm.iter()) {
+                                env.add_obs_arc(a);
+                            }
+                            routed_pair1 = Some((s_dp, a_dp, s_dm, a_dm));
+                            break 'pair1_spline;
+                        }
+                    }
+                }
+            }
+
+            if routed_pair1.is_none() {
+                'pair1_search: for &x0 in &[94.68, 94.72, 94.76] {
+                    let p0 = Pt::new(x0, 1.60);
+                    let stub_dp = Seg {
+                        net_id: dp_id,
+                        layer: LAYER_F,
+                        width: w,
+                        a: r4p(start_dp),
+                        b: r4p(Pt::new(x0, p0.y - hp)),
+                        fixed: false,
                     };
-                    if !s_dp_arcs.iter().all(|a| env.arc_clear(a))
-                        || !s_dm_arcs.iter().all(|a| env.arc_clear(a))
+                    let stub_dm = Seg {
+                        net_id: dm_id,
+                        layer: LAYER_F,
+                        width: w,
+                        a: r4p(start_dm),
+                        b: r4p(Pt::new(x0, p0.y + hp)),
+                        fixed: false,
+                    };
+                    if !env.seg_clear(dp_id, stub_dp.a, stub_dp.b, w)
+                        || !env.seg_clear(dm_id, stub_dm.a, stub_dm.b, w)
                     {
                         continue;
                     }
-                    if let Some((mut rest_dps, mut rest_dpa, mut rest_dms, mut rest_dma)) =
-                        route_coupled_leg(
-                            &mut env,
-                            dp_id,
-                            dm_id,
-                            w,
-                            hp,
-                            g_dp,
-                            g_dm,
-                            None,
-                            None,
-                            (1.0, 0.0),
-                            &[g],
-                            (1.0, 0.0),
-                            &split_cands,
-                            (1.0, 0.0),
-                            r12_2.center,
-                            r13_2.center,
-                            None,
-                            None,
-                            (1.0, 0.0),
-                            false,
-                        )
-                    {
-                        let mut s_dp = vec![stub_dp];
-                        let mut a_dp = s_dp_arcs;
-                        let mut s_dm = vec![stub_dm];
-                        let mut a_dm = s_dm_arcs;
-                        s_dp.append(&mut rest_dps);
-                        a_dp.append(&mut rest_dpa);
-                        s_dm.append(&mut rest_dms);
-                        a_dm.append(&mut rest_dma);
-                        for s in s_dp.iter().chain(s_dm.iter()) {
-                            env.add_obs_seg(s);
+                    for &g in &[
+                        Pt::new(95.22, 1.40),
+                        Pt::new(95.24, 1.40),
+                        Pt::new(95.20, 1.40),
+                    ] {
+                        let Some((s_dp_arcs, s_dm_arcs, g_dp, g_dm)) =
+                            coupled_s_curve_biarc(dp_id, dm_id, p0, g, hp, w)
+                        else {
+                            continue;
+                        };
+                        if !s_dp_arcs.iter().all(|a| env.arc_clear(a))
+                            || !s_dm_arcs.iter().all(|a| env.arc_clear(a))
+                        {
+                            continue;
                         }
-                        for a in a_dp.iter().chain(a_dm.iter()) {
-                            env.add_obs_arc(a);
+                        if let Some((mut rest_dps, mut rest_dpa, mut rest_dms, mut rest_dma)) =
+                            route_coupled_leg(
+                                &mut env,
+                                dp_id,
+                                dm_id,
+                                w,
+                                hp,
+                                g_dp,
+                                g_dm,
+                                None,
+                                None,
+                                (1.0, 0.0),
+                                &[g],
+                                (1.0, 0.0),
+                                &split_cands,
+                                (1.0, 0.0),
+                                r12_2.center,
+                                r13_2.center,
+                                None,
+                                None,
+                                (1.0, 0.0),
+                                0.22,
+                                false,
+                            )
+                        {
+                            let mut s_dp = vec![stub_dp];
+                            let mut a_dp = s_dp_arcs;
+                            let mut s_dm = vec![stub_dm];
+                            let mut a_dm = s_dm_arcs;
+                            s_dp.append(&mut rest_dps);
+                            a_dp.append(&mut rest_dpa);
+                            s_dm.append(&mut rest_dms);
+                            a_dm.append(&mut rest_dma);
+                            for s in s_dp.iter().chain(s_dm.iter()) {
+                                env.add_obs_seg(s);
+                            }
+                            for a in a_dp.iter().chain(a_dm.iter()) {
+                                env.add_obs_arc(a);
+                            }
+                            routed_pair1 = Some((s_dp, a_dp, s_dm, a_dm));
+                            break 'pair1_search;
                         }
-                        routed_pair1 = Some((s_dp, a_dp, s_dm, a_dm));
-                        break 'pair1_search;
                     }
                 }
             }
@@ -1574,28 +1717,121 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                 Pt::new(118.60, -6.90),
                 Pt::new(119.00, -6.90),
             ];
-            let leg2a = route_coupled_leg(
-                &mut env,
-                cdp_id,
-                cdm_id,
-                w,
-                hp,
-                r12_1.center,
-                r13_1.center,
-                Some(Pt::new(r12_1.center.x + 0.42, r12_1.center.y)),
-                Some(Pt::new(r13_1.center.x + 0.42, r13_1.center.y)),
-                (1.0, 0.0),
-                &gather_2a,
-                (1.0, -0.6),
-                &split_2a,
-                (1.0, 0.0),
-                d1_1.center,
-                d1_3.center,
-                Some(Pt::new(d1_1.center.x - 0.50, d1_1.center.y)),
-                Some(Pt::new(d1_3.center.x - 0.50, d1_3.center.y)),
-                (1.0, 0.0),
-                true,
-            );
+            let mut leg2a: Option<(Vec<Seg>, Vec<ArcSeg>, Vec<Seg>, Vec<ArcSeg>)> = None;
+            for &(x_s, x_e, split_f) in &[
+                (117.85, 118.75, 0.55),
+                (117.80, 118.75, 0.60),
+                (117.85, 118.80, 0.55),
+                (117.80, 118.80, 0.60),
+                (117.85, 118.75, 0.60),
+                (117.85, 118.80, 0.50),
+                (117.80, 118.65, 0.60),
+            ] {
+                let sp_horiz = Pt::new(x_s, -5.90);
+                let Some((mut t_dps, mut t_dpa, mut t_dms, mut t_dma)) = route_coupled_leg(
+                    &mut env,
+                    cdp_id,
+                    cdm_id,
+                    w,
+                    hp,
+                    r12_1.center,
+                    r13_1.center,
+                    Some(Pt::new(r12_1.center.x + 0.42, r12_1.center.y)),
+                    Some(Pt::new(r13_1.center.x + 0.42, r13_1.center.y)),
+                    (1.0, 0.0),
+                    &gather_2a,
+                    (1.0, -0.6),
+                    &[sp_horiz],
+                    (1.0, 0.0),
+                    Pt::new(x_s, -5.90 - hp),
+                    Pt::new(x_s, -5.90 + hp),
+                    None,
+                    None,
+                    (1.0, 0.0),
+                    0.22,
+                    false,
+                ) else {
+                    continue;
+                };
+                let Some((sc_dpa, sc_dma, sc_dp_e, sc_dm_e)) =
+                    coupled_s_curve_biarc_split(cdp_id, cdm_id, sp_horiz, Pt::new(x_e, -6.90), hp, w, split_f)
+                else {
+                    continue;
+                };
+                if !sc_dpa.iter().all(|a| env.arc_clear(a))
+                    || !sc_dma.iter().all(|a| env.arc_clear(a))
+                {
+                    continue;
+                }
+                let Some((f_dps, f_dpa)) = emit_biarc_fan(
+                    &env,
+                    cdp_id,
+                    sc_dp_e,
+                    Some(Pt::new(d1_1.center.x - 0.50, d1_1.center.y)),
+                    (1.0, 0.0),
+                    d1_1.center,
+                    (1.0, 0.0),
+                    w,
+                    true,
+                ) else {
+                    continue;
+                };
+                let Some((f_dms, f_dma)) = emit_biarc_fan(
+                    &env,
+                    cdm_id,
+                    sc_dm_e,
+                    Some(Pt::new(d1_3.center.x - 0.50, d1_3.center.y)),
+                    (1.0, 0.0),
+                    d1_3.center,
+                    (1.0, 0.0),
+                    w,
+                    true,
+                ) else {
+                    continue;
+                };
+                t_dps.extend(f_dps);
+                t_dpa.extend(sc_dpa);
+                t_dpa.extend(f_dpa);
+                t_dms.extend(f_dms);
+                t_dma.extend(sc_dma);
+                t_dma.extend(f_dma);
+                if !route_has_intra_pair_clearance(&t_dps, &t_dpa, &t_dms, &t_dma, w + 0.105) {
+                    continue;
+                }
+                for s in t_dps.iter().chain(t_dms.iter()) {
+                    env.add_obs_seg(s);
+                }
+                for a in t_dpa.iter().chain(t_dma.iter()) {
+                    env.add_obs_arc(a);
+                }
+                leg2a = Some((t_dps, t_dpa, t_dms, t_dma));
+                break;
+            }
+            if leg2a.is_none() {
+                leg2a = route_coupled_leg(
+                    &mut env,
+                    cdp_id,
+                    cdm_id,
+                    w,
+                    hp,
+                    r12_1.center,
+                    r13_1.center,
+                    Some(Pt::new(r12_1.center.x + 0.42, r12_1.center.y)),
+                    Some(Pt::new(r13_1.center.x + 0.42, r13_1.center.y)),
+                    (1.0, 0.0),
+                    &gather_2a,
+                    (1.0, -0.6),
+                    &split_2a,
+                    (1.0, 0.0),
+                    d1_1.center,
+                    d1_3.center,
+                    Some(Pt::new(d1_1.center.x - 0.50, d1_1.center.y)),
+                    Some(Pt::new(d1_3.center.x - 0.50, d1_3.center.y)),
+                    (1.0, 0.0),
+                    0.22,
+                    true,
+                );
+            }
 
             let bridges = build_j1_bridges(
                 &env,
@@ -1616,32 +1852,40 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                 Pt::new(121.425, -4.85),
             ];
             let split_2b = [
-                Pt::new(123.50, -0.50),
-                Pt::new(123.40, -0.50),
-                Pt::new(123.60, -0.50),
+                Pt::new(123.95, -0.50),
+                Pt::new(123.85, -0.50),
+                Pt::new(123.75, -0.50),
+                Pt::new(124.05, -0.50),
             ];
-            let leg2b = route_coupled_leg(
-                &mut env,
-                cdp_id,
-                cdm_id,
-                w,
-                hp,
-                d1_1.center,
-                d1_3.center,
-                Some(Pt::new(120.95, d1_1.center.y)),
-                None,
-                (1.0, 0.0),
-                &gather_2b,
-                (0.0, 1.0),
-                &split_2b,
-                (1.0, 0.0),
-                j1_b6.center,
-                j1_a7.center,
-                Some(Pt::new(124.22, j1_b6.center.y)),
-                Some(Pt::new(124.22, j1_a7.center.y)),
-                (1.0, 0.0),
-                true,
-            );
+            let mut leg2b = None;
+            for &sp_len in &[0.75f64, 0.55, 0.22] {
+                if let Some(res) = route_coupled_leg(
+                    &mut env,
+                    cdp_id,
+                    cdm_id,
+                    w,
+                    hp,
+                    d1_1.center,
+                    d1_3.center,
+                    Some(Pt::new(120.95, d1_1.center.y)),
+                    None,
+                    (1.0, 0.0),
+                    &gather_2b,
+                    (0.0, 1.0),
+                    &split_2b,
+                    (1.0, 0.0),
+                    j1_b6.center,
+                    j1_a7.center,
+                    Some(Pt::new(124.50, j1_b6.center.y)),
+                    Some(Pt::new(124.50, j1_a7.center.y)),
+                    (1.0, 0.0),
+                    sp_len,
+                    true,
+                ) {
+                    leg2b = Some(res);
+                    break;
+                }
+            }
 
             if let (
                 Some((mut s_dp, mut a_dp, mut s_dm, mut a_dm)),
