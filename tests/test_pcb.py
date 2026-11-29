@@ -22,7 +22,7 @@ ZERO_TOLERANCE_TYPES = {
     "courtyards_overlap", "hole_to_hole", "drill_out_of_range",
     "invalid_outline", "malformed_courtyard", "items_not_allowed",
     "text_height", "silk_overlap", "silk_over_copper", "silk_edge_clearance",
-    "starved_thermal",
+    "starved_thermal", "track_dangling", "via_dangling",
 }
 
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Straighten the frozen routing in hw/routes.py (hw/tools/tidy_routes.py), rebuild the board and check it.
+# Trim supply stubs (hw/tools/trim_stubs.py) and straighten the frozen routing in hw/routes.py
+# (hw/tools/tidy_routes.py), rebuild the board and check it.
 # Run it after every change to the routing: a router run, a touch-up, hand-drawn segments.
 #   hw/tools/tidy.sh            (KICAD_PYTHON / KICAD_CLI as for the rest of hw/)
 # If straightening leaves more unconnected items than before (a pour piece cut off), the changed net that
@@ -20,6 +21,9 @@ build
 base=$(unconnected)
 cp hw/routes.py "$W/routes.py"
 "$KPY" hw/tools/tidy_extract.py >/dev/null 2>&1
+# supply strips that run on past their last via are antennas that split the planes: trim them first
+python3 hw/tools/trim_stubs.py | tail -1
+cp hw/routes.py "$W/routes.py"
 tidy; build; now=$(unconnected)
 echo "unconnected before $base, after $now"
 [ "$now" -le "$base" ] && exit 0
