@@ -27,7 +27,7 @@ Handled since these notes were written:
   render images regenerated; JLC export refreshed with live prices (every part in stock).
 
 - Owner decisions, 2026-11-27: the TLV3501 logic probe was removed on purpose; anti-aliasing: the ADC input
-  RC is now R25A/R25B 51R (preferred part, no Extended fee) with the Basic 100 pF C42/C42B, a 31 MHz
+  RC is now R25A/R25B 49.9R (Basic) with the Basic 100 pF C42/C42B, a 31 MHz
   pole on both ranges, with no layout change.
 
 Nothing in these notes is open any more except bench testing.

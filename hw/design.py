@@ -179,8 +179,8 @@ COMPONENTS: list[Comp] = [
     }, block="usb"),
     C("R10", "r_5k1_0402", {"1": "USB_CC1", "2": "GND"}, block="usb"),
     C("R11", "r_5k1_0402", {"1": "USB_CC2", "2": "GND"}, block="usb"),
-    C("R12", "r_27r_0603", {"1": "USB_CONN_DP", "2": "USB_DP"}, block="usb"),
-    C("R13", "r_27r_0603", {"1": "USB_CONN_DM", "2": "USB_DM"}, block="usb"),
+    C("R12", "r_22r_0603", {"1": "USB_CONN_DP", "2": "USB_DP"}, block="usb"),
+    C("R13", "r_22r_0603", {"1": "USB_CONN_DM", "2": "USB_DM"}, block="usb"),
     C("C1", "c_100n_0402", {"1": "VBUS_RAW", "2": "GND"}, block="usb"),
 
     # ---- Power Tree: +3V3_DIG, +3V3_ANA, +3V0_REF (power) ------------------------------------
@@ -340,9 +340,9 @@ COMPONENTS: list[Comp] = [
     }, block="afe"),
 
     # ---- Dual High-Speed ADC: AD9288BSTZ-80 / MXT2088 LQFP-48 DNP (user hand-solder) (adc) -
-    C("R25A", "r_51r_0402", {"1": "CH1_OUT", "2": "ADCA_INP"}, block="adc"),
-    C("C42", "c_100p_0402", {"1": "ADCA_INP", "2": "AGND"}, block="adc"),  # R25A 51R x 100pF = 31 MHz anti-alias pole, both ranges
-    C("R25B", "r_51r_0402", {"1": "CH2_OUT", "2": "ADCB_INP"}, block="adc"),
+    C("R25A", "r_49r9_0402", {"1": "CH1_OUT", "2": "ADCA_INP"}, block="adc"),
+    C("C42", "c_100p_0402", {"1": "ADCA_INP", "2": "AGND"}, block="adc"),  # R25A 49.9R x 100pF = 32 MHz anti-alias pole, both ranges
+    C("R25B", "r_49r9_0402", {"1": "CH2_OUT", "2": "ADCB_INP"}, block="adc"),
     C("C42B", "c_100p_0402", {"1": "ADCB_INP", "2": "AGND"}, block="adc"),
     C("U2", None, {
         "1": "AGND",      # GND (analog side)
@@ -429,7 +429,7 @@ COMPONENTS: list[Comp] = [
     # AO3401A SOT-23: 1=G, 2=S, 3=D
     C("Q1", "ao3401a", {"1": "LCD_BLK_GATE_N", "2": "+3V3_DIG", "3": "LCD_BLK_SW"}, block="lcd"),
     C("R47", "r_47k_0402", {"1": "+3V3_DIG", "2": "LCD_BLK_GATE_N"}, block="lcd"),
-    C("R48", "r_27r_0603", {"1": "LCD_BLK_SW", "2": "LCD_LEDA"}, block="lcd"),
+    C("R48", "r_33r_0603", {"1": "LCD_BLK_SW", "2": "LCD_LEDA"}, block="lcd"),
     C("J4", None, {
         "1": "NC", "2": "NC", "3": "LCD_MOSI", "4": "LCD_SCK",
         "5": "LCD_DC", "6": "LCD_RST_N", "7": "LCD_CS_N", "8": "GND",
