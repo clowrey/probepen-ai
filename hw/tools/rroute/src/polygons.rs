@@ -45,7 +45,7 @@ fn raster_disk(mask: &mut [u8], val: u8, c: Pt, r: f64) {
     }
 }
 
-fn rdp_closed(pts: &[Pt], eps: f64) -> Vec<Pt> {
+pub(crate) fn rdp_closed(pts: &[Pt], eps: f64) -> Vec<Pt> {
     if pts.len() <= 4 {
         return pts.to_vec();
     }
@@ -233,7 +233,7 @@ fn trace_component_outline(comp_mask: &[u8], x0: usize, x1: usize, y0: usize, y1
     Some(smooth)
 }
 
-fn poly_abs_area(pts: &[Pt]) -> f64 {
+pub(crate) fn poly_abs_area(pts: &[Pt]) -> f64 {
     let n = pts.len();
     if n < 3 {
         return 0.0;

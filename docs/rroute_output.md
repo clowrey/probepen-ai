@@ -2,20 +2,24 @@
 
 This summary documents the pure-Rust + RTX 5070 Ti CUDA routing pipeline in [`hw/tools/rroute`](../hw/tools/rroute), starting from a blank unrouted board on every run (preserving only fixed `regulator_ck` copper) with zero Python or KiCad dependencies in the routing/DRC loop.
 
-## Rendered 4× SSAA Board Views
+## Rendered Vector Layer Views (SVG)
+
+Pure vector SVGs generated directly from board coordinates (`PCB_ARC`, visibility-tightened segments, polygonal pads, vias, holes, and vectorized `In1.Cu`/`In2.Cu` pours/Voronoi polygons with `evenodd` clearance cutouts) — **2.0 MB** (`board_layers.svg`, vs 11 MB PNG) and **932 KB** (`layer_detail.svg`, vs 15 MB PNG).
 
 ### Full 4-Layer Vertical Stack & Composite
 
-![Full 4-layer stack and composite](img/board_layers.png)
+![Full 4-layer stack and composite](img/board_layers.svg)
 
 ### ADC-to-MCU Detail (`x = 56..110 mm`)
 
-![Detail x=56..110 mm](img/layer_detail.png)
+![Detail x=56..110 mm](img/layer_detail.svg)
 
 ## Output Files & Architecture
 
 - **Routed PCB**: [`hw/probepen_ai.kicad_pcb`](../hw/probepen_ai.kicad_pcb)
 - **Routes Data (`SEGMENTS`, `ARCS`, `VIAS`, `POWER_POLYGONS`)**: [`hw/routes.py`](../hw/routes.py)
+- **Vector SVGs**: [`docs/img/board_layers.svg`](img/board_layers.svg) and [`docs/img/layer_detail.svg`](img/layer_detail.svg)
+- **4× SSAA Raster PNGs**: [`docs/img/board_layers.png`](img/board_layers.png) and [`docs/img/layer_detail.png`](img/layer_detail.png)
 - **Pipeline Script**: [`hw/tools/rroute/run.sh`](../hw/tools/rroute/run.sh)
 - **Design & Routing Rules**: [`docs/ROUTING_GUIDE.md`](ROUTING_GUIDE.md) (§7b)
 
@@ -23,7 +27,7 @@ This summary documents the pure-Rust + RTX 5070 Ti CUDA routing pipeline in [`hw
 - **GPU-guided parallel solver**: 4-layer `JFA²` Euclidean Distance Transform + wavefront guidance (`guide_corridors_gpu`), `80×80` tile-bitmask parallel Rayon coloring, thread-local `AstarScratch` pooling, `O(1)` via checks, incremental `GroundTapSub` plane taps, and ordered sequential `AdcBus` planar river routing (12 PathFinder iterations, ~34.4s solve).
 - **TopoR visibility string-tightening & circular arcs**: Multi-scale (`stride` `16 → 1`) GPU relaxation + any-angle shortest-path visibility tightening (`visibility_tighten`) and binary-searched sweeping `PCB_ARC` fillets (`220` arcs, `210.8 ms`).
 - **Consolidated GPU Voronoi power ribbons**: Smooth variable-width `In2.Cu` polygons for `+5V_VBUS`, `+3V3_DIG`, `+3V3_ANA`, and `+3V0_REF` flowing around vias and jumpers (`13` Voronoi zones, `1708.7 ms`).
-- **Exact DRC & 4× SSAA Renderer**: Exact segment/arc (`pt_arc_dist` / `seg_arc_dist`) DRC checks across both `--drc-only` (`hw/routes.py`) and `--drc-pcb` (`hw/probepen_ai.kicad_pcb`, GPU and `--no-gpu`), plus 2×2 SSAA analytic pad/arc layer renders (`317.6 ms`).
+- **Exact DRC & Vector SVG + 4× SSAA Renderer**: Exact segment/arc (`pt_arc_dist` / `seg_arc_dist`) DRC checks across both `--drc-only` (`hw/routes.py`) and `--drc-pcb` (`hw/probepen_ai.kicad_pcb`, GPU and `--no-gpu`), native vector SVG exporter (`--render-svg` / `--detail-svg` / `--render-pcb`, ~93 ms), and 2×2 SSAA analytic pad/arc PNG renders (`317.6 ms`).
 
 ## Verified `hw/tools/rroute/run.sh` Output
 

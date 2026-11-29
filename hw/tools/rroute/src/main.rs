@@ -95,6 +95,83 @@ fn run_drc_cli(args: &[String], from_pcb: bool) {
     }
 }
 
+fn run_render_pcb_cli(args: &[String]) {
+    if args.len() < 3 {
+        eprintln!(
+            "Usage: rroute --render-pcb <routed.kicad_pcb> [--render-svg <layers.svg>] [--detail-svg <detail.svg>] [--render-png <layers.png>] [--detail-png <detail.png>] [--no-gpu]"
+        );
+        std::process::exit(2);
+    }
+    let pcb_path = PathBuf::from(&args[2]);
+    let mut render_svg: Option<PathBuf> = None;
+    let mut detail_svg: Option<PathBuf> = None;
+    let mut render_png: Option<PathBuf> = None;
+    let mut detail_png: Option<PathBuf> = None;
+    let mut i = 3;
+    while i < args.len() {
+        if args[i] == "--render-svg" && i + 1 < args.len() {
+            render_svg = Some(PathBuf::from(&args[i + 1]));
+            i += 2;
+        } else if args[i] == "--detail-svg" && i + 1 < args.len() {
+            detail_svg = Some(PathBuf::from(&args[i + 1]));
+            i += 2;
+        } else if args[i] == "--render-png" && i + 1 < args.len() {
+            render_png = Some(PathBuf::from(&args[i + 1]));
+            i += 2;
+        } else if args[i] == "--detail-png" && i + 1 < args.len() {
+            detail_png = Some(PathBuf::from(&args[i + 1]));
+            i += 2;
+        } else if args[i] == "--no-gpu" {
+            gpu::set_enabled(false);
+            i += 1;
+        } else {
+            eprintln!("Unknown arg: {}", args[i]);
+            std::process::exit(2);
+        }
+    }
+    let _ = gpu::global();
+    let board = model::BoardModel::load_auto(&pcb_path).expect("load board");
+    let (segs, arcs, vias, power_polys) =
+        kicad_pcb::load_routed_from_kicad_pcb(&board, &pcb_path).expect("load routed kicad_pcb");
+    let filled = pour::FilledZones::compute(&board, &segs, &arcs, &vias, &power_polys);
+    if render_svg.is_some() || detail_svg.is_some() {
+        render::render_board_svgs(
+            &board,
+            &segs,
+            &arcs,
+            &vias,
+            &filled,
+            render_svg.as_deref(),
+            detail_svg.as_deref(),
+        )
+        .expect("render SVGs");
+    }
+    if render_png.is_some() || detail_png.is_some() {
+        render::render_board_images(
+            &board,
+            &segs,
+            &arcs,
+            &vias,
+            &filled,
+            render_png.as_deref(),
+            detail_png.as_deref(),
+        )
+        .expect("render PNGs");
+    }
+    if render_svg.is_some() || detail_svg.is_some() {
+        render::render_board_svgs(
+            &board,
+            &segs,
+            &arcs,
+            &vias,
+            &filled,
+            render_svg.as_deref(),
+            detail_svg.as_deref(),
+        )
+        .expect("render SVGs");
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.get(1).map(|s| s.as_str()) == Some("--drc-only") {
@@ -105,9 +182,13 @@ fn main() {
         run_drc_cli(&args, true);
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("--render-pcb") {
+        run_render_pcb_cli(&args);
+        return;
+    }
     if args.len() < 3 {
         eprintln!(
-            "Usage: rroute <board.kicad_pcb|board.json> <out_routes.py> [--out-pcb <out.kicad_pcb>] [--render-png <layers.png>] [--detail-png <detail.png>] [--plan <routing_plan.json>] [--stuck-dir <dir>] [--max-stagnant <N>] [--max-secs <S>] [--fail-on-stall] [--sweep-pins-only <N>] [--no-gpu] [--live-json <live.json>] [--dru <rules.kicad_dru>]"
+            "Usage: rroute <board.kicad_pcb|board.json> <out_routes.py> [--out-pcb <out.kicad_pcb>] [--render-png <layers.png>] [--detail-png <detail.png>] [--render-svg <layers.svg>] [--detail-svg <detail.svg>] [--plan <routing_plan.json>] [--stuck-dir <dir>] [--max-stagnant <N>] [--max-secs <S>] [--fail-on-stall] [--sweep-pins-only <N>] [--no-gpu] [--live-json <live.json>] [--dru <rules.kicad_dru>]"
         );
         std::process::exit(2);
     }
@@ -116,6 +197,8 @@ fn main() {
     let mut out_pcb: Option<PathBuf> = None;
     let mut render_png: Option<PathBuf> = None;
     let mut detail_png: Option<PathBuf> = None;
+    let mut render_svg: Option<PathBuf> = None;
+    let mut detail_svg: Option<PathBuf> = None;
     let mut live_json: Option<PathBuf> = None;
     let mut dru_path: Option<PathBuf> = None;
     let mut plan_path: Option<PathBuf> = None;
@@ -131,6 +214,12 @@ fn main() {
             i += 2;
         } else if args[i] == "--detail-png" && i + 1 < args.len() {
             detail_png = Some(PathBuf::from(&args[i + 1]));
+            i += 2;
+        } else if args[i] == "--render-svg" && i + 1 < args.len() {
+            render_svg = Some(PathBuf::from(&args[i + 1]));
+            i += 2;
+        } else if args[i] == "--detail-svg" && i + 1 < args.len() {
+            detail_svg = Some(PathBuf::from(&args[i + 1]));
             i += 2;
         } else if args[i] == "--live-json" && i + 1 < args.len() {
             live_json = Some(PathBuf::from(&args[i + 1]));
@@ -302,6 +391,18 @@ fn main() {
             detail_png.as_deref(),
         )
         .expect("render PNGs");
+    }
+    if render_svg.is_some() || detail_svg.is_some() {
+        render::render_board_svgs(
+            &board,
+            &segs,
+            &arcs,
+            &vias,
+            &filled,
+            render_svg.as_deref(),
+            detail_svg.as_deref(),
+        )
+        .expect("render SVGs");
     }
     if let Some(lj) = &live_json {
         drc::write_live_json(&board, &segs, &vias, &routes, &drc_errs, lj).expect("write live json");

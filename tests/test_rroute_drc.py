@@ -200,3 +200,30 @@ def test_rroute_gpu_pin_swap_sweep(rroute_bin: Path, tmp_path: Path):
     )
     assert r.returncode == 0, r.stderr[-2000:]
     assert "swept 8 pin-swap candidates" in r.stderr, r.stderr
+
+
+def test_rroute_render_svg_valid(rroute_bin: Path, tmp_path: Path):
+    import xml.etree.ElementTree as ET
+
+    full_svg = tmp_path / "layers.svg"
+    det_svg = tmp_path / "detail.svg"
+    r = subprocess.run(
+        [
+            str(rroute_bin), "--render-pcb", str(PCB_FILE),
+            "--render-svg", str(full_svg), "--detail-svg", str(det_svg), "--no-gpu",
+        ],
+        cwd=ROOT,
+        env=_gpu_env(),
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stderr[-2000:]
+    for svg_path in (full_svg, det_svg):
+        assert svg_path.is_file() and svg_path.stat().st_size > 100_000
+        root = ET.parse(svg_path).getroot()
+        assert root.tag.endswith("svg")
+        ns = "{http://www.w3.org/2000/svg}"
+        paths = root.findall(f".//{ns}path")
+        assert len(paths) >= 10
+        assert any("A" in p.attrib.get("d", "") for p in paths)
+        assert any(p.attrib.get("fill-rule") == "evenodd" for p in paths)
