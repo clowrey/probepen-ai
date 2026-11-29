@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use crate::geom::{BBox, Pt, SpatialGrid};
+use crate::geom::{dist, pt_arc_dist, pt_seg_dist, seg_arc_dist, seg_seg_dist, BBox, Pt, SpatialGrid};
 use crate::json::Json;
 
 pub const LAYERS: [&str; 4] = ["F", "In1", "In2", "B"];
@@ -53,9 +53,46 @@ pub struct Hole {
     pub net_id: Option<usize>,
     pub net_name: String,
     pub xy: Pt,
+    pub a: Pt,
+    pub b: Pt,
     pub r: f64,
     pub npth: bool,
     pub ref_name: String,
+}
+
+#[allow(dead_code)]
+impl Hole {
+    pub fn is_slot(&self) -> bool {
+        dist(self.a, self.b) > 1e-4
+    }
+
+    pub fn half_extent(&self) -> f64 {
+        0.5 * dist(self.a, self.b) + self.r
+    }
+
+    pub fn dist_from_pt(&self, p: Pt) -> f64 {
+        if self.is_slot() {
+            pt_seg_dist(p, self.a, self.b) - self.r
+        } else {
+            dist(p, self.xy) - self.r
+        }
+    }
+
+    pub fn dist_from_seg(&self, s0: Pt, s1: Pt) -> f64 {
+        if self.is_slot() {
+            seg_seg_dist(s0, s1, self.a, self.b) - self.r
+        } else {
+            pt_seg_dist(self.xy, s0, s1) - self.r
+        }
+    }
+
+    pub fn dist_from_arc(&self, c: Pt, r: f64, a0: f64, a1: f64, start: Pt, end: Pt) -> f64 {
+        if self.is_slot() {
+            seg_arc_dist(self.a, self.b, c, r, a0, a1, start, end) - self.r
+        } else {
+            pt_arc_dist(self.xy, c, r, a0, a1, start, end) - self.r
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -516,10 +553,13 @@ impl BoardModel {
                 None
             };
             let xya = h_j.get("xy").and_then(|v| v.as_arr()).unwrap();
+            let xy = Pt::new(xya[0].as_f64().unwrap(), xya[1].as_f64().unwrap());
             holes.push(Hole {
                 net_id,
                 net_name: nname,
-                xy: Pt::new(xya[0].as_f64().unwrap(), xya[1].as_f64().unwrap()),
+                xy,
+                a: xy,
+                b: xy,
                 r: h_j.get("r").and_then(|v| v.as_f64()).unwrap(),
                 npth,
                 ref_name: h_j.get("ref").and_then(|v| v.as_str()).unwrap_or("").to_string(),

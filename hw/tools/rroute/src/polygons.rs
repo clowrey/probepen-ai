@@ -371,7 +371,11 @@ pub fn grow_power_polygons(
     // Foreign vias, holes, and In2 signal jumpers act as obstacles
     for h in &board.holes {
         if h.npth || h.net_id.map_or(true, |nid| !rail_nid_set.contains(&nid)) {
-            raster_disk(&mut hard_blocked, 1, h.xy, h.r + 0.265);
+            if h.is_slot() {
+                raster_cap(&mut hard_blocked, 1, h.a, h.b, h.r + 0.265);
+            } else {
+                raster_disk(&mut hard_blocked, 1, h.xy, h.r + 0.265);
+            }
         }
     }
     for v in vias {

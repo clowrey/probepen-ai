@@ -747,17 +747,16 @@ pub fn run_full_drc_with_pour(
             if !s.fixed {
                 for h in &board.holes {
                     if !h.npth && h.net_id == Some(s.net_id) { continue; }
-                    let d = if my_parent >= 0 {
+                    let hole_gap = if my_parent >= 0 {
                         if let Some((c, r, _, _)) = arc_geoms[my_parent as usize] {
                             let (sa0, sa1) = seg_sub_sweep[i];
-                            pt_arc_dist(h.xy, c, r, sa0, sa1, s.a, s.b)
+                            h.dist_from_arc(c, r, sa0, sa1, s.a, s.b)
                         } else {
-                            pt_seg_dist(h.xy, s.a, s.b)
+                            h.dist_from_seg(s.a, s.b)
                         }
                     } else {
-                        pt_seg_dist(h.xy, s.a, s.b)
-                    };
-                    let hole_gap = d - h.r - hw;
+                        h.dist_from_seg(s.a, s.b)
+                    } - hw;
                     let req = if h.npth { dru.hole_clearance.max(0.25) } else { dru.hole_clearance };
                     if hole_gap < req - 2e-3 {
                         local.push(DrcViolation::new(
@@ -918,11 +917,12 @@ pub fn run_full_drc_with_pour(
             }
         }
         for h in &board.holes {
-            let hole_gap = dist(v.xy, h.xy) - h.r - dr;
+            let d_hole = h.dist_from_pt(v.xy);
+            let hole_gap = d_hole - dr;
             if hole_gap < dru.hole_clearance - 2e-3 {
                 violations.push(DrcViolation::new("hole_to_hole", "error", format!("Via {} hole-to-hole vs {}", vnet, h.ref_name), v.xy));
             }
-            if (h.npth || h.net_id != Some(v.net_id)) && (dist(v.xy, h.xy) - h.r - vr < dru.hole_clearance - 2e-3) {
+            if (h.npth || h.net_id != Some(v.net_id)) && (d_hole - vr < dru.hole_clearance - 2e-3) {
                 violations.push(DrcViolation::new("hole_clearance", "error", format!("Via {} pad hole clearance vs {}", vnet, h.ref_name), v.xy));
             }
         }

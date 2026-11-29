@@ -371,12 +371,8 @@ impl<'a> ClearEnv<'a> {
 
         // PTH & NPTH holes
         for h in &self.board.holes {
-            if h.npth {
-                if pt_seg_dist(h.xy, a, b) < h.r + 0.255 + hw {
-                    return false;
-                }
-            } else if h.net_id != Some(net_id) {
-                if pt_seg_dist(h.xy, a, b) < h.r + 0.255 + hw {
+            if h.npth || h.net_id != Some(net_id) {
+                if h.dist_from_seg(a, b) < 0.255 + hw {
                     return false;
                 }
             }
@@ -1032,7 +1028,7 @@ fn prune_dangling_stubs(
                 if vias.iter().any(|v| v.net_id == s.net_id && dist(ep, v.xy) <= v.size * 0.5 + hw + 0.02) {
                     return true;
                 }
-                if board.holes.iter().any(|h| !h.npth && h.net_id == Some(s.net_id) && dist(ep, h.xy) <= h.r + 0.25) {
+                if board.holes.iter().any(|h| !h.npth && h.net_id == Some(s.net_id) && h.dist_from_pt(ep) <= 0.25) {
                     return true;
                 }
                 for j in 0..n {

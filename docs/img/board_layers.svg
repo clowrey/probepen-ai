@@ -689,10 +689,10 @@
     <circle cx="121.400" cy="0.000" r="1.100"/>
     <circle cx="126.700" cy="2.890" r="0.325"/>
     <circle cx="126.700" cy="-2.890" r="0.325"/>
-    <circle cx="126.170" cy="4.320" r="0.850"/>
-    <circle cx="130.350" cy="4.320" r="0.600"/>
-    <circle cx="126.170" cy="-4.320" r="0.850"/>
-    <circle cx="130.350" cy="-4.320" r="0.600"/>
+    <line x1="125.620" y1="4.320" x2="126.720" y2="4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
+    <line x1="130.050" y1="4.320" x2="130.650" y2="4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
+    <line x1="125.620" y1="-4.320" x2="126.720" y2="-4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
+    <line x1="130.050" y1="-4.320" x2="130.650" y2="-4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
     <circle cx="48.875" cy="7.000" r="0.450"/>
     <circle cx="53.125" cy="7.000" r="0.450"/>
     <circle cx="29.000" cy="0.000" r="1.100"/>
@@ -1415,10 +1415,10 @@
     <circle cx="121.400" cy="0.000" r="1.100"/>
     <circle cx="126.700" cy="2.890" r="0.325"/>
     <circle cx="126.700" cy="-2.890" r="0.325"/>
-    <circle cx="126.170" cy="4.320" r="0.850"/>
-    <circle cx="130.350" cy="4.320" r="0.600"/>
-    <circle cx="126.170" cy="-4.320" r="0.850"/>
-    <circle cx="130.350" cy="-4.320" r="0.600"/>
+    <line x1="125.620" y1="4.320" x2="126.720" y2="4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
+    <line x1="130.050" y1="4.320" x2="130.650" y2="4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
+    <line x1="125.620" y1="-4.320" x2="126.720" y2="-4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
+    <line x1="130.050" y1="-4.320" x2="130.650" y2="-4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
     <circle cx="48.875" cy="7.000" r="0.450"/>
     <circle cx="53.125" cy="7.000" r="0.450"/>
     <circle cx="29.000" cy="0.000" r="1.100"/>
@@ -2149,10 +2149,10 @@
     <circle cx="121.400" cy="0.000" r="1.100"/>
     <circle cx="126.700" cy="2.890" r="0.325"/>
     <circle cx="126.700" cy="-2.890" r="0.325"/>
-    <circle cx="126.170" cy="4.320" r="0.850"/>
-    <circle cx="130.350" cy="4.320" r="0.600"/>
-    <circle cx="126.170" cy="-4.320" r="0.850"/>
-    <circle cx="130.350" cy="-4.320" r="0.600"/>
+    <line x1="125.620" y1="4.320" x2="126.720" y2="4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
+    <line x1="130.050" y1="4.320" x2="130.650" y2="4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
+    <line x1="125.620" y1="-4.320" x2="126.720" y2="-4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
+    <line x1="130.050" y1="-4.320" x2="130.650" y2="-4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
     <circle cx="48.875" cy="7.000" r="0.450"/>
     <circle cx="53.125" cy="7.000" r="0.450"/>
     <circle cx="29.000" cy="0.000" r="1.100"/>
@@ -2883,10 +2883,10 @@
     <circle cx="121.400" cy="0.000" r="1.100"/>
     <circle cx="126.700" cy="2.890" r="0.325"/>
     <circle cx="126.700" cy="-2.890" r="0.325"/>
-    <circle cx="126.170" cy="4.320" r="0.850"/>
-    <circle cx="130.350" cy="4.320" r="0.600"/>
-    <circle cx="126.170" cy="-4.320" r="0.850"/>
-    <circle cx="130.350" cy="-4.320" r="0.600"/>
+    <line x1="125.620" y1="4.320" x2="126.720" y2="4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
+    <line x1="130.050" y1="4.320" x2="130.650" y2="4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
+    <line x1="125.620" y1="-4.320" x2="126.720" y2="-4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
+    <line x1="130.050" y1="-4.320" x2="130.650" y2="-4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
     <circle cx="48.875" cy="7.000" r="0.450"/>
     <circle cx="53.125" cy="7.000" r="0.450"/>
     <circle cx="29.000" cy="0.000" r="1.100"/>
@@ -3649,10 +3649,10 @@
     <circle cx="121.400" cy="0.000" r="1.100"/>
     <circle cx="126.700" cy="2.890" r="0.325"/>
     <circle cx="126.700" cy="-2.890" r="0.325"/>
-    <circle cx="126.170" cy="4.320" r="0.850"/>
-    <circle cx="130.350" cy="4.320" r="0.600"/>
-    <circle cx="126.170" cy="-4.320" r="0.850"/>
-    <circle cx="130.350" cy="-4.320" r="0.600"/>
+    <line x1="125.620" y1="4.320" x2="126.720" y2="4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
+    <line x1="130.050" y1="4.320" x2="130.650" y2="4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
+    <line x1="125.620" y1="-4.320" x2="126.720" y2="-4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
+    <line x1="130.050" y1="-4.320" x2="130.650" y2="-4.320" stroke="#10141C" stroke-width="0.600" stroke-linecap="round"/>
     <circle cx="48.875" cy="7.000" r="0.450"/>
     <circle cx="53.125" cy="7.000" r="0.450"/>
     <circle cx="29.000" cy="0.000" r="1.100"/>

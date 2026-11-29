@@ -124,10 +124,10 @@ fn raster_cpu_panels(
             .copied()
             .filter(|c| {
                 (lmask & c.layer_mask) != 0
-                    && c.x + c.r >= wx_min
-                    && c.x - c.r <= wx1
-                    && c.y + c.r >= wy_min
-                    && c.y - c.r <= wy1
+                    && c.x0.max(c.x1) + c.r >= wx_min
+                    && c.x0.min(c.x1) - c.r <= wx1
+                    && c.y0.max(c.y1) + c.r >= wy_min
+                    && c.y0.min(c.y1) - c.r <= wy1
             })
             .collect();
 
@@ -207,18 +207,36 @@ fn raster_cpu_panels(
                             }
                             for c in &p_circles {
                                 if c.is_hole == 0 {
-                                    let dx = wxf - c.x;
-                                    let dy = wyf - c.y;
-                                    if dx * dx + dy * dy <= c.r * c.r {
+                                    let hit = if c.x0 == c.x1 && c.y0 == c.y1 {
+                                        let dx = wxf - c.x0;
+                                        let dy = wyf - c.y0;
+                                        dx * dx + dy * dy <= c.r * c.r
+                                    } else {
+                                        pt_seg_dist(
+                                            Pt::new(wx_mm, wy_mm),
+                                            Pt::new(c.x0 as f64, c.y0 as f64),
+                                            Pt::new(c.x1 as f64, c.y1 as f64),
+                                        ) <= c.r as f64
+                                    };
+                                    if hit {
                                         blend_px_rgba(&mut spx, c.color);
                                     }
                                 }
                             }
                             for c in &p_circles {
                                 if c.is_hole != 0 {
-                                    let dx = wxf - c.x;
-                                    let dy = wyf - c.y;
-                                    if dx * dx + dy * dy <= c.r * c.r {
+                                    let hit = if c.x0 == c.x1 && c.y0 == c.y1 {
+                                        let dx = wxf - c.x0;
+                                        let dy = wyf - c.y0;
+                                        dx * dx + dy * dy <= c.r * c.r
+                                    } else {
+                                        pt_seg_dist(
+                                            Pt::new(wx_mm, wy_mm),
+                                            Pt::new(c.x0 as f64, c.y0 as f64),
+                                            Pt::new(c.x1 as f64, c.y1 as f64),
+                                        ) <= c.r as f64
+                                    };
+                                    if hit {
                                         blend_px_rgba(&mut spx, c.color);
                                     }
                                 }
@@ -389,16 +407,20 @@ fn prepare_primitives(
     let mut circles: Vec<GpuDrawCircle> = Vec::with_capacity(vias.len() * 2 + board.holes.len());
     for v in vias {
         circles.push(GpuDrawCircle {
-            x: v.xy.x as f32,
-            y: v.xy.y as f32,
+            x0: v.xy.x as f32,
+            y0: v.xy.y as f32,
+            x1: v.xy.x as f32,
+            y1: v.xy.y as f32,
             r: (v.size * 0.5) as f32,
             layer_mask: 0x0F,
             color: 0xE6E0B8F0,
             is_hole: 0,
         });
         circles.push(GpuDrawCircle {
-            x: v.xy.x as f32,
-            y: v.xy.y as f32,
+            x0: v.xy.x as f32,
+            y0: v.xy.y as f32,
+            x1: v.xy.x as f32,
+            y1: v.xy.y as f32,
             r: (v.drill * 0.5) as f32,
             layer_mask: 0x0F,
             color: 0x10141CFF,
@@ -407,8 +429,10 @@ fn prepare_primitives(
     }
     for h in &board.holes {
         circles.push(GpuDrawCircle {
-            x: h.xy.x as f32,
-            y: h.xy.y as f32,
+            x0: h.a.x as f32,
+            y0: h.a.y as f32,
+            x1: h.b.x as f32,
+            y1: h.b.y as f32,
             r: h.r as f32,
             layer_mask: 0x0F,
             color: 0x10141CFF,
@@ -972,12 +996,26 @@ fn render_stack_svg(
             }
         }
         for h in &board.holes {
-            if h.xy.x + h.r >= wx_min && h.xy.x - h.r <= wx_max {
-                let _ = writeln!(
-                    svg,
-                    "    <circle cx=\"{:.3}\" cy=\"{:.3}\" r=\"{:.3}\"/>",
-                    h.xy.x, h.xy.y, h.r
-                );
+            let hx_min = h.a.x.min(h.b.x) - h.r;
+            let hx_max = h.a.x.max(h.b.x) + h.r;
+            if hx_max >= wx_min && hx_min <= wx_max {
+                if h.is_slot() {
+                    let _ = writeln!(
+                        svg,
+                        "    <line x1=\"{:.3}\" y1=\"{:.3}\" x2=\"{:.3}\" y2=\"{:.3}\" stroke=\"#10141C\" stroke-width=\"{:.3}\" stroke-linecap=\"round\"/>",
+                        h.a.x,
+                        h.a.y,
+                        h.b.x,
+                        h.b.y,
+                        h.r * 2.0
+                    );
+                } else {
+                    let _ = writeln!(
+                        svg,
+                        "    <circle cx=\"{:.3}\" cy=\"{:.3}\" r=\"{:.3}\"/>",
+                        h.xy.x, h.xy.y, h.r
+                    );
+                }
             }
         }
         svg.push_str("  </g>\n</g></g>\n");

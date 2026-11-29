@@ -218,6 +218,52 @@ fn build_pad_poly(cx: f64, cy: f64, w: f64, h: f64, rot_deg: f64, shape: &str, r
         .collect()
 }
 
+fn drill_capsule_from_dims(center: Pt, dx: f64, dy: f64, rot_deg: f64) -> (Pt, Pt, f64) {
+    let r = round4(dx.min(dy) * 0.5);
+    let half_len = (dx - dy).abs() * 0.5;
+    if half_len <= 1e-6 {
+        return (center, center, r);
+    }
+    let (lx, ly) = if dx > dy { (half_len, 0.0) } else { (0.0, half_len) };
+    let rad = rot_deg.to_radians();
+    let cos_r = rad.cos();
+    let sin_r = rad.sin();
+    // Same KiCad Y-down CCW rotation as `build_pad_poly`
+    let dx_w = lx * cos_r + ly * sin_r;
+    let dy_w = -lx * sin_r + ly * cos_r;
+    let a = Pt::new(round4(center.x - dx_w), round4(center.y - dy_w));
+    let b = Pt::new(round4(center.x + dx_w), round4(center.y + dy_w));
+    (a, b, r)
+}
+
+fn parse_drill_capsule(dr: &Sexp, center: Pt, rot_deg: f64) -> Option<(Pt, Pt, Pt, f64)> {
+    let nums: Vec<f64> = dr
+        .children()
+        .iter()
+        .skip(1)
+        .filter_map(|x| x.as_f64())
+        .collect();
+    let dx = *nums.first()?;
+    let dy = nums.get(1).copied().unwrap_or(dx);
+    if dx <= 0.0 || dy <= 0.0 {
+        return None;
+    }
+    let c = if let Some(off) = dr.find("offset") {
+        let (ox, oy, _) = parse_xy_pair(off).unwrap_or((0.0, 0.0, 0.0));
+        let rad = rot_deg.to_radians();
+        let cos_r = rad.cos();
+        let sin_r = rad.sin();
+        Pt::new(
+            round4(center.x + ox * cos_r + oy * sin_r),
+            round4(center.y - ox * sin_r + oy * cos_r),
+        )
+    } else {
+        center
+    };
+    let (a, b, r) = drill_capsule_from_dims(c, dx, dy, rot_deg);
+    Some((c, a, b, r))
+}
+
 fn edge_arc_points(p1: Pt, pm: Pt, p2: Pt) -> Vec<Pt> {
     let a = ArcSeg {
         net_id: 0,
@@ -465,27 +511,35 @@ pub fn parse_kicad_pcb(path: &Path) -> Result<BoardModel, String> {
 
                     if is_npth {
                         if let Some(dr) = pnode.find("drill") {
-                            let dch = dr.children();
-                            let d1 = dch.iter().skip(1).filter_map(|x| x.as_f64()).fold(0.0, f64::max);
-                            if d1 > 0.0 {
+                            if let Some((c, a, b, r)) = parse_drill_capsule(dr, center, prot) {
                                 holes.push(Hole {
                                     net_id: None,
                                     net_name: String::new(),
-                                    xy: center,
-                                    r: round4(d1 * 0.5),
+                                    xy: c,
+                                    a,
+                                    b,
+                                    r,
                                     npth: true,
                                     ref_name: ref_name.clone(),
                                 });
                             }
                         } else if let Some(sz) = pnode.find("size") {
                             let (sw, sh, _) = parse_xy_pair(sz).unwrap_or((0.0, 0.0, 0.0));
-                            let d1 = sw.max(sh);
-                            if d1 > 0.0 {
+                            let (dx, dy) = if pad_shape == "oval" {
+                                (sw, sh)
+                            } else {
+                                let d1 = sw.max(sh);
+                                (d1, d1)
+                            };
+                            if dx > 0.0 && dy > 0.0 {
+                                let (a, b, r) = drill_capsule_from_dims(center, dx, dy, prot);
                                 holes.push(Hole {
                                     net_id: None,
                                     net_name: String::new(),
                                     xy: center,
-                                    r: round4(d1 * 0.5),
+                                    a,
+                                    b,
+                                    r,
                                     npth: true,
                                     ref_name: ref_name.clone(),
                                 });
@@ -512,14 +566,14 @@ pub fn parse_kicad_pcb(path: &Path) -> Result<BoardModel, String> {
                     let nid = ensure_net(&net_name, &mut nets, &mut net_by_name);
 
                     if let Some(dr) = pnode.find("drill") {
-                        let dch = dr.children();
-                        let d1 = dch.iter().skip(1).filter_map(|x| x.as_f64()).fold(0.0, f64::max);
-                        if d1 > 0.0 {
+                        if let Some((c, a, b, r)) = parse_drill_capsule(dr, center, prot) {
                             holes.push(Hole {
                                 net_id: Some(nid),
                                 net_name: net_name.clone(),
-                                xy: center,
-                                r: round4(d1 * 0.5),
+                                xy: c,
+                                a,
+                                b,
+                                r,
                                 npth: false,
                                 ref_name: ref_name.clone(),
                             });
@@ -1169,5 +1223,25 @@ mod tests {
         assert_eq!(bm.fixed_vias.len(), 18);
         assert!((bm.length - 132.0).abs() < 0.05);
         assert!((bm.width - 17.6).abs() < 0.05);
+
+        let j1_slots: Vec<&Hole> = bm
+            .holes
+            .iter()
+            .filter(|h| h.ref_name == "J1" && h.is_slot())
+            .collect();
+        assert_eq!(j1_slots.len(), 4);
+        let mut slot_lens: Vec<f64> = j1_slots
+            .iter()
+            .map(|h| {
+                assert!((h.r - 0.30).abs() < 1e-3, "slot radius {}", h.r);
+                assert!((h.a.y - h.b.y).abs() < 1e-3, "expected horizontal slot {:?}->{:?}", h.a, h.b);
+                dist(h.a, h.b)
+            })
+            .collect();
+        slot_lens.sort_by(|a, b| a.total_cmp(b));
+        assert!((slot_lens[0] - 0.60).abs() < 1e-3);
+        assert!((slot_lens[1] - 0.60).abs() < 1e-3);
+        assert!((slot_lens[2] - 1.10).abs() < 1e-3);
+        assert!((slot_lens[3] - 1.10).abs() < 1e-3);
     }
 }

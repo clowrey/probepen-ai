@@ -306,8 +306,9 @@ impl RoutingGrid {
 
                     let mut nd = 100.0f64;
                     for nh in &npth_holes {
-                        if (x - nh.xy.x).abs() < nh.r + 1.5 && (y - nh.xy.y).abs() < nh.r + 1.5 {
-                            let d = dist(p, nh.xy) - nh.r;
+                        let ext = nh.half_extent() + 1.5;
+                        if (x - nh.xy.x).abs() < ext && (y - nh.xy.y).abs() < ext {
+                            let d = nh.dist_from_pt(p);
                             if d < nd {
                                 nd = d;
                             }
@@ -317,8 +318,9 @@ impl RoutingGrid {
 
                     let mut sd = StaticDist::default();
                     for ph in &pth_holes {
-                        if (x - ph.xy.x).abs() < ph.r + 1.0 && (y - ph.xy.y).abs() < ph.r + 1.0 {
-                            let d = (dist(p, ph.xy) - ph.r) as f32;
+                        let ext = ph.half_extent() + 1.0;
+                        if (x - ph.xy.x).abs() < ext && (y - ph.xy.y).abs() < ext {
+                            let d = ph.dist_from_pt(p) as f32;
                             if let Some(nid) = ph.net_id {
                                 insert_top2(&mut sd, (nid + 1) as u16, d);
                             }

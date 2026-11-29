@@ -170,12 +170,13 @@ pub fn stitch_pour_islands(
                 }
                 // Holes
                 if board.holes.iter().any(|h| {
-                    let h_gap = dist(pt, h.xy) - h.r - VIA_DRILL_R;
+                    let d_hole = h.dist_from_pt(pt);
+                    let h_gap = d_hole - VIA_DRILL_R;
                     if h_gap < 0.265 {
                         return true;
                     }
                     if h.npth || h.net_id != Some(nid) {
-                        return dist(pt, h.xy) - h.r - VIA_PAD_R < 0.265;
+                        return d_hole - VIA_PAD_R < 0.265;
                     }
                     false
                 }) {

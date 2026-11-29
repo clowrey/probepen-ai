@@ -432,7 +432,7 @@ struct GpuDrawArc {
 };
 
 struct GpuDrawCircle {
-    float x, y, r;
+    float x0, y0, x1, y1, r;
     uint32_t layer_mask;
     uint32_t color;
     uint32_t is_hole;
@@ -609,20 +609,24 @@ extern "C" __global__ void raster_board_panel(
                 }
             }
 
-            // 4. Vias & Holes (copper pads first, then drill centers)
+            // 4. Vias & Holes/Slots (copper pads first, then drill centers)
             for (uint32_t ci = 0; ci < n_circles; ++ci) {
                 GpuDrawCircle c = circles[ci];
                 if (c.is_hole != 0u || (layer_mask & c.layer_mask) == 0u) continue;
-                float dx = wx - c.x, dy = wy - c.y;
-                if (dx * dx + dy * dy <= c.r * c.r) {
+                bool hit = (c.x0 == c.x1 && c.y0 == c.y1)
+                    ? ((wx - c.x0) * (wx - c.x0) + (wy - c.y0) * (wy - c.y0) <= c.r * c.r)
+                    : (dev_pt_seg_d2(wx, wy, c.x0, c.y0, c.x1, c.y1) <= c.r * c.r);
+                if (hit) {
                     blend_pixel(spx, c.color);
                 }
             }
             for (uint32_t ci = 0; ci < n_circles; ++ci) {
                 GpuDrawCircle c = circles[ci];
                 if (c.is_hole == 0u || (layer_mask & c.layer_mask) == 0u) continue;
-                float dx = wx - c.x, dy = wy - c.y;
-                if (dx * dx + dy * dy <= c.r * c.r) {
+                bool hit = (c.x0 == c.x1 && c.y0 == c.y1)
+                    ? ((wx - c.x0) * (wx - c.x0) + (wy - c.y0) * (wy - c.y0) <= c.r * c.r)
+                    : (dev_pt_seg_d2(wx, wy, c.x0, c.y0, c.x1, c.y1) <= c.r * c.r);
+                if (hit) {
                     blend_pixel(spx, c.color);
                 }
             }

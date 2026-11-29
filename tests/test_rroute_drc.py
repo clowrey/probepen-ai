@@ -228,6 +228,14 @@ def test_rroute_render_svg_valid(rroute_bin: Path, tmp_path: Path):
         assert any("A" in p.attrib.get("d", "") for p in paths)
         assert any(p.attrib.get("fill-rule") == "evenodd" for p in paths)
 
+    full_root = ET.parse(full_svg).getroot()
+    ns = "{http://www.w3.org/2000/svg}"
+    slot_lines = [
+        ln for ln in full_root.findall(f".//{ns}line")
+        if ln.attrib.get("stroke") == "#10141C" and ln.attrib.get("stroke-linecap") == "round"
+    ]
+    assert len(slot_lines) >= 20, f"expected >=20 USB-C slot lines across 5 panels, got {len(slot_lines)}"
+
 
 def _arc_len(x0: float, y0: float, xm: float, ym: float, x1: float, y1: float) -> float:
     import math

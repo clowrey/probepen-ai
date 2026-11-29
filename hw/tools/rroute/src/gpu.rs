@@ -149,8 +149,10 @@ unsafe impl ValidAsZeroBits for GpuDrawSeg {}
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct GpuDrawCircle {
-    pub x: f32,
-    pub y: f32,
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
     pub r: f32,
     pub layer_mask: u32,
     pub color: u32,
@@ -1508,10 +1510,10 @@ impl GpuEngine {
                 .copied()
                 .filter(|c| {
                     (lmask & c.layer_mask) != 0
-                        && c.x + c.r >= wx_min
-                        && c.x - c.r <= wx1
-                        && c.y + c.r >= wy_min
-                        && c.y - c.r <= wy1
+                        && c.x0.max(c.x1) + c.r >= wx_min
+                        && c.x0.min(c.x1) - c.r <= wx1
+                        && c.y0.max(c.y1) + c.r >= wy_min
+                        && c.y0.min(c.y1) - c.r <= wy1
                 })
                 .collect();
 

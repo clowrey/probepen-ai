@@ -395,7 +395,11 @@ impl FilledZones {
                     for h in &board.holes {
                         if h.npth || h.net_id != Some(jz.net_id) {
                             let clr = jz.clearance.max(0.25);
-                            rasterize_disk(&mut blocked, bx0, by0, zw, zh, h.xy.x, h.xy.y, h.r + clr);
+                            if h.is_slot() {
+                                rasterize_capsule(&mut blocked, bx0, by0, zw, zh, h.a, h.b, h.r + clr);
+                            } else {
+                                rasterize_disk(&mut blocked, bx0, by0, zw, zh, h.xy.x, h.xy.y, h.r + clr);
+                            }
                         }
                     }
 
