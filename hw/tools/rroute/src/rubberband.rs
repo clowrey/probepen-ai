@@ -147,13 +147,27 @@ pub fn rubberband_and_fit_arcs(
     board: &BoardModel,
     grid: &RoutingGrid,
     segs_in: Vec<Seg>,
+    pre_arcs: &[ArcSeg],
     vias: &[Via],
+    locked_nets: &HashSet<usize>,
 ) -> (Vec<Seg>, Vec<ArcSeg>) {
     let t0 = Instant::now();
     let env = ClearEnv::new(board, vias);
 
     let mut segs: Vec<Option<Seg>> = segs_in.into_iter().map(Some).collect();
     let mut obs_segs: Vec<Option<Seg>> = segs.clone();
+    for arc in pre_arcs {
+        for cw in arc.to_chords(0.06).windows(2) {
+            obs_segs.push(Some(Seg {
+                net_id: arc.net_id,
+                layer: arc.layer,
+                width: arc.width,
+                a: cw[0],
+                b: cw[1],
+                fixed: true,
+            }));
+        }
+    }
     let mut seg_grids = [
         SpatialGrid::new(1.0),
         SpatialGrid::new(1.0),
@@ -166,11 +180,11 @@ pub fn rubberband_and_fit_arcs(
         }
     }
 
-    // Extract chains across signal & local power nets (leave fixed, GroundPlane, and In2-layer rails untouched)
+    // Extract chains across signal & local power nets (leave fixed, locked diff pairs, GroundPlane, and In2-layer rails untouched)
     let mut pairs: Vec<(usize, usize)> = {
         let mut set = HashSet::new();
         for s in segs.iter().flatten() {
-            if s.fixed {
+            if s.fixed || locked_nets.contains(&s.net_id) {
                 continue;
             }
             let role = board.nets[s.net_id].role;
@@ -466,7 +480,7 @@ pub fn rubberband_and_fit_arcs(
     }
 
     // Reconstruct each chain using clearance-checked RDP + smooth tangent circular ArcSegs
-    let mut out_arcs: Vec<ArcSeg> = Vec::new();
+    let mut out_arcs: Vec<ArcSeg> = pre_arcs.to_vec();
     let mut arc_chains_fitted = 0usize;
     let _ = &mut pairs;
 

@@ -79,6 +79,8 @@ pub struct NetRoute {
     pub complete: bool,
     pub failed_starts: Vec<(usize, usize, usize)>,
     pub failed_targets: Vec<(usize, usize, usize)>,
+    pub pre_segs: Vec<crate::model::Seg>,
+    pub pre_arcs: Vec<crate::model::ArcSeg>,
 }
 
 #[derive(Clone)]
@@ -542,6 +544,56 @@ pub fn rip_up_route(grid: &mut RoutingGrid, route: &NetRoute) {
     for &li in &route.stamped {
         grid.remove_occ(li, route.net_id);
     }
+}
+
+fn rasterize_pre_route_to_stamped(
+    grid: &RoutingGrid,
+    scratch: &mut AstarScratch,
+    segs: &[crate::model::Seg],
+    arcs: &[crate::model::ArcSeg],
+) -> Vec<usize> {
+    let mut paths: Vec<GridPath> = Vec::new();
+    for s in segs {
+        let l = dist(s.a, s.b);
+        let steps = (l / (RES * 0.5)).ceil().max(1.0) as usize;
+        let mut cells = Vec::with_capacity(steps + 1);
+        for k in 0..=steps {
+            let t = (k as f64) / (steps as f64);
+            let ix = gx(s.a.x + (s.b.x - s.a.x) * t).clamp(0, (GW - 1) as isize) as usize;
+            let iy = gy(s.a.y + (s.b.y - s.a.y) * t).clamp(0, (GH - 1) as isize) as usize;
+            if cells.last() != Some(&(ix, iy)) {
+                cells.push((ix, iy));
+            }
+        }
+        paths.push(GridPath {
+            layer: s.layer,
+            width: s.width,
+            cells,
+        });
+    }
+    for arc in arcs {
+        for cw in arc.to_chords(0.04).windows(2) {
+            let l = dist(cw[0], cw[1]);
+            let steps = (l / (RES * 0.5)).ceil().max(1.0) as usize;
+            let mut cells = Vec::with_capacity(steps + 1);
+            for k in 0..=steps {
+                let t = (k as f64) / (steps as f64);
+                let ix = gx(cw[0].x + (cw[1].x - cw[0].x) * t).clamp(0, (GW - 1) as isize) as usize;
+                let iy = gy(cw[0].y + (cw[1].y - cw[0].y) * t).clamp(0, (GH - 1) as isize) as usize;
+                if cells.last() != Some(&(ix, iy)) {
+                    cells.push((ix, iy));
+                }
+            }
+            paths.push(GridPath {
+                layer: arc.layer,
+                width: arc.width,
+                cells,
+            });
+        }
+    }
+    let mut stamped = Vec::new();
+    collect_stamped(grid, scratch, 0.0, &paths, &[], &mut stamped);
+    stamped
 }
 
 struct SearchOpts<'a> {
@@ -1359,6 +1411,8 @@ fn route_single_task_impl(
             complete,
             failed_starts,
             failed_targets,
+            pre_segs: Vec::new(),
+            pre_arcs: Vec::new(),
         };
     }
 
@@ -1378,6 +1432,8 @@ fn route_single_task_impl(
             complete: true,
             failed_starts,
             failed_targets,
+            pre_segs: Vec::new(),
+            pre_arcs: Vec::new(),
         };
     }
 
@@ -1554,6 +1610,8 @@ fn route_single_task_impl(
         complete,
         failed_starts,
         failed_targets,
+        pre_segs: Vec::new(),
+        pre_arcs: Vec::new(),
     }
 }
 
@@ -1775,6 +1833,8 @@ fn reroute_dirty_ground_taps(
         complete,
         failed_starts,
         failed_targets,
+        pre_segs: Vec::new(),
+        pre_arcs: Vec::new(),
     }
 }
 
@@ -1814,6 +1874,31 @@ fn route_in2_mm(route: &NetRoute) -> f64 {
         }
     }
     tot
+}
+
+fn cell_has_real_conflict(
+    grid: &RoutingGrid,
+    li: usize,
+    partners: &HashMap<usize, usize>,
+) -> bool {
+    let o = &grid.occ[li];
+    if o.n_distinct <= 1 {
+        return false;
+    }
+    if o.n_distinct == 2 && !partners.is_empty() {
+        let mut pair = [0usize; 2];
+        let mut k = 0usize;
+        for &nid1 in &o.nets {
+            if nid1 != 0 && k < 2 {
+                pair[k] = (nid1 - 1) as usize;
+                k += 1;
+            }
+        }
+        if k == 2 && partners.get(&pair[0]).copied() == Some(pair[1]) {
+            return false;
+        }
+    }
+    true
 }
 
 fn phase0_key(net: &crate::model::NetInfo) -> (u8, i32, String) {
@@ -1859,17 +1944,71 @@ pub fn solve_board(
     let dm_id = board.net_by_name.get("USB_DM").copied();
     let dp_id = board.net_by_name.get("USB_DP").copied();
 
+    // Phase -1: Pre-route coupled 90 ohm F.Cu USB differential pairs (U1 -> R12/R13 -> D1 -> J1)
+    let mut locked_diff_nets: HashSet<usize> = HashSet::new();
+    let mut diff_pair_partners: HashMap<usize, usize> = HashMap::new();
+    let diff_res = crate::diffpair::route_usb_diff_pairs(board, grid);
+    if !diff_res.routes_by_net.is_empty() {
+        eprintln!(
+            "[rroute-diff] stackup JLC04161H-7628: w={:.2}mm s={:.2}mm pitch={:.2}mm er_eff={:.2} Z0={:.1}ohm Zdiff_bare={:.1}ohm Zdiff_sm={:.1}ohm ({} nets pre-routed)",
+            diff_res.spec.w_mm,
+            diff_res.spec.s_mm,
+            diff_res.spec.pitch_mm,
+            diff_res.spec.er_eff,
+            diff_res.spec.z0_ohm,
+            diff_res.spec.zdiff_bare_ohm,
+            diff_res.spec.zdiff_ohm,
+            diff_res.routes_by_net.len(),
+        );
+    }
+    for (net_id, (pre_segs, pre_arcs)) in diff_res.routes_by_net {
+        if let Some(&ti) = task_idx_by_net.get(&net_id) {
+            let stamped = rasterize_pre_route_to_stamped(grid, &mut scratch, &pre_segs, &pre_arcs);
+            let r = NetRoute {
+                net_id,
+                paths: Vec::new(),
+                vias: Vec::new(),
+                stamped,
+                ground_subs: Vec::new(),
+                complete: true,
+                failed_starts: Vec::new(),
+                failed_targets: Vec::new(),
+                pre_segs,
+                pre_arcs,
+            };
+            stamp_route(grid, &r);
+            routes[ti] = Some(r);
+            locked_diff_nets.insert(net_id);
+        }
+    }
+    if let (Some(dp), Some(dm)) = (dp_id, dm_id) {
+        if locked_diff_nets.contains(&dp) && locked_diff_nets.contains(&dm) {
+            diff_pair_partners.insert(dp, dm);
+            diff_pair_partners.insert(dm, dp);
+        }
+    }
+    if let (Some(&cdp), Some(&cdm)) = (
+        board.net_by_name.get("USB_CONN_DP"),
+        board.net_by_name.get("USB_CONN_DM"),
+    ) {
+        if locked_diff_nets.contains(&cdp) && locked_diff_nets.contains(&cdm) {
+            diff_pair_partners.insert(cdp, cdm);
+            diff_pair_partners.insert(cdm, cdp);
+        }
+    }
+
     // Phase 0: sequential critical nose/crystal/USB_DM-DP/AdcBus seeds before parallel PathFinder
     let mut phase0: Vec<usize> = (0..tasks.len())
         .filter(|&i| {
-            matches!(
-                board.nets[tasks[i].net_id].role,
-                NetRole::Crystal | NetRole::HvInput | NetRole::UsbMcuPair | NetRole::AdcBus
-            ) || plan
-                .overrides
-                .get(&tasks[i].net_id)
-                .and_then(|o| o.priority)
-                .map_or(false, |p| p <= 2)
+            !locked_diff_nets.contains(&tasks[i].net_id)
+                && (matches!(
+                    board.nets[tasks[i].net_id].role,
+                    NetRole::Crystal | NetRole::HvInput | NetRole::UsbMcuPair | NetRole::AdcBus
+                ) || plan
+                    .overrides
+                    .get(&tasks[i].net_id)
+                    .and_then(|o| o.priority)
+                    .map_or(false, |p| p <= 2))
         })
         .collect();
     phase0.sort_by_key(|&i| {
@@ -2051,9 +2190,11 @@ pub fn solve_board(
                         }
                     }
                     for &li in &r.stamped {
-                        if grid.is_shared(li) {
-                            dirty_nets.insert(r.net_id);
-                            actually_shared_nets.insert(r.net_id);
+                        if cell_has_real_conflict(grid, li, &diff_pair_partners) {
+                            if !locked_diff_nets.contains(&r.net_id) {
+                                dirty_nets.insert(r.net_id);
+                                actually_shared_nets.insert(r.net_id);
+                            }
                             shared_cells.insert(li);
                         }
                     }
@@ -2174,6 +2315,7 @@ pub fn solve_board(
             }
             let mut list: Vec<usize> = dirty_nets
                 .into_iter()
+                .filter(|nid| !locked_diff_nets.contains(nid))
                 .filter_map(|nid| task_idx_by_net.get(&nid).copied())
                 .collect();
             if iter % 3 == 0 {

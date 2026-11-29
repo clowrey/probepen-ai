@@ -280,12 +280,13 @@ pub fn classify_net(name: &str, netclass: &str) -> (NetRole, f64, f64) {
     if name.starts_with("__NC__") {
         return (NetRole::UnusedNc, 0.15, 0.15);
     }
+    let usb_w = usb_diff_pair_spec().w_mm;
     match name {
         "CH1_TIP" | "CH2_TIP" => (NetRole::HvInput, 0.25, 0.25),
         "CH1_HV_MID" | "CH2_HV_MID" => (NetRole::HvInput, 0.22, 0.22),
         "XIN" | "XOUT_RAW" | "XOUT_XTAL" => (NetRole::Crystal, 0.15, 0.15),
-        "USB_DM" | "USB_DP" => (NetRole::UsbMcuPair, 0.15, 0.15),
-        "USB_CONN_DP" | "USB_CONN_DM" => (NetRole::UsbConnPair, 0.18, 0.18),
+        "USB_DM" | "USB_DP" => (NetRole::UsbMcuPair, usb_w, usb_w),
+        "USB_CONN_DP" | "USB_CONN_DM" => (NetRole::UsbConnPair, usb_w, usb_w),
         "ADC_CLK_MCU" | "ADC_CLKB_MCU" => (NetRole::AdcBus, 0.13, 0.13),
         "ADC_ENCA" | "ADC_ENCB" => (NetRole::AdcBus, 0.15, 0.15),
         n if n.starts_with("ADCA_D") || n.starts_with("ADCB_D") => (NetRole::AdcBus, 0.13, 0.13),
@@ -682,5 +683,97 @@ impl BoardModel {
 
     pub fn net_name(&self, id: usize) -> &str {
         &self.nets[id].name
+    }
+}
+
+/// Edge-coupled differential pair geometry for microstrip over reference plane.
+#[derive(Debug, Clone, Copy)]
+pub struct DiffPairSpec {
+    pub w_mm: f64,
+    pub s_mm: f64,
+    pub pitch_mm: f64,
+    pub er_eff: f64,
+    pub z0_ohm: f64,
+    pub zdiff_bare_ohm: f64,
+    pub zdiff_ohm: f64,
+}
+
+/// Evaluate Hammerstad-Jensen microstrip Z0 and IPC-2141 edge-coupled Zdiff
+/// (with conformal solder mask / adjacent coplanar GND reduction of ~4.0 ohm).
+fn eval_microstrip_diff(w_mm: f64, s_mm: f64, h_mm: f64, er: f64, t_mm: f64) -> DiffPairSpec {
+    let u = w_mm / h_mm;
+    let th = t_mm / h_mm;
+    let coth = 1.0 / (6.517 * u).sqrt().tanh();
+    let du1 = (th / std::f64::consts::PI)
+        * (1.0 + 4.0 * std::f64::consts::E / (th * coth * coth)).ln();
+    let du = 0.5 * du1 * (1.0 + 1.0 / (er - 1.0).sqrt().cosh());
+    let ue = u + du;
+    let a = 1.0
+        + (1.0 / 49.0) * ((ue.powi(4) + (ue / 52.0).powi(2)) / (ue.powi(4) + 0.432)).ln()
+        + (1.0 / 18.7) * (1.0 + (ue / 18.1).powi(3)).ln();
+    let b = 0.564 * ((er - 0.9) / (er + 3.0)).powf(0.053);
+    let er_eff = (er + 1.0) * 0.5 + ((er - 1.0) * 0.5) * (1.0 + 10.0 / ue).powf(-a * b);
+    let fu = 6.0 + (2.0 * std::f64::consts::PI - 6.0) * (-(30.666 / ue).powf(0.7528)).exp();
+    let z0_air = 59.9585 * (fu / ue + (1.0 + (2.0 / ue).powi(2)).sqrt()).ln();
+    let z0_ohm = z0_air / er_eff.sqrt();
+    let zdiff_bare_ohm = 2.0 * z0_ohm * (1.0 - 0.48 * (-0.96 * s_mm / h_mm).exp());
+    let zdiff_ohm = zdiff_bare_ohm - 4.0;
+    DiffPairSpec {
+        w_mm,
+        s_mm,
+        pitch_mm: ((w_mm + s_mm) * 1000.0).round() / 1000.0,
+        er_eff,
+        z0_ohm,
+        zdiff_bare_ohm,
+        zdiff_ohm,
+    }
+}
+
+/// Select the closest 90 ohm differential pair (w, s) on 0.01 mm steps honoring min_clr_mm and w >= 0.12 mm.
+/// Prefers grid-friendly center-to-center pitch (0.05 mm multiple) when within 0.3 ohm of optimal.
+pub fn calc_diff_pair_90ohm(h_mm: f64, er: f64, t_mm: f64, min_clr_mm: f64) -> DiffPairSpec {
+    let target = 90.0;
+    let mut best: Option<(f64, DiffPairSpec)> = None;
+    for wi in 15..=28 {
+        let w = (wi as f64) * 0.01;
+        for si in 10..=20 {
+            let s = (si as f64) * 0.01;
+            if s < min_clr_mm || w < 0.12 {
+                continue;
+            }
+            let spec = eval_microstrip_diff(w, s, h_mm, er, t_mm);
+            let pitch_ticks = ((w + s) / 0.05).round();
+            let off_pitch = ((w + s) - pitch_ticks * 0.05).abs();
+            // Mild preference for exact 0.05 mm pitch alignment (0.35 mm, 0.40 mm) & wider trace within 1 ohm
+            let score = (spec.zdiff_ohm - target).abs() + if off_pitch < 1e-4 { 0.0 } else { 0.5 };
+            if best.as_ref().map_or(true, |(bs, _)| score < *bs) {
+                best = Some((score, spec));
+            }
+        }
+    }
+    best.map(|x| x.1)
+        .unwrap_or_else(|| eval_microstrip_diff(0.22, 0.13, h_mm, er, t_mm))
+}
+
+/// JLCPCB JLC04161H-7628 stackup: F.Cu -> In1.Cu GND prepreg h = 0.2104 mm, er = 4.6, 1 oz Cu = 0.035 mm, clr >= 0.10 mm.
+pub fn usb_diff_pair_spec() -> DiffPairSpec {
+    calc_diff_pair_90ohm(0.2104, 4.6, 0.035, 0.10)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_calc_diff_pair_90ohm_jlc7628() {
+        let spec = usb_diff_pair_spec();
+        assert!((spec.w_mm - 0.22).abs() < 1e-6, "got w={}", spec.w_mm);
+        assert!((spec.s_mm - 0.13).abs() < 1e-6, "got s={}", spec.s_mm);
+        assert!((spec.pitch_mm - 0.35).abs() < 1e-6, "got pitch={}", spec.pitch_mm);
+        assert!(
+            (spec.zdiff_ohm - 90.0).abs() <= 1.0,
+            "expected Zdiff near 90 ohm, got {:.2}",
+            spec.zdiff_ohm
+        );
     }
 }

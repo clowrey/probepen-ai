@@ -5,7 +5,7 @@ use crate::geom::{
     pt_poly_signed_dist, pt_seg_dist, seg_poly_dist, seg_seg_dist, BBox, Pt, SpatialGrid,
 };
 use crate::grid::{wx, wy};
-use crate::model::{BoardModel, Pad, Seg, Via, LAYER_B, LAYER_IN1, VIA_DRILL_R, VIA_PAD_R};
+use crate::model::{ArcSeg, BoardModel, Pad, Seg, Via, LAYER_B, LAYER_IN1, VIA_DRILL_R, VIA_PAD_R};
 use crate::solver::NetRoute;
 
 const BEND_COST: f64 = 0.45;
@@ -42,8 +42,13 @@ pub fn round4(v: f64) -> f64 {
     (v * 10000.0).round() / 10000.0
 }
 
-pub fn routes_to_segments(board: &BoardModel, routes: &[NetRoute]) -> (Vec<Seg>, Vec<Via>) {
+pub fn routes_to_segments(
+    board: &BoardModel,
+    routes: &[NetRoute],
+) -> (Vec<Seg>, Vec<ArcSeg>, Vec<Via>, HashSet<usize>) {
     let mut segs: Vec<Seg> = board.fixed_segs.clone();
+    let mut pre_arcs: Vec<ArcSeg> = Vec::new();
+    let mut locked_nets: HashSet<usize> = HashSet::new();
     let mut vias: Vec<Via> = board.fixed_vias.clone();
 
     let fixed_vpts: Vec<(usize, Pt)> = board
@@ -54,6 +59,11 @@ pub fn routes_to_segments(board: &BoardModel, routes: &[NetRoute]) -> (Vec<Seg>,
     let mut seen_seg: HashSet<(usize, usize, (i64, i64), (i64, i64))> = HashSet::new();
 
     for r in routes {
+        if !r.pre_segs.is_empty() || !r.pre_arcs.is_empty() {
+            locked_nets.insert(r.net_id);
+            segs.extend(r.pre_segs.iter().cloned());
+            pre_arcs.extend(r.pre_arcs.iter().cloned());
+        }
         let mut net_vpts: Vec<Pt> = fixed_vpts
             .iter()
             .filter(|(nid, _)| *nid == r.net_id)
@@ -257,7 +267,7 @@ pub fn routes_to_segments(board: &BoardModel, routes: &[NetRoute]) -> (Vec<Seg>,
             }
         }
     }
-    (segs, vias)
+    (segs, pre_arcs, vias, locked_nets)
 }
 
 pub struct ClearEnv<'a> {
@@ -525,9 +535,30 @@ fn bend_cost(din: Option<u8>, dnew: Option<u8>) -> Option<f64> {
     }
 }
 
-pub fn tidy_segments(board: &BoardModel, segs_in: Vec<Seg>, vias: &[Via]) -> Vec<Seg> {
+pub fn tidy_segments(
+    board: &BoardModel,
+    segs_in: Vec<Seg>,
+    pre_arcs: &[ArcSeg],
+    vias: &[Via],
+    locked_nets: &HashSet<usize>,
+) -> Vec<Seg> {
     let env = ClearEnv::new(board, vias);
     let mut segs: Vec<Option<Seg>> = segs_in.into_iter().map(Some).collect();
+    let real_len = segs.len();
+    let mut pre_chord_ids: Vec<usize> = Vec::new();
+    for arc in pre_arcs {
+        for cw in arc.to_chords(0.06).windows(2) {
+            pre_chord_ids.push(segs.len());
+            segs.push(Some(Seg {
+                net_id: arc.net_id,
+                layer: arc.layer,
+                width: arc.width,
+                a: cw[0],
+                b: cw[1],
+                fixed: true,
+            }));
+        }
+    }
     let mut seg_grids = [
         SpatialGrid::new(1.0),
         SpatialGrid::new(1.0),
@@ -542,8 +573,8 @@ pub fn tidy_segments(board: &BoardModel, segs_in: Vec<Seg>, vias: &[Via]) -> Vec
 
     let mut pairs: Vec<(usize, usize)> = {
         let mut set = HashSet::new();
-        for s in segs.iter().flatten() {
-            if !s.fixed {
+        for s in segs.iter().take(real_len).flatten() {
+            if !s.fixed && !locked_nets.contains(&s.net_id) {
                 set.insert((s.net_id, s.layer));
             }
         }
@@ -961,15 +992,23 @@ pub fn tidy_segments(board: &BoardModel, segs_in: Vec<Seg>, vias: &[Via]) -> Vec
         pairs.reverse();
     }
 
+    for id in pre_chord_ids {
+        segs[id] = None;
+    }
     let mut out: Vec<Seg> = segs.into_iter().flatten().collect();
-    prune_dangling_stubs(board, &mut out, vias);
+    prune_dangling_stubs(board, &mut out, vias, locked_nets);
     out
 }
 
-fn prune_dangling_stubs(board: &BoardModel, segs: &mut Vec<Seg>, vias: &[Via]) {
+fn prune_dangling_stubs(
+    board: &BoardModel,
+    segs: &mut Vec<Seg>,
+    vias: &[Via],
+    locked_nets: &HashSet<usize>,
+) {
     // Snap near-via endpoints to exact via centers and drop zero-length stubs
     for s in segs.iter_mut() {
-        if s.fixed { continue; }
+        if s.fixed || locked_nets.contains(&s.net_id) { continue; }
         for v in vias {
             if v.net_id == s.net_id {
                 if dist(s.a, v.xy) < 0.055 { s.a = v.xy; }
@@ -977,7 +1016,7 @@ fn prune_dangling_stubs(board: &BoardModel, segs: &mut Vec<Seg>, vias: &[Via]) {
             }
         }
     }
-    segs.retain(|s| s.fixed || dist(s.a, s.b) > 1e-3);
+    segs.retain(|s| s.fixed || locked_nets.contains(&s.net_id) || dist(s.a, s.b) > 1e-3);
 
     // Iteratively remove non-fixed degree-1 segments whose free end is disconnected
     loop {
@@ -986,7 +1025,7 @@ fn prune_dangling_stubs(board: &BoardModel, segs: &mut Vec<Seg>, vias: &[Via]) {
         let mut removed = 0usize;
         for i in 0..n {
             let s = &segs[i];
-            if s.fixed { continue; }
+            if s.fixed || locked_nets.contains(&s.net_id) { continue; }
             let hw = s.width * 0.5;
             let mut both_ok = true;
             let touches_external = |ep: Pt| -> bool {
