@@ -1994,6 +1994,7 @@ pub fn solve_board(
     let mut abort_reason: Option<String> = None;
 
     for iter in 0..max_iters {
+        let mut deadlock_rip_nets: HashSet<usize> = HashSet::new();
         let to_route: Vec<usize> = if iter == 0 {
             let mut list: Vec<usize> = (0..tasks.len()).filter(|i| routes[*i].is_none()).collect();
             list.sort_by_key(|&i| {
@@ -2009,6 +2010,7 @@ pub fn solve_board(
         } else {
             let mut dirty_nets = BTreeSet::new();
             let mut shared_cells = BTreeSet::new();
+            let mut actually_shared_nets: HashSet<usize> = HashSet::new();
             let mut incomplete_cnt = 0usize;
             for (ti, r_opt) in routes.iter().enumerate() {
                 if let Some(r) = r_opt {
@@ -2051,6 +2053,7 @@ pub fn solve_board(
                     for &li in &r.stamped {
                         if grid.is_shared(li) {
                             dirty_nets.insert(r.net_id);
+                            actually_shared_nets.insert(r.net_id);
                             shared_cells.insert(li);
                         }
                     }
@@ -2095,8 +2098,28 @@ pub fn solve_board(
                 stagnant += 1;
             }
             if iter >= 12 && stagnant >= 4 && shared_cells.len() <= 64 {
-                // Break planar/topological deadlocks by also ripping same-role nets and nearby nets
+                // Break planar/topological deadlocks by ripping colliding nets simultaneously and decaying local stale history
                 stagnant = 0;
+                deadlock_rip_nets = actually_shared_nets.clone();
+                let mut decayed = HashSet::new();
+                for &li in &shared_cells {
+                    let lay = li / NCELLS;
+                    let c = li % NCELLS;
+                    let cx = (c % GW) as isize;
+                    let cy = (c / GW) as isize;
+                    for dy in -14isize..=14 {
+                        for dx in -14isize..=14 {
+                            let nx = cx + dx;
+                            let ny = cy + dy;
+                            if nx >= 0 && nx < GW as isize && ny >= 0 && ny < GH as isize {
+                                let nli = lidx(lay, cidx(nx as usize, ny as usize));
+                                if decayed.insert(nli) {
+                                    grid.hist[nli] *= 0.25;
+                                }
+                            }
+                        }
+                    }
+                }
                 let dirty_roles: HashSet<NetRole> = dirty_nets
                     .iter()
                     .map(|&nid| board.nets[nid].role)
@@ -2198,12 +2221,21 @@ pub fn solve_board(
             planar_seq_list.sort_by_key(|&ti| {
                 let n = &board.nets[tasks[ti].net_id];
                 let k = phase0_key(n);
-                if iter % 4 == 3 {
+                if iter % 4 == 3 && deadlock_rip_nets.is_empty() {
                     (k.0, -k.1, k.2)
                 } else {
                     k
                 }
             });
+            if !deadlock_rip_nets.is_empty() {
+                for &ti in &planar_seq_list {
+                    if deadlock_rip_nets.contains(&tasks[ti].net_id) {
+                        if let Some(old) = routes[ti].take() {
+                            rip_up_route(grid, &old);
+                        }
+                    }
+                }
+            }
             for ti in planar_seq_list {
                 if let Some(old) = routes[ti].take() {
                     rip_up_route(grid, &old);

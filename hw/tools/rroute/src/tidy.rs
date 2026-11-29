@@ -51,6 +51,7 @@ pub fn routes_to_segments(board: &BoardModel, routes: &[NetRoute]) -> (Vec<Seg>,
         .iter()
         .map(|v| (v.net_id, v.xy))
         .collect();
+    let mut seen_seg: HashSet<(usize, usize, (i64, i64), (i64, i64))> = HashSet::new();
 
     for r in routes {
         let mut net_vpts: Vec<Pt> = fixed_vpts
@@ -239,14 +240,19 @@ pub fn routes_to_segments(board: &BoardModel, routes: &[NetRoute]) -> (Vec<Seg>,
                 let a = snap_pt(w[0]);
                 let b = snap_pt(w[1]);
                 if dist(a, b) > 1e-4 {
-                    segs.push(Seg {
-                        net_id: r.net_id,
-                        layer: gp.layer,
-                        width: gp.width,
-                        a,
-                        b,
-                        fixed: false,
-                    });
+                    let ka = pkey(a);
+                    let kb = pkey(b);
+                    let edge = if ka <= kb { (ka, kb) } else { (kb, ka) };
+                    if seen_seg.insert((r.net_id, gp.layer, edge.0, edge.1)) {
+                        segs.push(Seg {
+                            net_id: r.net_id,
+                            layer: gp.layer,
+                            width: gp.width,
+                            a,
+                            b,
+                            fixed: false,
+                        });
+                    }
                 }
             }
         }
@@ -583,14 +589,23 @@ pub fn tidy_segments(board: &BoardModel, segs_in: Vec<Seg>, vias: &[Via]) -> Vec
                 ends.entry(pkey(s.b)).or_default().push(t);
             }
 
-            // Detect tees / fixed mid-touch points
+            // Detect true mid-segment T-junctions (skipping own pad/via terminals and adjacent segments)
             let mut frozen = HashSet::new();
             let mut tee = HashSet::new();
             for &t in &tids {
                 let st = segs[t].as_ref().unwrap();
+                let ea = pkey(st.a);
+                let eb = pkey(st.b);
                 for &ep in &[st.a, st.b] {
                     let k = pkey(ep);
                     if ends.get(&k).map_or(0, |v| v.len()) != 1 {
+                        continue;
+                    }
+                    if net_vias.iter().any(|&vp| dist(ep, vp) < 0.045)
+                        || net_pad_objs
+                            .iter()
+                            .any(|pad| pt_poly_dist(ep, &pad.poly) <= st.width * 0.5 + 0.02)
+                    {
                         continue;
                     }
                     for &u in &tids {
@@ -598,7 +613,8 @@ pub fn tidy_segments(board: &BoardModel, segs_in: Vec<Seg>, vias: &[Via]) -> Vec
                             continue;
                         }
                         let su = segs[u].as_ref().unwrap();
-                        if pkey(su.a) == k || pkey(su.b) == k {
+                        let (ua, ub) = (pkey(su.a), pkey(su.b));
+                        if ua == ea || ub == ea || ua == eb || ub == eb {
                             continue;
                         }
                         if pt_seg_dist(ep, su.a, su.b) < (st.width + su.width) * 0.5 {
@@ -814,9 +830,10 @@ pub fn tidy_segments(board: &BoardModel, segs_in: Vec<Seg>, vias: &[Via]) -> Vec
                     }
                 }
 
-                // Pad-entry slide on P[n] (disabled when endpoint is already anchored at pad center)
+                // Pad-entry slide on P[n] (disabled when endpoint is anchored at pad center or non-deg-1)
                 let end_p = pts[n];
-                let end_at_center = net_pad_objs.iter().any(|pad| dist(end_p, pad.center) < 0.04);
+                let end_at_center = ends.get(&pkey(end_p)).map_or(0, |v| v.len()) != 1
+                    || net_pad_objs.iter().any(|pad| dist(end_p, pad.center) < 0.04);
                 if !end_at_center {
                     if let Some(&pad_poly) = net_pads.iter().find(|poly| in_poly(end_p, poly)) {
                     let deep_inside = |q: Pt| -> bool {

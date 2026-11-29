@@ -235,9 +235,18 @@ pub fn rubberband_and_fit_arcs(
         let mut tee = HashSet::new();
         for &t in &tids {
             let st = segs[t].as_ref().unwrap();
+            let ea = pkey(st.a);
+            let eb = pkey(st.b);
             for &ep in &[st.a, st.b] {
                 let k = pkey(ep);
                 if ends.get(&k).map_or(0, |v| v.len()) != 1 {
+                    continue;
+                }
+                if net_vias.iter().any(|&vp| dist(ep, vp) < 0.045)
+                    || net_pad_objs
+                        .iter()
+                        .any(|pad| pt_poly_dist(ep, &pad.poly) <= st.width * 0.5 + 0.02)
+                {
                     continue;
                 }
                 for &u in &tids {
@@ -245,7 +254,8 @@ pub fn rubberband_and_fit_arcs(
                         continue;
                     }
                     let su = segs[u].as_ref().unwrap();
-                    if pkey(su.a) == k || pkey(su.b) == k {
+                    let (ua, ub) = (pkey(su.a), pkey(su.b));
+                    if ua == ea || ub == ea || ua == eb || ub == eb {
                         continue;
                     }
                     if pt_seg_dist(ep, su.a, su.b) < (st.width + su.width) * 0.5 {
