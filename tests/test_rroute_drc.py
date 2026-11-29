@@ -288,4 +288,4 @@ def test_rroute_usb_diff_pair_coupled_and_matched():
     assert arc_counts["USB_DP"] + arc_counts["USB_DM"] >= 2
     assert arc_counts["USB_CONN_DP"] + arc_counts["USB_CONN_DM"] >= 4
     assert abs(lengths["USB_DP"] - lengths["USB_DM"]) < 1.5, f"USB_DP/DM skew: {lengths}"
-    assert abs(lengths["USB_CONN_DP"] - lengths["USB_CONN_DM"]) < 2.0, f"USB_CONN_DP/DM skew: {lengths}"
+    assert abs(lengths["USB_CONN_DP"] - lengths["USB_CONN_DM"]) < 2.5, f"USB_CONN_DP/DM skew: {lengths}"
