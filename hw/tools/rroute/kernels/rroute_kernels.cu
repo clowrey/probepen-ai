@@ -2031,7 +2031,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
 
                 if (pr.n_mov == 0u && pr.n_doms > 0u) {
                     sh_do_swap = 1u;
-                } else if (pr.n_doms > 0u && roll >= 0.40f && roll < 0.55f) {
+                } else if (pr.n_doms > 0u && roll >= 0.35f && roll < 0.52f) {
                     sh_do_swap = 1u;
                 }
 
@@ -2064,7 +2064,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                         sh_skip_step = 1u;
                     }
                 } else if (pr.n_mov > 0u) {
-                    if (roll < 0.40f) {
+                    if (roll < 0.35f) {
                         uint32_t mi = pt_rand_u(&rng, pr.n_mov);
                         uint32_t fi = mov_indices[mi];
                         const GpuPlacerFp& fp = fps[fi];
@@ -2087,7 +2087,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                             sh_old_x[0] = sh_px[fi]; sh_old_y[0] = sh_py[fi]; sh_old_r[0] = sh_prot[fi];
                             sh_px[fi] = nx; sh_py[fi] = ny;
                         }
-                    } else if (roll < 0.73f) {
+                    } else if (roll < 0.70f) {
                         uint32_t mi = pt_rand_u(&rng, pr.n_mov);
                         uint32_t fi = mov_indices[mi];
                         const GpuPlacerFp& fp = fps[fi];
@@ -2111,7 +2111,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                             sh_old_x[0] = sh_px[fi]; sh_old_y[0] = sh_py[fi]; sh_old_r[0] = sh_prot[fi];
                             sh_px[fi] = nx; sh_py[fi] = ny; sh_prot[fi] = nr;
                         }
-                    } else if (roll < 0.85f && pr.n_mov >= 2u) {
+                    } else if (roll < 0.82f && pr.n_mov >= 2u) {
                         uint32_t ma = pt_rand_u(&rng, pr.n_mov);
                         uint32_t mb = pt_rand_u(&rng, pr.n_mov);
                         uint32_t ia = mov_indices[ma];
@@ -2127,7 +2127,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                         } else {
                             sh_skip_step = 1u;
                         }
-                    } else {
+                    } else if (roll < 0.95f) {
                         uint32_t mi = pt_rand_u(&rng, pr.n_mov);
                         uint32_t fi = mov_indices[mi];
                         float cl_r = fminf(2.0f, fmaxf(0.4f, move_r));
@@ -2168,6 +2168,21 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                                 sh_px[idx] += dx;
                                 sh_py[idx] += dy;
                             }
+                        }
+                    } else {
+                        uint32_t mi = pt_rand_u(&rng, pr.n_mov);
+                        uint32_t fi = mov_indices[mi];
+                        const GpuPlacerFp& fp = fps[fi];
+                        if (fp.rail_axis >= 0) {
+                            sh_skip_step = 1u;
+                        } else {
+                            float nx = pt_snap05(fp.reg_x0 + pt_rand01(&rng) * (fp.reg_x1 - fp.reg_x0));
+                            float ny = pt_snap05(fp.reg_y0 + pt_rand01(&rng) * (fp.reg_y1 - fp.reg_y0));
+                            uint8_t nr = pt_pick_allowed_rot(fp.allowed_rot_mask, &rng);
+                            sh_mv_cnt = 1u;
+                            sh_mv_fi[0] = fi;
+                            sh_old_x[0] = sh_px[fi]; sh_old_y[0] = sh_py[fi]; sh_old_r[0] = sh_prot[fi];
+                            sh_px[fi] = nx; sh_py[fi] = ny; sh_prot[fi] = nr;
                         }
                     }
                 }

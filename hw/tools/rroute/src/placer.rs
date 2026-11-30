@@ -702,7 +702,7 @@ impl PlacerContext {
         }
 
         // Holes obstacle list (tagged with owner footprint if part of movable/locked footprint)
-        let holes: Vec<StaticHoleObs> = board
+        let mut holes: Vec<StaticHoleObs> = board
             .holes
             .iter()
             .map(|h| StaticHoleObs {
@@ -712,6 +712,14 @@ impl PlacerContext {
                 r: h.r,
             })
             .collect();
+        for v in &board.fixed_vias {
+            holes.push(StaticHoleObs {
+                owner_fp: None,
+                a: v.xy,
+                b: v.xy,
+                r: (v.drill * 0.5).max(0.05),
+            });
+        }
 
         // Fixed F.Cu obstacle segments (regulator_ck fixed segs + pre-routed diff pairs)
         let mut fcu_pre_segs = Vec::new();

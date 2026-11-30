@@ -11,7 +11,7 @@
 #define PIN_POD_CH1         1u
 #define PIN_POD_CH2         2u
 #define PIN_POD_CH3         3u
-#define PIN_ADC_S2          5u
+#define PIN_ADC_S2          4u
 #define PIN_BTN_MODE_N      6u
 #define PIN_CH1_OFS_PWM     7u
 #define PIN_ADC_S1          8u

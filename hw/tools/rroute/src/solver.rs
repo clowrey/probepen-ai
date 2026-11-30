@@ -1568,7 +1568,7 @@ fn route_single_task_impl(
         net.role,
         match net.role {
             NetRole::In2SupplyRail => u16::MAX,
-            NetRole::DigitalSlow | NetRole::PowerLocal => 155,
+            NetRole::DigitalSlow | NetRole::PowerLocal => 105,
             _ => 0,
         },
     );
@@ -1897,9 +1897,16 @@ fn route_single_task_impl(
             (x1 + margin).min(GW - 1),
             (y1 + margin).min(GH - 1),
         );
+        let viaopt_margin = (8.0 / RES) as usize;
+        let viaopt_bbox = (
+            x0.saturating_sub(viaopt_margin),
+            y0.saturating_sub(viaopt_margin),
+            (x1 + viaopt_margin).min(GW - 1),
+            (y1 + viaopt_margin).min(GH - 1),
+        );
 
         let (init_bbox, init_max_exp) = if via_cost_mult > 1.01 {
-            (med_bbox, 1_000_000)
+            (viaopt_bbox, 450_000)
         } else {
             (first_bbox, 500_000)
         };
@@ -2473,6 +2480,23 @@ fn is_viaopt_eligible(
         )
 }
 
+fn net_needs_f_to_b_via(board: &BoardModel, net_id: usize) -> bool {
+    let mut has_f = false;
+    let mut has_b = false;
+    for &pid in &board.nets[net_id].pad_ids {
+        let p = &board.pads[pid];
+        if p.pth {
+            return false;
+        }
+        if p.layer == LAYER_F {
+            has_f = true;
+        } else if p.layer == crate::model::LAYER_B {
+            has_b = true;
+        }
+    }
+    has_f && has_b
+}
+
 fn viaopt_single_sweep(
     board: &BoardModel,
     grid: &mut RoutingGrid,
@@ -2492,7 +2516,11 @@ fn viaopt_single_sweep(
         .enumerate()
         .filter_map(|(ti, ro)| {
             let r = ro.as_ref()?;
-            if r.vias.is_empty() || !is_viaopt_eligible(board, locked_diff_nets, tasks[ti].net_id) {
+            let net_id = tasks[ti].net_id;
+            if r.vias.is_empty() || !is_viaopt_eligible(board, locked_diff_nets, net_id) {
+                return None;
+            }
+            if r.vias.len() == 1 && route_in2_mm(r) < 0.05 && net_needs_f_to_b_via(board, net_id) {
                 return None;
             }
             let hops = count_short_via_hops(&r.vias, hop_window_mm);
