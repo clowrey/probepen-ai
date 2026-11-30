@@ -7,7 +7,7 @@ use crate::model::{
 };
 
 pub const RES: f64 = 0.05;
-pub const GW: usize = 2641; // 0.0 .. 132.0 mm
+pub const GW: usize = 2501; // 0.0 .. 125.0 mm
 pub const GH: usize = 353;  // -8.80 .. +8.80 mm
 pub const HWY: f64 = 8.80;
 pub const NCELLS: usize = GW * GH;

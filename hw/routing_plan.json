@@ -60,7 +60,7 @@
       "id": "vbus_north_in2",
       "nets": ["+5V_VBUS"],
       "preferred_layers": ["In2"],
-      "rect_mm": [38.5, -8.55, 127.0, -7.85],
+      "rect_mm": [38.5, -8.55, 120.0, -7.85],
       "outside_penalty_mult": 1.0,
       "repel_foreign_step_mult": 4.0,
       "repel_foreign_via_mm": 60.0

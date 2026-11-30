@@ -218,7 +218,7 @@ fn astar_coupled_centerline(
     ];
 
     let x0 = (start_w.x.min(goal_w.x) - 3.5).max(90.0);
-    let x1 = (start_w.x.max(goal_w.x) + 3.5).min(128.0);
+    let x1 = (start_w.x.max(goal_w.x) + 3.5).min(wx(GW - 1) - 3.5);
     let y0 = (start_w.y.min(goal_w.y) - 4.0).max(-8.6);
     let y1 = (start_w.y.max(goal_w.y) + 4.0).min(5.0);
 
@@ -1350,7 +1350,8 @@ fn build_j1_bridges(
     w: f64,
 ) -> Option<(Vec<Seg>, Vec<ArcSeg>, Vec<Seg>, Vec<ArcSeg>)> {
     let mut dp_res = None;
-    for &x_wrap in &[126.26, 126.30, 126.35] {
+    for &dx_wrap in &[1.005f64, 1.045, 1.095] {
+        let x_wrap = b6.x + dx_wrap;
         let pts = [b6, Pt::new(x_wrap, b6.y), Pt::new(x_wrap, a6.y), a6];
         let (bs, ba) = emit_single_polyline_with_fillets(env, conn_dp, &pts, w, 0.35);
         if bs.iter().all(|s| env.seg_clear(conn_dp, s.a, s.b, w))
@@ -1361,11 +1362,12 @@ fn build_j1_bridges(
         }
     }
 
-    // West U-loop A7 <-> B7: tangent teardrop from (124.50, A7.y) heading West, quarter-circle down
+    // West U-loop A7 <-> B7: tangent teardrop from (a7.x - 0.755, A7.y) heading West, quarter-circle down
     // x_wrap clearing J1.A6, quarter-circle East into B7 so both J1 bridges are matching rounded loops.
     let mut dm_res = None;
-    for &x_wrap in &[124.22f64, 124.18, 124.12] {
-        let x_tap = 124.50f64;
+    let x_tap = a7.x - 0.755;
+    for &dx_wrap in &[1.035f64, 1.075, 1.135] {
+        let x_wrap = a7.x - dx_wrap;
         let rad = (x_tap - x_wrap).min(0.32);
         let y_top = a7.y + rad;
         let y_bot = b7.y - rad;
@@ -1447,12 +1449,24 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
         ) {
             let start_dp = u1_dp.center;
             let start_dm = u1_dm.center;
+            let r_vert = (r12_2.center.x - r13_2.center.x).abs() > 0.5;
             let split_cands = [
                 Pt::new(98.60, 0.575),
                 Pt::new(98.75, 0.575),
                 Pt::new(98.45, 0.575),
             ];
             let mut routed_pair1: Option<(Vec<Seg>, Vec<ArcSeg>, Vec<Seg>, Vec<ArcSeg>)> = None;
+            let y1_cands: &[f64] = if r_vert {
+                &[1.15, 1.10, 1.05, 1.20, 1.00, 0.95, 1.25]
+            } else {
+                &[0.575]
+            };
+            let sp_x_cands: &[f64] = if r_vert {
+                &[98.40, 98.55, 98.25, 98.70, 98.05, 97.80]
+            } else {
+                &[98.60, 98.70, 98.50]
+            };
+            let goal_dir1 = if r_vert { (0.0, -1.0) } else { (1.0, 0.0) };
             'pair1_spline: for &x0 in &[94.55, 94.58, 94.62, 94.66] {
                 let p0 = Pt::new(x0, 1.60);
                 let stub_dp = Seg {
@@ -1476,99 +1490,103 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                 {
                     continue;
                 }
-                for &x1 in &[97.20, 96.80, 97.60, 98.00, 96.40] {
-                    let y1 = 0.575;
-                    for &split_f in &[0.25, 0.22, 0.30, 0.18, 0.15, 0.12] {
-                        let Some((s_dp_arcs, s_dm_arcs, g_dp, g_dm)) =
-                            coupled_s_curve_biarc_split(dp_id, dm_id, p0, Pt::new(x1, y1), hp, w, split_f)
-                        else {
-                            continue;
-                        };
-                        if !s_dp_arcs.iter().all(|a| env.arc_clear(a))
-                            || !s_dm_arcs.iter().all(|a| env.arc_clear(a))
-                        {
-                            continue;
-                        }
-                        for &sp_x in &[98.60, 98.70, 98.50] {
-                            let sp_dp = r4p(Pt::new(sp_x, y1 - hp));
-                            let sp_dm = r4p(Pt::new(sp_x, y1 + hp));
-                            let mut trunk_ok = true;
-                            let mut t_dp = Vec::new();
-                            let mut t_dm = Vec::new();
-                            if sp_x > x1 + 1e-4 {
-                                if !env.seg_clear(dp_id, g_dp, sp_dp, w)
-                                    || !env.seg_clear(dm_id, g_dm, sp_dm, w)
-                                {
-                                    trunk_ok = false;
-                                } else {
-                                    t_dp.push(Seg {
-                                        net_id: dp_id,
-                                        layer: LAYER_F,
-                                        width: w,
-                                        a: g_dp,
-                                        b: sp_dp,
-                                        fixed: false,
-                                    });
-                                    t_dm.push(Seg {
-                                        net_id: dm_id,
-                                        layer: LAYER_F,
-                                        width: w,
-                                        a: g_dm,
-                                        b: sp_dm,
-                                        fixed: false,
-                                    });
+                for &y1 in y1_cands {
+                    for &x1 in &[97.20, 96.80, 97.60, 98.00, 96.40] {
+                        for &split_f in &[0.25, 0.22, 0.30, 0.18, 0.15, 0.12] {
+                            let Some((s_dp_arcs, s_dm_arcs, g_dp, g_dm)) =
+                                coupled_s_curve_biarc_split(dp_id, dm_id, p0, Pt::new(x1, y1), hp, w, split_f)
+                            else {
+                                continue;
+                            };
+                            if !s_dp_arcs.iter().all(|a| env.arc_clear(a))
+                                || !s_dm_arcs.iter().all(|a| env.arc_clear(a))
+                            {
+                                continue;
+                            }
+                            for &sp_x in sp_x_cands {
+                                let sp_dp = r4p(Pt::new(sp_x, y1 - hp));
+                                let sp_dm = r4p(Pt::new(sp_x, y1 + hp));
+                                let mut trunk_ok = true;
+                                let mut t_dp = Vec::new();
+                                let mut t_dm = Vec::new();
+                                if sp_x > x1 + 1e-4 {
+                                    if !env.seg_clear(dp_id, g_dp, sp_dp, w)
+                                        || !env.seg_clear(dm_id, g_dm, sp_dm, w)
+                                    {
+                                        trunk_ok = false;
+                                    } else {
+                                        t_dp.push(Seg {
+                                            net_id: dp_id,
+                                            layer: LAYER_F,
+                                            width: w,
+                                            a: g_dp,
+                                            b: sp_dp,
+                                            fixed: false,
+                                        });
+                                        t_dm.push(Seg {
+                                            net_id: dm_id,
+                                            layer: LAYER_F,
+                                            width: w,
+                                            a: g_dm,
+                                            b: sp_dm,
+                                            fixed: false,
+                                        });
+                                    }
                                 }
+                                if !trunk_ok {
+                                    continue;
+                                }
+                                let Some((out_dps, out_dpa)) = emit_biarc_fan(
+                                    &env,
+                                    dp_id,
+                                    sp_dp,
+                                    None,
+                                    (1.0, 0.0),
+                                    r12_2.center,
+                                    goal_dir1,
+                                    w,
+                                    true,
+                                ) else {
+                                    continue;
+                                };
+                                let Some((out_dms, out_dma)) = emit_biarc_fan(
+                                    &env,
+                                    dm_id,
+                                    sp_dm,
+                                    None,
+                                    (1.0, 0.0),
+                                    r13_2.center,
+                                    goal_dir1,
+                                    w,
+                                    true,
+                                ) else {
+                                    continue;
+                                };
+                                let mut s_dp = vec![stub_dp.clone()];
+                                s_dp.extend(t_dp);
+                                s_dp.extend(out_dps);
+                                let mut a_dp = s_dp_arcs.clone();
+                                a_dp.extend(out_dpa);
+                                let mut s_dm = vec![stub_dm.clone()];
+                                s_dm.extend(t_dm);
+                                s_dm.extend(out_dms);
+                                let mut a_dm = s_dm_arcs.clone();
+                                a_dm.extend(out_dma);
+                                if (net_length(&s_dp, &a_dp) - net_length(&s_dm, &a_dm)).abs() >= 1.40 {
+                                    continue;
+                                }
+                                if !route_has_intra_pair_clearance(&s_dp, &a_dp, &s_dm, &a_dm, w + 0.105) {
+                                    continue;
+                                }
+                                for s in s_dp.iter().chain(s_dm.iter()) {
+                                    env.add_obs_seg(s);
+                                }
+                                for a in a_dp.iter().chain(a_dm.iter()) {
+                                    env.add_obs_arc(a);
+                                }
+                                routed_pair1 = Some((s_dp, a_dp, s_dm, a_dm));
+                                break 'pair1_spline;
                             }
-                            if !trunk_ok {
-                                continue;
-                            }
-                            let Some((out_dps, out_dpa)) = emit_biarc_fan(
-                                &env,
-                                dp_id,
-                                sp_dp,
-                                None,
-                                (1.0, 0.0),
-                                r12_2.center,
-                                (1.0, 0.0),
-                                w,
-                                true,
-                            ) else {
-                                continue;
-                            };
-                            let Some((out_dms, out_dma)) = emit_biarc_fan(
-                                &env,
-                                dm_id,
-                                sp_dm,
-                                None,
-                                (1.0, 0.0),
-                                r13_2.center,
-                                (1.0, 0.0),
-                                w,
-                                true,
-                            ) else {
-                                continue;
-                            };
-                            let mut s_dp = vec![stub_dp.clone()];
-                            s_dp.extend(t_dp);
-                            s_dp.extend(out_dps);
-                            let mut a_dp = s_dp_arcs.clone();
-                            a_dp.extend(out_dpa);
-                            let mut s_dm = vec![stub_dm.clone()];
-                            s_dm.extend(t_dm);
-                            s_dm.extend(out_dms);
-                            let mut a_dm = s_dm_arcs.clone();
-                            a_dm.extend(out_dma);
-                            if !route_has_intra_pair_clearance(&s_dp, &a_dp, &s_dm, &a_dm, w + 0.105) {
-                                continue;
-                            }
-                            for s in s_dp.iter().chain(s_dm.iter()) {
-                                env.add_obs_seg(s);
-                            }
-                            for a in a_dp.iter().chain(a_dm.iter()) {
-                                env.add_obs_arc(a);
-                            }
-                            routed_pair1 = Some((s_dp, a_dp, s_dm, a_dm));
-                            break 'pair1_spline;
                         }
                     }
                 }
@@ -1633,7 +1651,7 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                                 r13_2.center,
                                 None,
                                 None,
-                                (1.0, 0.0),
+                                goal_dir1,
                                 0.22,
                                 false,
                             )
@@ -1706,106 +1724,139 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
         ) {
             // Leg 2A: bi-arc directly from R12.1/R13.1 East leads onto the NE coupled trunk,
             // sweeping through consecutive concentric arcs and symmetric bi-arcs into D1.1/D1.3.
-            let gather_2a = [
-                Pt::new(103.30, 0.05),
-                Pt::new(103.10, 0.15),
-                Pt::new(103.50, -0.05),
-                Pt::new(102.95, 0.25),
-            ];
+            let r_vert2 = (r12_1.center.x - r13_1.center.x).abs() > 0.5;
+            let mid2 = Pt::new(
+                0.5 * (r12_1.center.x + r13_1.center.x),
+                0.5 * (r12_1.center.y + r13_1.center.y),
+            );
+            let gather_2a: Vec<Pt> = if r_vert2 {
+                vec![
+                    Pt::new(mid2.x + 0.55, mid2.y - 1.50),
+                    Pt::new(mid2.x + 0.45, mid2.y - 1.40),
+                    Pt::new(mid2.x + 0.65, mid2.y - 1.60),
+                    Pt::new(mid2.x + 0.35, mid2.y - 1.30),
+                ]
+            } else {
+                vec![
+                    Pt::new(r12_1.center.x + 1.05, -0.35),
+                    Pt::new(r12_1.center.x + 0.90, -0.45),
+                    Pt::new(r12_1.center.x + 1.25, -0.20),
+                    Pt::new(r12_1.center.x + 1.55, 0.05),
+                ]
+            };
             let split_2a = [
-                Pt::new(118.80, -6.90),
-                Pt::new(118.60, -6.90),
-                Pt::new(119.00, -6.90),
+                Pt::new(d1_1.center.x - 1.66, -6.90),
+                Pt::new(d1_1.center.x - 1.86, -6.90),
+                Pt::new(d1_1.center.x - 1.46, -6.90),
             ];
+            let leg2a_pad_dir = if r_vert2 { (0.0, -1.0) } else { (1.0, 0.0) };
+            let leg2a_stem_dp = if r_vert2 {
+                Pt::new(r12_1.center.x, r12_1.center.y - 0.35)
+            } else {
+                Pt::new(r12_1.center.x + 0.42, r12_1.center.y)
+            };
+            let leg2a_stem_dm = if r_vert2 {
+                Pt::new(r13_1.center.x, r13_1.center.y - 0.35)
+            } else {
+                Pt::new(r13_1.center.x + 0.42, r13_1.center.y)
+            };
+            let leg2a_gather_dir = if r_vert2 { (0.64, -0.768) } else { (1.0, -0.6) };
+            let gather_dirs_2a: &[(f64, f64)] = if r_vert2 {
+                &[(0.64, -0.768)]
+            } else {
+                &[(0.35, -0.94), (0.50, -0.866), (1.0, -0.6)]
+            };
             let mut leg2a: Option<(Vec<Seg>, Vec<ArcSeg>, Vec<Seg>, Vec<ArcSeg>)> = None;
-            for &(x_s, x_e, split_f) in &[
-                (117.85, 118.75, 0.55),
-                (117.80, 118.75, 0.60),
-                (117.85, 118.80, 0.55),
-                (117.80, 118.80, 0.60),
-                (117.85, 118.75, 0.60),
-                (117.85, 118.80, 0.50),
-                (117.80, 118.65, 0.60),
+            'leg2a_outer: for &(dx_s, dx_e, split_f) in &[
+                (-2.61, -1.71, 0.55),
+                (-2.66, -1.71, 0.60),
+                (-2.61, -1.71, 0.60),
+                (-2.55, -1.71, 0.55),
+                (-2.61, -1.66, 0.55),
             ] {
+                let x_s = d1_1.center.x + dx_s;
+                let x_e = d1_1.center.x + dx_e;
                 let sp_horiz = Pt::new(x_s, -5.90);
-                let Some((mut t_dps, mut t_dpa, mut t_dms, mut t_dma)) = route_coupled_leg(
-                    &mut env,
-                    cdp_id,
-                    cdm_id,
-                    w,
-                    hp,
-                    r12_1.center,
-                    r13_1.center,
-                    Some(Pt::new(r12_1.center.x + 0.42, r12_1.center.y)),
-                    Some(Pt::new(r13_1.center.x + 0.42, r13_1.center.y)),
-                    (1.0, 0.0),
-                    &gather_2a,
-                    (1.0, -0.6),
-                    &[sp_horiz],
-                    (1.0, 0.0),
-                    Pt::new(x_s, -5.90 - hp),
-                    Pt::new(x_s, -5.90 + hp),
-                    None,
-                    None,
-                    (1.0, 0.0),
-                    0.22,
-                    false,
-                ) else {
-                    continue;
-                };
-                let Some((sc_dpa, sc_dma, sc_dp_e, sc_dm_e)) =
-                    coupled_s_curve_biarc_split(cdp_id, cdm_id, sp_horiz, Pt::new(x_e, -6.90), hp, w, split_f)
-                else {
-                    continue;
-                };
-                if !sc_dpa.iter().all(|a| env.arc_clear(a))
-                    || !sc_dma.iter().all(|a| env.arc_clear(a))
-                {
-                    continue;
+                for &gdir in gather_dirs_2a {
+                    let Some((mut t_dps, mut t_dpa, mut t_dms, mut t_dma)) = route_coupled_leg(
+                        &mut env,
+                        cdp_id,
+                        cdm_id,
+                        w,
+                        hp,
+                        r12_1.center,
+                        r13_1.center,
+                        Some(leg2a_stem_dp),
+                        Some(leg2a_stem_dm),
+                        leg2a_pad_dir,
+                        &gather_2a,
+                        gdir,
+                        &[sp_horiz],
+                        (1.0, 0.0),
+                        Pt::new(x_s, -5.90 - hp),
+                        Pt::new(x_s, -5.90 + hp),
+                        None,
+                        None,
+                        (1.0, 0.0),
+                        0.22,
+                        false,
+                    ) else {
+                        continue;
+                    };
+                    let Some((sc_dpa, sc_dma, sc_dp_e, sc_dm_e)) =
+                        coupled_s_curve_biarc_split(cdp_id, cdm_id, sp_horiz, Pt::new(x_e, -6.90), hp, w, split_f)
+                    else {
+                        continue;
+                    };
+                    if !sc_dpa.iter().all(|a| env.arc_clear(a))
+                        || !sc_dma.iter().all(|a| env.arc_clear(a))
+                    {
+                        continue;
+                    }
+                    let Some((f_dps, f_dpa)) = emit_biarc_fan(
+                        &env,
+                        cdp_id,
+                        sc_dp_e,
+                        Some(Pt::new(d1_1.center.x - 0.50, d1_1.center.y)),
+                        (1.0, 0.0),
+                        d1_1.center,
+                        (1.0, 0.0),
+                        w,
+                        true,
+                    ) else {
+                        continue;
+                    };
+                    let Some((f_dms, f_dma)) = emit_biarc_fan(
+                        &env,
+                        cdm_id,
+                        sc_dm_e,
+                        Some(Pt::new(d1_3.center.x - 0.50, d1_3.center.y)),
+                        (1.0, 0.0),
+                        d1_3.center,
+                        (1.0, 0.0),
+                        w,
+                        true,
+                    ) else {
+                        continue;
+                    };
+                    t_dps.extend(f_dps);
+                    t_dpa.extend(sc_dpa);
+                    t_dpa.extend(f_dpa);
+                    t_dms.extend(f_dms);
+                    t_dma.extend(sc_dma);
+                    t_dma.extend(f_dma);
+                    if !route_has_intra_pair_clearance(&t_dps, &t_dpa, &t_dms, &t_dma, w + 0.105) {
+                        continue;
+                    }
+                    for s in t_dps.iter().chain(t_dms.iter()) {
+                        env.add_obs_seg(s);
+                    }
+                    for a in t_dpa.iter().chain(t_dma.iter()) {
+                        env.add_obs_arc(a);
+                    }
+                    leg2a = Some((t_dps, t_dpa, t_dms, t_dma));
+                    break 'leg2a_outer;
                 }
-                let Some((f_dps, f_dpa)) = emit_biarc_fan(
-                    &env,
-                    cdp_id,
-                    sc_dp_e,
-                    Some(Pt::new(d1_1.center.x - 0.50, d1_1.center.y)),
-                    (1.0, 0.0),
-                    d1_1.center,
-                    (1.0, 0.0),
-                    w,
-                    true,
-                ) else {
-                    continue;
-                };
-                let Some((f_dms, f_dma)) = emit_biarc_fan(
-                    &env,
-                    cdm_id,
-                    sc_dm_e,
-                    Some(Pt::new(d1_3.center.x - 0.50, d1_3.center.y)),
-                    (1.0, 0.0),
-                    d1_3.center,
-                    (1.0, 0.0),
-                    w,
-                    true,
-                ) else {
-                    continue;
-                };
-                t_dps.extend(f_dps);
-                t_dpa.extend(sc_dpa);
-                t_dpa.extend(f_dpa);
-                t_dms.extend(f_dms);
-                t_dma.extend(sc_dma);
-                t_dma.extend(f_dma);
-                if !route_has_intra_pair_clearance(&t_dps, &t_dpa, &t_dms, &t_dma, w + 0.105) {
-                    continue;
-                }
-                for s in t_dps.iter().chain(t_dms.iter()) {
-                    env.add_obs_seg(s);
-                }
-                for a in t_dpa.iter().chain(t_dma.iter()) {
-                    env.add_obs_arc(a);
-                }
-                leg2a = Some((t_dps, t_dpa, t_dms, t_dma));
-                break;
             }
             if leg2a.is_none() {
                 leg2a = route_coupled_leg(
@@ -1816,11 +1867,11 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                     hp,
                     r12_1.center,
                     r13_1.center,
-                    Some(Pt::new(r12_1.center.x + 0.42, r12_1.center.y)),
-                    Some(Pt::new(r13_1.center.x + 0.42, r13_1.center.y)),
-                    (1.0, 0.0),
+                    Some(leg2a_stem_dp),
+                    Some(leg2a_stem_dm),
+                    leg2a_pad_dir,
                     &gather_2a,
-                    (1.0, -0.6),
+                    leg2a_gather_dir,
                     &split_2a,
                     (1.0, 0.0),
                     d1_1.center,
@@ -1844,18 +1895,19 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                 w,
             );
 
-            // Leg 2B: clean quarter-circle bi-arcs out of D1.1 (center gap x=121.60) and D1.3 (x=121.25),
+            // Leg 2B: clean quarter-circle bi-arcs out of D1.1/D1.3 center gap,
             // eliminating any GND-via pocket, then coupled past H2 and G¹ S-curve bi-arcs into J1.B6/A7.
+            let gx_2b = d1_1.center.x + 0.965;
             let gather_2b = [
-                Pt::new(121.425, -5.15),
-                Pt::new(121.425, -5.00),
-                Pt::new(121.425, -4.85),
+                Pt::new(gx_2b, -5.15),
+                Pt::new(gx_2b, -5.00),
+                Pt::new(gx_2b, -4.85),
             ];
             let split_2b = [
-                Pt::new(123.95, -0.50),
-                Pt::new(123.85, -0.50),
-                Pt::new(123.75, -0.50),
-                Pt::new(124.05, -0.50),
+                Pt::new(j1_b6.center.x - 1.305, -0.50),
+                Pt::new(j1_b6.center.x - 1.405, -0.50),
+                Pt::new(j1_b6.center.x - 1.505, -0.50),
+                Pt::new(j1_b6.center.x - 1.205, -0.50),
             ];
             let mut leg2b = None;
             for &sp_len in &[0.75f64, 0.55, 0.22] {
@@ -1867,7 +1919,7 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                     hp,
                     d1_1.center,
                     d1_3.center,
-                    Some(Pt::new(120.95, d1_1.center.y)),
+                    Some(Pt::new(d1_1.center.x + 0.49, d1_1.center.y)),
                     None,
                     (1.0, 0.0),
                     &gather_2b,
@@ -1876,8 +1928,8 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                     (1.0, 0.0),
                     j1_b6.center,
                     j1_a7.center,
-                    Some(Pt::new(124.50, j1_b6.center.y)),
-                    Some(Pt::new(124.50, j1_a7.center.y)),
+                    Some(Pt::new(j1_b6.center.x - 0.755, j1_b6.center.y)),
+                    Some(Pt::new(j1_a7.center.x - 0.755, j1_a7.center.y)),
                     (1.0, 0.0),
                     sp_len,
                     true,

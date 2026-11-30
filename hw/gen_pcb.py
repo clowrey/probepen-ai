@@ -1,4 +1,4 @@
-"""Write hw/probepen_ai.kicad_pcb (132 x 17.6 mm S-curve tapered outline, 4-layer stackup,
+"""Write hw/probepen_ai.kicad_pcb (125 x 17.6 mm S-curve tapered outline, 4-layer stackup,
 placement, rules, zones) and hw/out/board_features.json from hw/design.py and hardware/pcb_datum.py.
 
 Routing & placement rule: before routing traces, always check and optimize component rotations and
@@ -59,11 +59,11 @@ KICAD_FP = _find_kicad_fp()
 LOCAL_FP = HERE / "lib" / "ppa.pretty"
 
 # Board mechanical envelope (from hardware/pcb_datum.py)
-L = float(DATUM["length"])            # 132.0 mm (X: 0 .. 132)
+L = float(DATUM["length"])            # 125.0 mm (X: 0 .. 125)
 W_NOSE = float(DATUM["nose_width"])   # 14.0 mm  (X: 0 .. 18)
 HN_Y = W_NOSE / 2.0                   # 7.0 mm
 TX0, TX1 = (float(v) for v in DATUM["taper_x"])  # 18.0 .. 28.0
-W = float(DATUM["width"])             # 17.60 mm (X: 28 .. 132, exact 1.14" LCD glass width)
+W = float(DATUM["width"])             # 17.60 mm (X: 28 .. 125, exact 1.14" LCD glass width)
 HW_Y = W / 2.0                        # 8.80 mm
 THK = float(DATUM["thickness"])       # 1.6 mm
 R_NOSE = float(DATUM["nose_radius"])  # 2.0 mm
@@ -224,11 +224,11 @@ PLACE: dict[str, tuple] = {
     "NT1": (65.35, -6.85, 0),    # THT star-ground net tie straddling AGND/GND seam north of ADC & FPC
     "J4":   (*DATUM["lcd_fpc_xy"], 180, "B"),
 
-    # LCD backlight switch: tail-side of the MCU, by its GPIO9 pin
-    "R48": (104.4, -5.4, 90),
-    "Q1": (101.6, -5.4, 180),
-    "R47": (99.0, -7.0, 0),
-    "C58": (104.20, 1.5, 0),    # LCD supply bulk cap (any +3V3_DIG point will do): off the ENCB edge lane
+    # LCD backlight switch: compact south-side pocket east of core regulator L1/R19
+    "Q1":   (101.20, 6.20, 0),
+    "R48":  (104.15, 6.20, 90),
+    "R47":  (100.70, 3.65, 0),
+    "C58":  (102.60, 3.20, 90),  # LCD supply bulk cap
 
     # ---- MCU (x = 84..108): crystal on the ADC side at pins 30/31, regulator on the tail side ---
     "Y1": (80.3, 0.0, 180),
@@ -250,39 +250,39 @@ PLACE: dict[str, tuple] = {
     # Core regulator, copied from the owner's proven RP2354B layout (offsets from U1's centre)
     "R21": (96.2, -1.8, 0),
     "D6": (98.1, -3.95, 90),
-    "R13": (100.8, 1.35, 180),
-    "R12": (100.8, -0.25, 180),
+    "R12": (100.65, -0.25, 180),
+    "R13": (100.65, 1.35, 180),
 
-    # ---- Tail (x = 107..132): side header + protection, digital LDO, USB protection, USB-C -----
+    # ---- Tail (x = 99..125): side header + vertical 1k pod resistors, digital LDO, USB protection, USB-C ---
     "J3":   (*_jst_kicad_xy(), 180),
-    "R46": (113.10, -0.8, 180),
-    "R45": (113.10, 0.4, 180),
-    "R44": (113.10, 1.6, 180),
-    "R43": (113.10, 2.8, 180),
-    "D2": (117.00, 0.4, 90),
-    "F2": (112.90, 4.8, 0),
-    "C56": (115.50, 3.4, 0),
-    "C3":   (113.40, 7.0, 0),
-    "U9":   (117.20, 5.7, 180),
-    "C2":   (121.00, 7.0, 0),
+    "R46":  (103.80, -0.70, 270),
+    "R45":  (104.90, -0.70, 270),
+    "R44":  (106.00, -0.70, 270),
+    "R43":  (107.10, -0.70, 270),
+    "D2":   (109.75, 0.25, 90),
+    "F2":   (105.70, 2.35, 0),
+    "C56":  (109.20, 3.35, 0),
+    "C3":   (106.60, 6.20, 90),
+    "U9":   (109.85, 6.10, 180),
+    "C2":   (113.10, 6.20, 90),
     "H2":   (*DATUM["mount_hole_rear_xy"], 0),
-    "D1":   (121.60, -6.9, 0),
-    "F1":   (125.80, -6.9, 0),
-    "C1":   (128.20, -6.9, 270),
-    "R10":  (129.30, -6.9, 90),
-    "R11":  (130.40, -6.8, 90),
+    "D1":   (114.60, -6.90, 0),
+    "F1":   (118.80, -6.90, 0),
+    "C1":   (121.20, -6.90, 270),
+    "R10":  (122.30, -6.90, 90),
+    "R11":  (123.40, -6.80, 90),
     "J1":   (*DATUM["usbc_xy"], 90),
-    "R17":  (125.60, 7.0, 0),
-    "R18":  (128.00, 7.0, 0),
-    "C12":  (123.90, 7.2, 270),
+    "R17":  (118.60, 7.00, 0),
+    "R18":  (121.00, 7.00, 0),
+    "C12":  (116.90, 7.00, 270),
 
     # ---- Bottom-side DNP test pads (outside the LCD glass / FPC, x = 32..80) -------------------
-    "TP_5V": (116.80, 4.4, 0, "B"),
+    "TP_5V":   (108.80, 4.40, 0, "B"),
     "TP_GND1": (81.2, 7.6, 0, "B"),   # east of the back-mounted LCD (x > 80)
-    "TP_3V3D": (109.00, 4.4, 0, "B"),
-    "TP_BOOT": (114.20, 4.4, 0, "B"),
-    "TP_1V1": (111.60, 4.4, 0, "B"),
-    "TP_GND2": (117.80, -5.2, 0, "B"),
+    "TP_3V3D": (101.00, 4.40, 0, "B"),
+    "TP_BOOT": (106.20, 4.40, 0, "B"),
+    "TP_1V1":  (103.60, 4.40, 0, "B"),
+    "TP_GND2": (110.50, -5.20, 0, "B"),
 }
 
 
@@ -332,7 +332,7 @@ def arc_geom(board: pcbnew.BOARD, layer: int, start, mid, end, w: float = 0.1):
 
 
 def outline(board: pcbnew.BOARD):
-    """Closed 132 x 17.60 mm pen outline (untapered when W_NOSE == W, otherwise C1 S-curve taper)."""
+    """Closed 125 x 17.60 mm pen outline (untapered when W_NOSE == W, otherwise C1 S-curve taper)."""
     rn, rt, k = R_NOSE, R_TAIL, 1.0 - math.sqrt(0.5)
     e = pcbnew.Edge_Cuts
 
@@ -622,8 +622,9 @@ def silkscreen(board: pcbnew.BOARD):
     title = text(board, "ProbePen-AI v1.0", 90.0, -0.5, 1.05, layer=B, bold=True)
     fit_text(board, title, [(x, y, 0, s) for s in (1.05, 0.9) for y in (-0.5, 0.5, -1.6, 1.6, -6.5, 6.5)
                             for x in (90.0, 92.5, 96.0, 100.0, 104.0, 108.0, 25.0)], "title")
-    pod = text(board, "IO0-3 3V3 GND", 113.5, -2.0, 0.8, layer=B, bold=True)
-    fit_text(board, pod, [(113.5 + dx, y, 0, 0.8) for y in (-2.0, -1.0, -6.8) for dx in (0, -2.0, 2.0)], "POD")
+    j3_x = PLACE["J3"][0]
+    pod = text(board, "IO0-3 3V3 GND", j3_x, -2.0, 0.8, layer=B, bold=True)
+    fit_text(board, pod, [(j3_x + dx, y, 0, 0.8) for y in (-2.0, -1.0, -6.8) for dx in (0, -2.0, 2.0)], "POD")
     lcd_hint = text(board, "1.14/0.96 13P LCD", 89.5, 2.2, 0.8, layer=B, bold=True)
     fit_text(board, lcd_hint, [(x, y, 0, 0.8) for y in (2.2, 3.1, 1.3) for x in (89.5, 92.5)], "LCD")
 

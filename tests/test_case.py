@@ -45,7 +45,7 @@ def test_shells_are_valid_watertight_solids_and_compact_pen_size(built_case):
     length = max(top_bb.max.X, bot_bb.max.X) - min(top_bb.min.X, bot_bb.min.X)
     width = max(top_bb.max.Y, bot_bb.max.Y) - min(top_bb.min.Y, bot_bb.min.Y)
     height = top_bb.max.Z - bot_bb.min.Z
-    assert 133.0 <= length <= 145.0, length
+    assert 125.0 <= length <= 145.0, length
     assert 17.0 <= width <= 23.0, width
     assert 9.0 <= height <= 16.0, height
 
@@ -109,7 +109,7 @@ def test_pcb_zero_collision_and_component_clearances(built_case):
     assert ((top + bot) & j3_probe).volume < 1e-3, "side J3 JST-SH opening obstructed"
 
     j1 = cons["J1"]["plug_envelope"]
-    j1_probe = Location((134.0, 0.0, 0.5 * (j1[2] + j1[5]))) * Box(8.0, 8.8, 4.8)
+    j1_probe = Location((feat["outline_mm"][0] + 2.0, 0.0, 0.5 * (j1[2] + j1[5]))) * Box(8.0, 8.8, 4.8)
     assert ((top + bot) & j1_probe).volume < 1e-3, "tail J1 USB-C opening obstructed"
 
 

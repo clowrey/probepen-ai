@@ -719,7 +719,7 @@ pub fn parse_kicad_pcb(path: &Path) -> Result<BoardModel, String> {
     }
 
     let edge = chain_edge_segments(edge_chains);
-    let mut length = 132.0f64;
+    let mut length = 125.0f64;
     let mut width = 17.6f64;
     if let Some(ep0) = edge.first() {
         let ebb = BBox::from_pts(ep0);
@@ -1237,7 +1237,7 @@ mod tests {
         assert_eq!(bm.zones.len(), 14);
         assert_eq!(bm.fixed_segs.len(), 51);
         assert_eq!(bm.fixed_vias.len(), 18);
-        assert!((bm.length - 132.0).abs() < 0.05);
+        assert!((bm.length - 125.0).abs() < 0.05);
         assert!((bm.width - 17.6).abs() < 0.05);
 
         let j1_slots: Vec<&Hole> = bm

@@ -1183,13 +1183,13 @@ fn run_astar(
                 if net.role == NetRole::In2SupplyRail {
                     let y = wy(ny);
                     let x = wx(nx);
-                    if net.name == "+5V_VBUS" && x < 126.5 {
+                    if net.name == "+5V_VBUS" && x < board.length - 5.5 {
                         if y <= -7.3 {
                             step_cost *= 0.35;
                         } else if y <= -6.2 {
                             step_cost *= 0.70;
-                        } else if x >= 117.0 {
-                            // East drop from F1 (126.75, -6.0) down to U9 / R17
+                        } else if x >= board.length - 9.5 {
+                            // East drop from F1 down to U9 / R17
                             step_cost *= 0.75;
                         } else if y >= 2.0 {
                             step_cost *= 3.5;

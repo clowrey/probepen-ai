@@ -1246,3 +1246,132 @@ fn prune_dangling_stubs(
         segs.retain(|_| { let k = keep[idx]; idx += 1; k });
     }
 }
+
+/// Connect any dangling fixed-copper stub endpoint (e.g. from `regulator_ck`) to a nearby
+/// same-net via within `0.85 mm` when clear of foreign copper and arcs.
+pub fn tie_dangling_fixed_stubs(
+    board: &BoardModel,
+    segs: &mut Vec<Seg>,
+    arcs: &[ArcSeg],
+    vias: &[Via],
+) {
+    let fixed_indices: Vec<usize> = segs
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.fixed)
+        .map(|(i, _)| i)
+        .collect();
+    if fixed_indices.is_empty() {
+        return;
+    }
+
+    let endpoint_connected = |segs_cur: &[Seg], si: usize, ep: Pt| -> bool {
+        let s = &segs_cur[si];
+        let hw = s.width * 0.5;
+        if board.pads.iter().any(|p| {
+            p.layer == s.layer && p.net_id == s.net_id && pt_poly_dist(ep, &p.poly) <= hw + 0.02
+        }) {
+            return true;
+        }
+        if vias.iter().any(|v| v.net_id == s.net_id && dist(ep, v.xy) <= v.size * 0.5 + hw + 0.02) {
+            return true;
+        }
+        if arcs.iter().any(|a| {
+            a.layer == s.layer
+                && a.net_id == s.net_id
+                && (dist(ep, a.start) <= hw + a.width * 0.5 + 0.02
+                    || dist(ep, a.end) <= hw + a.width * 0.5 + 0.02)
+        }) {
+            return true;
+        }
+        segs_cur.iter().enumerate().any(|(j, o)| {
+            j != si
+                && o.layer == s.layer
+                && o.net_id == s.net_id
+                && pt_seg_dist(ep, o.a, o.b) <= hw + o.width * 0.5 + 0.02
+        })
+    };
+
+    let mut dangling: Vec<(usize, usize, usize, Pt, Pt, f64)> = Vec::new();
+    for si in fixed_indices {
+        let s = &segs[si];
+        for (ep, other_ep) in [(s.a, s.b), (s.b, s.a)] {
+            if !endpoint_connected(segs, si, ep) {
+                dangling.push((si, s.net_id, s.layer, ep, other_ep, s.width));
+            }
+        }
+    }
+    if dangling.is_empty() {
+        return;
+    }
+
+    let env = ClearEnv::new(board, vias);
+    let mut opt_segs: Vec<Option<Seg>> = segs.iter().cloned().map(Some).collect();
+    let mut seg_grids = [
+        SpatialGrid::new(0.8),
+        SpatialGrid::new(0.8),
+        SpatialGrid::new(0.8),
+        SpatialGrid::new(0.8),
+    ];
+    for (idx, s) in segs.iter().enumerate() {
+        seg_grids[s.layer].insert(idx, BBox::from_pts(&[s.a, s.b]).expanded(s.width * 0.5 + 0.25));
+    }
+
+    for (si, net_id, layer, ep, other_ep, w) in dangling {
+        if endpoint_connected(segs, si, ep) {
+            continue;
+        }
+        let mut cands: Vec<(f64, Pt)> = Vec::new();
+        let mut push_cand = |pt: Pt| {
+            let d = dist(ep, pt);
+            if d > 0.05 && d <= 1.50 && dist(other_ep, pt) > 0.15 {
+                cands.push((d, pt));
+            }
+        };
+        for v in vias.iter().filter(|v| v.net_id == net_id) {
+            push_cand(v.xy);
+        }
+        for o in segs
+            .iter()
+            .filter(|o| !o.fixed && o.layer == layer && o.net_id == net_id)
+        {
+            push_cand(o.a);
+            push_cand(o.b);
+        }
+        for a in arcs
+            .iter()
+            .filter(|a| a.layer == layer && a.net_id == net_id)
+        {
+            push_cand(a.start);
+            push_cand(a.end);
+        }
+        cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_d, target) in cands {
+            if !env.seg_clear(net_id, layer, ep, target, w, &opt_segs, &seg_grids) {
+                continue;
+            }
+            let arc_ok = !arcs.iter().any(|a| {
+                a.layer == layer
+                    && a.net_id != net_id
+                    && a.to_chords(0.08)
+                        .windows(2)
+                        .any(|cw| seg_seg_dist(ep, target, cw[0], cw[1]) < 0.5 * (w + a.width) + 0.11)
+            });
+            if arc_ok {
+                let tie = Seg {
+                    net_id,
+                    layer,
+                    width: w,
+                    a: ep,
+                    b: target,
+                    fixed: false,
+                };
+                let idx = opt_segs.len();
+                seg_grids[layer].insert(idx, BBox::from_pts(&[ep, target]).expanded(w * 0.5 + 0.25));
+                opt_segs.push(Some(tie.clone()));
+                segs.push(tie);
+                break;
+            }
+        }
+    }
+}
