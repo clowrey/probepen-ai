@@ -422,6 +422,7 @@ impl<'a> ClearEnv<'a> {
         }
     }
 
+    /// Return true if straight segment `(a, b)` satisfies every clearance and keepout constraint.
     pub fn seg_clear(
         &self,
         net_id: usize,
@@ -431,6 +432,51 @@ impl<'a> ClearEnv<'a> {
         w: f64,
         segs: &[Option<Seg>],
         seg_grids: &[SpatialGrid; 4],
+    ) -> bool {
+        self.seg_clear_impl(net_id, layer, a, b, w, segs, seg_grids, None)
+    }
+
+    /// Variant for tangent-arc fillet chords: enforces the physical DRC clearance floor unconditionally
+    /// and permits a chord closer than the soft router margin (`min_clearance`) only when it stays at
+    /// least as clear as the original corner legs `(leg1, leg2)`.
+    pub fn seg_clear_fillet(
+        &self,
+        net_id: usize,
+        layer: usize,
+        a: Pt,
+        b: Pt,
+        w: f64,
+        orig_leg1: (Pt, Pt),
+        orig_leg2: (Pt, Pt),
+        segs: &[Option<Seg>],
+        seg_grids: &[SpatialGrid; 4],
+    ) -> bool {
+        self.seg_clear_impl(net_id, layer, a, b, w, segs, seg_grids, Some((orig_leg1, orig_leg2)))
+    }
+
+    fn hard_clearance(&self, net_a: usize, net_b: usize) -> f64 {
+        if net_a == net_b {
+            return 0.0;
+        }
+        let na = &self.board.nets[net_a];
+        let nb = &self.board.nets[net_b];
+        if na.is_hv || nb.is_hv {
+            0.42
+        } else {
+            0.102
+        }
+    }
+
+    fn seg_clear_impl(
+        &self,
+        net_id: usize,
+        layer: usize,
+        a: Pt,
+        b: Pt,
+        w: f64,
+        segs: &[Option<Seg>],
+        seg_grids: &[SpatialGrid; 4],
+        orig_legs: Option<((Pt, Pt), (Pt, Pt))>,
     ) -> bool {
         if layer == LAYER_IN1 {
             return false;
@@ -446,7 +492,8 @@ impl<'a> ClearEnv<'a> {
         // PTH & NPTH holes
         for h in &self.board.holes {
             if h.npth || h.net_id != Some(net_id) {
-                if h.dist_from_seg(a, b) < 0.255 + hw {
+                let hole_clr = if orig_legs.is_some() { 0.252 } else { 0.255 };
+                if h.dist_from_seg(a, b) < hole_clr + hw {
                     return false;
                 }
             }
@@ -476,15 +523,23 @@ impl<'a> ClearEnv<'a> {
         }
         for (rl, rnid, rbb, poly) in &self.reg_zones {
             if *rl == layer && *rnid != net_id && bb.overlaps(rbb) {
-                if seg_poly_dist(a, b, poly) < hw + self.board.min_clearance(net_id, *rnid) {
+                let d_arc = seg_poly_dist(a, b, poly);
+                let hard_need = hw + self.hard_clearance(net_id, *rnid);
+                if d_arc < hard_need {
                     return false;
                 }
+                let env_need = hw + self.board.min_clearance(net_id, *rnid);
+                if d_arc < env_need {
+                    if let Some((l1, l2)) = orig_legs {
+                        let d_orig = seg_poly_dist(l1.0, l1.1, poly).min(seg_poly_dist(l2.0, l2.1, poly));
+                        if d_arc < d_orig - 0.0005 {
+                            return false;
+                        }
+                    } else {
+                        return false;
+                    }
+                }
             }
-        }
-
-        // Nose rule
-        if (a.x < 30.8 || b.x < 30.8) && !net.is_nose_ok {
-            return false;
         }
 
         // Vias
@@ -496,9 +551,21 @@ impl<'a> ClearEnv<'a> {
             if v.net_id == net_id {
                 continue;
             }
-            let need = (VIA_PAD_R + self.board.min_clearance(net_id, v.net_id)).max(VIA_DRILL_R + 0.255) + hw;
-            if pt_seg_dist(v.xy, a, b) < need {
+            let d_arc = pt_seg_dist(v.xy, a, b);
+            let hard_need = (VIA_PAD_R + self.hard_clearance(net_id, v.net_id)).max(VIA_DRILL_R + 0.252) + hw;
+            if d_arc < hard_need {
                 return false;
+            }
+            let env_need = (VIA_PAD_R + self.board.min_clearance(net_id, v.net_id)).max(VIA_DRILL_R + 0.255) + hw;
+            if d_arc < env_need {
+                if let Some((l1, l2)) = orig_legs {
+                    let d_orig = pt_seg_dist(v.xy, l1.0, l1.1).min(pt_seg_dist(v.xy, l2.0, l2.1));
+                    if d_arc < d_orig - 0.0005 {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
             }
         }
 
@@ -511,9 +578,21 @@ impl<'a> ClearEnv<'a> {
             if p.net_id == net_id || !bb.overlaps(&p.bbox) {
                 continue;
             }
-            let need = hw + self.board.min_clearance(net_id, p.net_id).max(p.clr);
-            if seg_poly_dist(a, b, &p.poly) < need {
+            let d_arc = seg_poly_dist(a, b, &p.poly);
+            let hard_need = hw + self.hard_clearance(net_id, p.net_id).max(p.clr);
+            if d_arc < hard_need {
                 return false;
+            }
+            let env_need = hw + self.board.min_clearance(net_id, p.net_id).max(p.clr);
+            if d_arc < env_need {
+                if let Some((l1, l2)) = orig_legs {
+                    let d_orig = seg_poly_dist(l1.0, l1.1, &p.poly).min(seg_poly_dist(l2.0, l2.1, &p.poly));
+                    if d_arc < d_orig - 0.0005 {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
             }
         }
 
@@ -526,13 +605,26 @@ impl<'a> ClearEnv<'a> {
                 if s.net_id == net_id {
                     continue;
                 }
-                let need = hw + s.width * 0.5 + self.board.min_clearance(net_id, s.net_id);
-                if seg_seg_dist(a, b, s.a, s.b) < need {
+                let d_arc = seg_seg_dist(a, b, s.a, s.b);
+                let hard_need = hw + s.width * 0.5 + self.hard_clearance(net_id, s.net_id);
+                if d_arc < hard_need {
                     return false;
+                }
+                let env_need = hw + s.width * 0.5 + self.board.min_clearance(net_id, s.net_id);
+                if d_arc < env_need {
+                    if let Some((l1, l2)) = orig_legs {
+                        let d_orig = seg_seg_dist(l1.0, l1.1, s.a, s.b).min(seg_seg_dist(l2.0, l2.1, s.a, s.b));
+                        if d_arc < d_orig - 0.0005 {
+                            return false;
+                        }
+                    } else {
+                        return false;
+                    }
                 }
             }
         }
         // Board edge check (after fast spatial-grid checks, with fast interior AABB accept)
+        let edge_clr = if orig_legs.is_some() { 0.305 } else { 0.31 };
         if a.x >= 31.6
             && b.x >= 31.6
             && a.x <= 131.2
@@ -542,7 +634,7 @@ impl<'a> ClearEnv<'a> {
         {
             let mid = Pt::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
             for p in [a, mid, b] {
-                if !self.board.edge.iter().any(|ep| pt_poly_signed_dist(p, ep) >= 0.31 + hw) {
+                if !self.board.edge.iter().any(|ep| pt_poly_signed_dist(p, ep) >= edge_clr + hw) {
                     return false;
                 }
             }
@@ -554,7 +646,7 @@ impl<'a> ClearEnv<'a> {
                 let p = Pt::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
                 let mut inside = false;
                 for ep in &self.board.edge {
-                    if pt_poly_signed_dist(p, ep) >= 0.31 + hw {
+                    if pt_poly_signed_dist(p, ep) >= edge_clr + hw {
                         inside = true;
                         break;
                     }

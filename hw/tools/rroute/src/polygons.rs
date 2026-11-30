@@ -305,7 +305,7 @@ pub fn grow_power_polygons(
     board: &BoardModel,
     grid: &RoutingGrid,
     segs: &mut Vec<Seg>,
-    arcs: &[ArcSeg],
+    arcs: &mut Vec<ArcSeg>,
     vias: &[Via],
 ) -> Vec<PolyZone> {
     let t0 = Instant::now();
@@ -390,7 +390,7 @@ pub fn grow_power_polygons(
             raster_cap(&mut hard_blocked, 1, s.a, s.b, s.width * 0.5 + 0.135);
         }
     }
-    for a in arcs {
+    for a in arcs.iter() {
         if a.layer == LAYER_IN2 && !rail_nid_set.contains(&a.net_id) {
             for w in a.to_chords(0.15).windows(2) {
                 raster_cap(&mut hard_blocked, 1, w[0], w[1], a.width * 0.5 + 0.135);
@@ -407,7 +407,7 @@ pub fn grow_power_polygons(
                 raster_cap(&mut rail_seed_map, rid as u8, s.a, s.b, (s.width * 0.5).max(0.16));
             }
         }
-        for a in arcs {
+        for a in arcs.iter() {
             if a.net_id == *nid && a.layer == LAYER_IN2 {
                 for w in a.to_chords(0.15).windows(2) {
                     raster_cap(&mut rail_seed_map, rid as u8, w[0], w[1], (a.width * 0.5).max(0.16));
@@ -567,9 +567,9 @@ pub fn grow_power_polygons(
         break;
     }
 
-    // Prune redundant 1D In2SupplyRail segments on In2.Cu ONLY when the Voronoi polygons ALONE
-    // (without those 1D rail segments) already form a single connected filled island enclosing
-    // the entire segment and anchored by at least one same-net via or pad.
+    // Prune redundant 1D In2SupplyRail segments and arcs on In2.Cu ONLY when the Voronoi polygons
+    // ALONE (without those 1D rail primitives) already form a single connected filled island
+    // enclosing them and anchored by at least one same-net via or pad.
     if !chosen_polys.is_empty() {
         let prune_x = nose_x + 0.15;
         let segs_no_in2_rails: Vec<Seg> = segs
@@ -577,7 +577,12 @@ pub fn grow_power_polygons(
             .filter(|s| s.fixed || s.layer != LAYER_IN2 || !rail_nid_set.contains(&s.net_id) || s.a.x < prune_x || s.b.x < prune_x)
             .cloned()
             .collect();
-        let poly_only_filled = FilledZones::compute(board, &segs_no_in2_rails, arcs, vias, &chosen_polys);
+        let arcs_no_in2_rails: Vec<ArcSeg> = arcs
+            .iter()
+            .filter(|a| a.fixed || a.layer != LAYER_IN2 || !rail_nid_set.contains(&a.net_id) || a.start.x < prune_x || a.end.x < prune_x)
+            .cloned()
+            .collect();
+        let poly_only_filled = FilledZones::compute(board, &segs_no_in2_rails, &arcs_no_in2_rails, vias, &chosen_polys);
         let mut island_has_pin_via = vec![false; poly_only_filled.island_nets.len()];
         for v in vias {
             if rail_nid_set.contains(&v.net_id) {
@@ -607,6 +612,24 @@ pub fn grow_power_polygons(
             }
             ia
         };
+        let pts_enclosed = |net_id: usize, pts: &[Pt]| -> bool {
+            let mut common_iid: Option<i32> = None;
+            for &pt in pts {
+                let iid = deep_island(pt);
+                if iid < 0
+                    || poly_only_filled.island_nets[iid as usize] != net_id
+                    || !island_has_pin_via[iid as usize]
+                {
+                    return false;
+                }
+                match common_iid {
+                    None => common_iid = Some(iid),
+                    Some(prev) if prev != iid => return false,
+                    _ => {}
+                }
+            }
+            common_iid.is_some()
+        };
         segs.retain(|s| {
             if s.fixed || s.layer != LAYER_IN2 || !rail_nid_set.contains(&s.net_id) {
                 return true;
@@ -615,14 +638,16 @@ pub fn grow_power_polygons(
                 return true;
             }
             let mid = Pt::new((s.a.x + s.b.x) * 0.5, (s.a.y + s.b.y) * 0.5);
-            let ia = deep_island(s.a);
-            let im = deep_island(mid);
-            let ib = deep_island(s.b);
-            !(ia >= 0
-                && ia == im
-                && ia == ib
-                && poly_only_filled.island_nets[ia as usize] == s.net_id
-                && island_has_pin_via[ia as usize])
+            !pts_enclosed(s.net_id, &[s.a, mid, s.b])
+        });
+        arcs.retain(|a| {
+            if a.fixed || a.layer != LAYER_IN2 || !rail_nid_set.contains(&a.net_id) {
+                return true;
+            }
+            if a.start.x < prune_x || a.end.x < prune_x {
+                return true;
+            }
+            !pts_enclosed(a.net_id, &[a.start, a.mid, a.end])
         });
     }
 

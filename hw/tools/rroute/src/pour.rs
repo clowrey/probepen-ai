@@ -292,6 +292,84 @@ impl FilledZones {
             }
         }
 
+        let eng_opt = crate::gpu::global();
+        let net_hv_ana = |nid: usize| -> u32 {
+            let net = &board.nets[nid];
+            (net.is_hv as u32) | ((net.is_analog as u32) << 1)
+        };
+        let layer_uploads: [Option<crate::gpu::GpuPourLayerUpload>; 4] = if let Some(ref eng) = eng_opt {
+            let mut arr: [Option<crate::gpu::GpuPourLayerUpload>; 4] = [None, None, None, None];
+            for lay in 0..4 {
+                let mut caps = Vec::with_capacity(board.holes.len() + vias.len() + segs_by_layer[lay].len());
+                for h in &board.holes {
+                    let (ax, ay, bx, by) = if h.is_slot() {
+                        (h.a.x, h.a.y, h.b.x, h.b.y)
+                    } else {
+                        (h.xy.x, h.xy.y, h.xy.x, h.xy.y)
+                    };
+                    caps.push(crate::gpu::GpuObsCapsule {
+                        x0: ax as f32,
+                        y0: ay as f32,
+                        x1: bx as f32,
+                        y1: by as f32,
+                        base_r: h.r as f32,
+                        min_hole_r: 0.0,
+                        net_id: h.net_id.map(|id| id as u32).unwrap_or(u32::MAX),
+                        flags: if h.npth { 4 } else { 8 },
+                    });
+                }
+                for v in vias {
+                    caps.push(crate::gpu::GpuObsCapsule {
+                        x0: v.xy.x as f32,
+                        y0: v.xy.y as f32,
+                        x1: v.xy.x as f32,
+                        y1: v.xy.y as f32,
+                        base_r: (v.size * 0.5) as f32,
+                        min_hole_r: (v.drill * 0.5 + 0.25) as f32,
+                        net_id: v.net_id as u32,
+                        flags: 16 | net_hv_ana(v.net_id),
+                    });
+                }
+                for s in &segs_by_layer[lay] {
+                    caps.push(crate::gpu::GpuObsCapsule {
+                        x0: s.a.x as f32,
+                        y0: s.a.y as f32,
+                        x1: s.b.x as f32,
+                        y1: s.b.y as f32,
+                        base_r: (s.width * 0.5) as f32,
+                        min_hole_r: 0.0,
+                        net_id: s.net_id as u32,
+                        flags: net_hv_ana(s.net_id),
+                    });
+                }
+                let mut pads_meta = Vec::with_capacity(pads_by_layer[lay].len());
+                let mut pad_verts: Vec<f32> = Vec::with_capacity(pads_by_layer[lay].len() * 8);
+                for p in &pads_by_layer[lay] {
+                    let v_start = (pad_verts.len() / 2) as u32;
+                    for pt in &p.poly {
+                        pad_verts.push(pt.x as f32);
+                        pad_verts.push(pt.y as f32);
+                    }
+                    pads_meta.push(crate::gpu::GpuObsPadMeta {
+                        v_start,
+                        v_count: p.poly.len() as u32,
+                        net_id: p.net_id as u32,
+                        flags: net_hv_ana(p.net_id),
+                        x0: p.bbox.x0 as f32,
+                        y0: p.bbox.y0 as f32,
+                        x1: p.bbox.x1 as f32,
+                        y1: p.bbox.y1 as f32,
+                        pad_clr: p.clr as f32,
+                        _pad: 0.0,
+                    });
+                }
+                arr[lay] = eng.upload_pour_layer(&caps, &pads_meta, &pad_verts).ok();
+            }
+            arr
+        } else {
+            [None, None, None, None]
+        };
+
         let per_layer: Vec<(Vec<i32>, Vec<i32>, Vec<(usize, Pt, bool)>)> = (0..4usize)
             .into_par_iter()
             .map(|layer| {
@@ -380,71 +458,98 @@ impl FilledZones {
                             }
                         }
                     }
-                    if any_hi {
-                        let d2 = crate::gpu::try_edt_2d(&hi_occ, zw, zh)
-                            .unwrap_or_else(|| edt_2d(&hi_occ, zw, zh));
-                        let clr_cells = (jz.clearance / RES).ceil();
-                        let thresh = (clr_cells * clr_cells) as u32;
-                        for i in 0..zw * zh {
-                            if d2[i] <= thresh {
-                                blocked[i] = 1;
-                            }
-                        }
-                    }
-
-                    for h in &board.holes {
-                        if h.npth || h.net_id != Some(jz.net_id) {
-                            let clr = jz.clearance.max(0.25);
-                            if h.is_slot() {
-                                rasterize_capsule(&mut blocked, bx0, by0, zw, zh, h.a, h.b, h.r + clr);
-                            } else {
-                                rasterize_disk(&mut blocked, bx0, by0, zw, zh, h.xy.x, h.xy.y, h.r + clr);
-                            }
-                        }
-                    }
-
-                    for v in vias {
-                        if v.net_id != jz.net_id {
-                            let clr = jz.clearance.max(board.min_clearance(jz.net_id, v.net_id));
-                            let r_pad = v.size * 0.5 + clr;
-                            let r_hole = v.drill * 0.5 + 0.25;
-                            rasterize_disk(&mut blocked, bx0, by0, zw, zh, v.xy.x, v.xy.y, r_pad.max(r_hole));
-                        }
-                    }
-
-                    for p in &pads_by_layer[layer] {
-                        if p.net_id != jz.net_id {
-                            let clr = jz.clearance.max(board.min_clearance(jz.net_id, p.net_id)).max(p.clr);
-                            rasterize_poly(&mut blocked, bx0, by0, zw, zh, &p.poly, clr);
-                        }
-                    }
-
-                    for s in &segs_by_layer[layer] {
-                        if s.net_id != jz.net_id {
-                            let clr = jz.clearance.max(board.min_clearance(jz.net_id, s.net_id));
-                            rasterize_capsule(&mut blocked, bx0, by0, zw, zh, s.a, s.b, s.width * 0.5 + clr);
-                        }
-                    }
-
+                    let clr_cells = (jz.clearance / RES).ceil();
+                    let hi_thresh = (clr_cells * clr_cells) as u32;
                     let erode_r2 = jz.erode_r2;
-                    let (labels, n_comp) = crate::gpu::try_morph_open_and_ccl(&blocked, zw, zh, erode_r2)
-                        .unwrap_or_else(|| {
-                            let d2_blk = edt_2d(&blocked, zw, zh);
-                            let mut core = vec![0u8; zw * zh];
+
+                    let gpu_res = if zw * zh >= 20_000 {
+                        if let (Some(eng), Some(up)) = (&eng_opt, &layer_uploads[layer]) {
+                            eng.pour_zone_gpu(
+                                up,
+                                &blocked,
+                                if any_hi { Some(hi_occ.as_slice()) } else { None },
+                                hi_thresh,
+                                bx0,
+                                by0,
+                                zw,
+                                zh,
+                                jz.net_id as u32,
+                                net_hv_ana(jz.net_id),
+                                jz.clearance as f32,
+                                erode_r2,
+                            )
+                            .ok()
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                    let (labels, n_comp) = gpu_res.unwrap_or_else(|| {
+                        if any_hi {
+                            let d2 = crate::gpu::try_edt_2d(&hi_occ, zw, zh)
+                                .unwrap_or_else(|| edt_2d(&hi_occ, zw, zh));
                             for i in 0..zw * zh {
-                                if d2_blk[i] > erode_r2 {
-                                    core[i] = 1;
+                                if d2[i] <= hi_thresh {
+                                    blocked[i] = 1;
                                 }
                             }
-                            let d2_core = edt_2d(&core, zw, zh);
-                            let mut opened = vec![0u8; zw * zh];
-                            for i in 0..zw * zh {
-                                if blocked[i] == 0 && d2_core[i] <= erode_r2 {
-                                    opened[i] = 1;
+                        }
+
+                        for h in &board.holes {
+                            if h.npth || h.net_id != Some(jz.net_id) {
+                                let clr = jz.clearance.max(0.25);
+                                if h.is_slot() {
+                                    rasterize_capsule(&mut blocked, bx0, by0, zw, zh, h.a, h.b, h.r + clr);
+                                } else {
+                                    rasterize_disk(&mut blocked, bx0, by0, zw, zh, h.xy.x, h.xy.y, h.r + clr);
                                 }
                             }
-                            ccl_2d(&opened, zw, zh)
-                        });
+                        }
+
+                        for v in vias {
+                            if v.net_id != jz.net_id {
+                                let clr = jz.clearance.max(board.min_clearance(jz.net_id, v.net_id));
+                                let r_pad = v.size * 0.5 + clr;
+                                let r_hole = v.drill * 0.5 + 0.25;
+                                rasterize_disk(&mut blocked, bx0, by0, zw, zh, v.xy.x, v.xy.y, r_pad.max(r_hole));
+                            }
+                        }
+
+                        for p in &pads_by_layer[layer] {
+                            if p.net_id != jz.net_id {
+                                let clr = jz.clearance.max(board.min_clearance(jz.net_id, p.net_id)).max(p.clr);
+                                rasterize_poly(&mut blocked, bx0, by0, zw, zh, &p.poly, clr);
+                            }
+                        }
+
+                        for s in &segs_by_layer[layer] {
+                            if s.net_id != jz.net_id {
+                                let clr = jz.clearance.max(board.min_clearance(jz.net_id, s.net_id));
+                                rasterize_capsule(&mut blocked, bx0, by0, zw, zh, s.a, s.b, s.width * 0.5 + clr);
+                            }
+                        }
+
+                        crate::gpu::try_morph_open_and_ccl(&blocked, zw, zh, erode_r2)
+                            .unwrap_or_else(|| {
+                                let d2_blk = edt_2d(&blocked, zw, zh);
+                                let mut core = vec![0u8; zw * zh];
+                                for i in 0..zw * zh {
+                                    if d2_blk[i] > erode_r2 {
+                                        core[i] = 1;
+                                    }
+                                }
+                                let d2_core = edt_2d(&core, zw, zh);
+                                let mut opened = vec![0u8; zw * zh];
+                                for i in 0..zw * zh {
+                                    if blocked[i] == 0 && d2_core[i] <= erode_r2 {
+                                        opened[i] = 1;
+                                    }
+                                }
+                                ccl_2d(&opened, zw, zh)
+                            })
+                    });
                     if n_comp == 0 {
                         continue;
                     }

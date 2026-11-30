@@ -1133,3 +1133,516 @@ extern "C" __global__ void pathfinder_update_costs(
         cell_penalty[idx] = h;
     }
 }
+
+// ============================================================================
+// Stage 2: GPU Zone Obstacle Rasterization + In-VRAM Pour Fill Support
+// ============================================================================
+
+struct GpuObsCapsule {
+    float x0;
+    float y0;
+    float x1;
+    float y1;
+    float base_r;
+    float min_hole_r;
+    uint32_t net_id;
+    // flags: bit0=is_hv, bit1=is_analog, bit2=is_npth, bit3=is_pth_hole, bit4=is_via
+    uint32_t flags;
+};
+
+struct GpuObsPadMeta {
+    uint32_t v_start;
+    uint32_t v_count;
+    uint32_t net_id;
+    uint32_t flags; // bit0=is_hv, bit1=is_analog
+    float x0;
+    float y0;
+    float x1;
+    float y1;
+    float pad_clr;
+    float _pad;
+};
+
+__device__ __forceinline__ float pour_min_clearance(uint32_t z_flags, uint32_t o_flags) {
+    if (((z_flags | o_flags) & 1u) != 0u) return 0.42f;
+    if (((z_flags ^ o_flags) & 2u) != 0u) return 0.145f;
+    return 0.108f;
+}
+
+__device__ __forceinline__ float pour_pt_seg_dist_sq(
+    float px, float py, float ax, float ay, float bx, float by
+) {
+    float dx = bx - ax;
+    float dy = by - ay;
+    float l2 = dx * dx + dy * dy;
+    if (l2 <= 1e-12f) {
+        float ex = px - ax;
+        float ey = py - ay;
+        return ex * ex + ey * ey;
+    }
+    float t = ((px - ax) * dx + (py - ay) * dy) / l2;
+    t = fminf(1.0f, fmaxf(0.0f, t));
+    float cx = ax + t * dx - px;
+    float cy = ay + t * dy - py;
+    return cx * cx + cy * cy;
+}
+
+extern "C" __global__ void pour_merge_hi_edt(
+    const uint32_t* __restrict__ dist_sq,
+    uint8_t* __restrict__ blocked,
+    uint32_t n,
+    uint32_t thresh
+) {
+    uint32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx < n && dist_sq[idx] <= thresh) {
+        blocked[idx] = 1u;
+    }
+}
+
+extern "C" __global__ void pour_raster_capsules(
+    const GpuObsCapsule* __restrict__ caps,
+    uint32_t n_caps,
+    uint8_t* __restrict__ blocked,
+    uint32_t bx0,
+    uint32_t by0,
+    uint32_t zw,
+    uint32_t zh,
+    uint32_t z_net_id,
+    uint32_t z_flags,
+    float z_clr
+) {
+    uint32_t ci = blockIdx.x;
+    if (ci >= n_caps) return;
+    GpuObsCapsule c = caps[ci];
+
+    bool is_npth = (c.flags & 4u) != 0u;
+    if (!is_npth && c.net_id == z_net_id) return;
+
+    float r_eff;
+    if ((c.flags & (4u | 8u)) != 0u) {
+        r_eff = c.base_r + fmaxf(z_clr, 0.25f);
+    } else if ((c.flags & 16u) != 0u) {
+        float clr = fmaxf(z_clr, pour_min_clearance(z_flags, c.flags));
+        r_eff = fmaxf(c.base_r + clr, c.min_hole_r);
+    } else {
+        float clr = fmaxf(z_clr, pour_min_clearance(z_flags, c.flags));
+        r_eff = c.base_r + clr;
+    }
+
+    float xmin = fminf(c.x0, c.x1) - r_eff;
+    float xmax = fmaxf(c.x0, c.x1) + r_eff;
+    float ymin = fminf(c.y0, c.y1) - r_eff;
+    float ymax = fmaxf(c.y0, c.y1) + r_eff;
+
+    int i0 = (int)llroundf(xmin / 0.05f);
+    int i1 = (int)llroundf(xmax / 0.05f);
+    int j0 = (int)llroundf((ymin + 8.80f) / 0.05f);
+    int j1 = (int)llroundf((ymax + 8.80f) / 0.05f);
+    int zbx1 = (int)bx0 + (int)zw - 1;
+    int zby1 = (int)by0 + (int)zh - 1;
+    i0 = max(i0, (int)bx0);
+    i1 = min(i1, zbx1);
+    j0 = max(j0, (int)by0);
+    j1 = min(j1, zby1);
+    if (i0 > i1 || j0 > j1) return;
+
+    uint32_t bw = (uint32_t)(i1 - i0 + 1);
+    uint32_t bh = (uint32_t)(j1 - j0 + 1);
+    uint32_t total = bw * bh;
+    float r_lim = r_eff + 1e-6f;
+    float r_lim_sq = r_lim * r_lim;
+
+    for (uint32_t k = threadIdx.x; k < total; k += blockDim.x) {
+        uint32_t rx_sub = k % bw;
+        uint32_t ry_sub = k / bw;
+        uint32_t ix = (uint32_t)i0 + rx_sub;
+        uint32_t iy = (uint32_t)j0 + ry_sub;
+        float x = (float)ix * 0.05f;
+        float y = (float)iy * 0.05f - 8.80f;
+        if (pour_pt_seg_dist_sq(x, y, c.x0, c.y0, c.x1, c.y1) <= r_lim_sq) {
+            blocked[(iy - by0) * zw + (ix - bx0)] = 1u;
+        }
+    }
+}
+
+extern "C" __global__ void pour_raster_pads(
+    const GpuObsPadMeta* __restrict__ pads,
+    const float* __restrict__ verts_xy,
+    uint32_t n_pads,
+    uint8_t* __restrict__ blocked,
+    uint32_t bx0,
+    uint32_t by0,
+    uint32_t zw,
+    uint32_t zh,
+    uint32_t z_net_id,
+    uint32_t z_flags,
+    float z_clr
+) {
+    uint32_t pi = blockIdx.x;
+    if (pi >= n_pads) return;
+    GpuObsPadMeta p = pads[pi];
+    if (p.net_id == z_net_id || p.v_count < 3u) return;
+
+    float clr = fmaxf(z_clr, fmaxf(pour_min_clearance(z_flags, p.flags), p.pad_clr));
+    int i0 = (int)llroundf((p.x0 - clr) / 0.05f);
+    int i1 = (int)llroundf((p.x1 + clr) / 0.05f);
+    int j0 = (int)llroundf((p.y0 - clr + 8.80f) / 0.05f);
+    int j1 = (int)llroundf((p.y1 + clr + 8.80f) / 0.05f);
+    int zbx1 = (int)bx0 + (int)zw - 1;
+    int zby1 = (int)by0 + (int)zh - 1;
+    i0 = max(i0, (int)bx0);
+    i1 = min(i1, zbx1);
+    j0 = max(j0, (int)by0);
+    j1 = min(j1, zby1);
+    if (i0 > i1 || j0 > j1) return;
+
+    uint32_t bw = (uint32_t)(i1 - i0 + 1);
+    uint32_t bh = (uint32_t)(j1 - j0 + 1);
+    uint32_t total = bw * bh;
+    float clr_lim = clr + 1e-6f;
+    float clr_sq = clr_lim * clr_lim;
+
+    for (uint32_t k = threadIdx.x; k < total; k += blockDim.x) {
+        uint32_t rx_sub = k % bw;
+        uint32_t ry_sub = k / bw;
+        uint32_t ix = (uint32_t)i0 + rx_sub;
+        uint32_t iy = (uint32_t)j0 + ry_sub;
+        float x = (float)ix * 0.05f;
+        float y = (float)iy * 0.05f - 8.80f;
+
+        bool inside = false;
+        float min_d2 = 1e30f;
+        uint32_t n = p.v_count;
+        uint32_t j = n - 1u;
+        for (uint32_t i = 0u; i < n; ++i) {
+            float xi = verts_xy[2u * (p.v_start + i)];
+            float yi = verts_xy[2u * (p.v_start + i) + 1u];
+            float xj = verts_xy[2u * (p.v_start + j)];
+            float yj = verts_xy[2u * (p.v_start + j) + 1u];
+            if (((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) {
+                inside = !inside;
+            }
+            float d2 = pour_pt_seg_dist_sq(x, y, xi, yi, xj, yj);
+            if (d2 < min_d2) min_d2 = d2;
+            j = i;
+        }
+        if (inside || (clr > 0.0f && min_d2 <= clr_sq)) {
+            blocked[(iy - by0) * zw + (ix - bx0)] = 1u;
+        }
+    }
+}
+
+// ============================================================================
+// Stage 3: CUDA Exact Congestion + Static Legality Precompute
+// ============================================================================
+
+struct GpuStaticDist {
+    float d1;
+    float d2;
+    uint16_t net1;
+    uint16_t net2;
+};
+
+extern "C" __global__ void exact_hist_apply_deltas(
+    float* __restrict__ hist,
+    const uint32_t* __restrict__ cells,
+    const float* __restrict__ vals,
+    uint32_t n
+) {
+    uint32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx < n) {
+        hist[cells[idx]] = vals[idx];
+    }
+}
+
+extern "C" __global__ void exact_occ_set_words(
+    unsigned long long* __restrict__ occ4,
+    const uint32_t* __restrict__ cells,
+    const unsigned long long* __restrict__ words,
+    uint32_t n
+) {
+    uint32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx < n) {
+        occ4[cells[idx]] = words[idx];
+    }
+}
+
+extern "C" __global__ void exact_precompute_base_cong(
+    const unsigned long long* __restrict__ occ4,
+    const float* __restrict__ hist,
+    float pres_factor,
+    float* __restrict__ out_base,
+    uint32_t total
+) {
+    uint32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= total) return;
+    unsigned long long w = occ4[idx];
+    uint32_t fc = 0u;
+    #pragma unroll
+    for (int k = 0; k < 4; ++k) {
+        if (((w >> (k * 16)) & 0xFFFFULL) != 0ULL) fc += 1u;
+    }
+    out_base[idx] = (float)fc * pres_factor + hist[idx];
+}
+
+extern "C" __global__ void exact_max_filter_tracks(
+    const float* __restrict__ base_cong,
+    uint8_t* __restrict__ out_nz,
+    uint32_t w,
+    uint32_t h
+) {
+    __shared__ float tile[30][30];
+    uint32_t layer = blockIdx.z;
+    if (layer >= 4u) return;
+    uint32_t plane = w * h;
+    const float* base = base_cong + layer * plane;
+
+    int bx0 = (int)blockIdx.x * 16 - 7;
+    int by0 = (int)blockIdx.y * 16 - 7;
+    uint32_t tid = threadIdx.y * 16u + threadIdx.x;
+    for (uint32_t k = tid; k < 900u; k += 256u) {
+        int ty = (int)(k / 30u);
+        int tx = (int)(k % 30u);
+        int gx = bx0 + tx;
+        int gy = by0 + ty;
+        tile[ty][tx] = (gx >= 0 && gx < (int)w && gy >= 0 && gy < (int)h)
+            ? base[(uint32_t)gy * w + (uint32_t)gx]
+            : 0.0f;
+    }
+    __syncthreads();
+
+    uint32_t x = blockIdx.x * 16u + threadIdx.x;
+    uint32_t y = blockIdx.y * 16u + threadIdx.y;
+    if (x >= w || y >= h) return;
+
+    int sx = (int)threadIdx.x + 7;
+    int sy = (int)threadIdx.y + 7;
+    float max_r8 = 0.0f;
+    float max_r10 = 0.0f;
+    float max_w = 0.0f;
+    #pragma unroll
+    for (int oy = -7; oy <= 7; ++oy) {
+        int oy2 = oy * oy;
+        for (int ox = -7; ox <= 7; ++ox) {
+            int r2 = ox * ox + oy2;
+            if (r2 > 42) continue;
+            float v = tile[sy + oy][sx + ox];
+            if (v > max_w) max_w = v;
+            if (r2 <= 10 && v > max_r10) max_r10 = v;
+            if (r2 <= 8 && v > max_r8) max_r8 = v;
+        }
+    }
+    uint32_t li = layer * plane + y * w + x;
+    uint8_t nz = 0u;
+    if (max_r8 > 0.0f) nz |= 1u;
+    if (max_r10 > 0.0f) nz |= 2u;
+    if (max_w > 0.0f) nz |= 4u;
+    out_nz[li] = nz;
+}
+
+extern "C" __global__ void exact_max_filter_via(
+    const float* __restrict__ base_cong,
+    float* __restrict__ out_via,
+    uint32_t w,
+    uint32_t h
+) {
+    __shared__ float tile[30][30];
+    uint32_t plane = w * h;
+
+    int bx0 = (int)blockIdx.x * 16 - 7;
+    int by0 = (int)blockIdx.y * 16 - 7;
+    uint32_t tid = threadIdx.y * 16u + threadIdx.x;
+    for (uint32_t k = tid; k < 900u; k += 256u) {
+        int ty = (int)(k / 30u);
+        int tx = (int)(k % 30u);
+        int gx = bx0 + tx;
+        int gy = by0 + ty;
+        float mv = 0.0f;
+        if (gx >= 0 && gx < (int)w && gy >= 0 && gy < (int)h) {
+            uint32_t c = (uint32_t)gy * w + (uint32_t)gx;
+            #pragma unroll
+            for (uint32_t l = 0u; l < 4u; ++l) {
+                float v = base_cong[l * plane + c];
+                if (v > mv) mv = v;
+            }
+        }
+        tile[ty][tx] = mv;
+    }
+    __syncthreads();
+
+    uint32_t x = blockIdx.x * 16u + threadIdx.x;
+    uint32_t y = blockIdx.y * 16u + threadIdx.y;
+    if (x >= w || y >= h) return;
+
+    int sx = (int)threadIdx.x + 7;
+    int sy = (int)threadIdx.y + 7;
+    float max_v = 0.0f;
+    #pragma unroll
+    for (int oy = -7; oy <= 7; ++oy) {
+        int oy2 = oy * oy;
+        for (int ox = -7; ox <= 7; ++ox) {
+            if (ox * ox + oy2 <= 46) {
+                float v = tile[sy + oy][sx + ox];
+                if (v > max_v) max_v = v;
+            }
+        }
+    }
+    out_via[y * w + x] = max_v;
+}
+
+extern "C" __global__ void exact_precompute_static_fast_track(
+    const uint16_t* __restrict__ flags,
+    const float* __restrict__ edge_dist,
+    const float* __restrict__ npth_dist,
+    const float* __restrict__ hv_dist_f,
+    const float* __restrict__ hv_dist_b,
+    const GpuStaticDist* __restrict__ pth_hole,
+    const GpuStaticDist* __restrict__ static_cu,
+    uint8_t* __restrict__ out_track,
+    uint8_t* __restrict__ out_rail,
+    uint32_t plane,
+    uint32_t total
+) {
+    uint32_t li = blockIdx.x * blockDim.x + threadIdx.x;
+    if (li >= total) return;
+    uint32_t layer = li / plane;
+    uint32_t c = li - layer * plane;
+
+    uint16_t fl = flags[li];
+    float ed = edge_dist[c];
+    float nd = npth_dist[c];
+    float hvd = (layer == 0u) ? hv_dist_f[c] : ((layer == 3u) ? hv_dist_b[c] : 1e9f);
+
+    GpuStaticDist pth = pth_hole[c];
+    GpuStaticDist cu = static_cu[li];
+    float pth_min = (pth.net1 == 0u) ? 100.0f : pth.d1;
+    float pth_max = (pth.net1 == 0u || pth.net2 == 0u) ? 100.0f : pth.d2;
+    float cu_min = (cu.net1 == 0u) ? 100.0f : cu.d1;
+    float cu_max = (cu.net1 == 0u || cu.net2 == 0u) ? 100.0f : cu.d2;
+
+    const uint16_t DIG_FORB = (1u<<0)|(1u<<3)|(1u<<4)|(1u<<6)|(1u<<10)|(1u<<12);
+    const uint16_t ANA_FORB = (1u<<0)|(1u<<3)|(1u<<6)|(1u<<10)|(1u<<12);
+    const uint16_t V33D_FORB = (1u<<0)|(1u<<4)|(1u<<6);
+    const float EPS = 1e-5f;
+
+    uint8_t out = 0u;
+    // Bits 0..1: Digital 0.15 mm (hw=0.075)
+    bool d15_ok = (ed >= 0.387f + EPS && nd >= 0.343f + EPS && hvd >= 0.495f + EPS && (fl & DIG_FORB) == 0u);
+    bool d15_ill = (ed < 0.387f - EPS || nd < 0.343f - EPS || hvd < 0.495f - EPS || (fl & DIG_FORB) != 0u);
+    if (d15_ok && pth_min >= 0.343f + EPS && cu_min >= 0.180f + EPS) out |= 0x01u;
+    if (d15_ill || pth_max < 0.343f - EPS || cu_max < 0.173f - EPS) out |= 0x02u;
+
+    // Bits 2..3: Analog nose-ok 0.15 mm (hw=0.075)
+    bool a15_ok = (ed >= 0.387f + EPS && nd >= 0.343f + EPS && hvd >= 0.495f + EPS && (fl & ANA_FORB) == 0u);
+    bool a15_ill = (ed < 0.387f - EPS || nd < 0.343f - EPS || hvd < 0.495f - EPS || (fl & ANA_FORB) != 0u);
+    if (a15_ok && pth_min >= 0.343f + EPS && cu_min >= 0.215f + EPS) out |= 0x04u;
+    if (a15_ill || pth_max < 0.343f - EPS || cu_max < 0.173f - EPS) out |= 0x08u;
+
+    // Bits 4..5: Digital 0.25 mm (hw=0.125)
+    bool d25_ok = (ed >= 0.437f + EPS && nd >= 0.393f + EPS && hvd >= 0.545f + EPS && (fl & DIG_FORB) == 0u);
+    bool d25_ill = (ed < 0.437f - EPS || nd < 0.393f - EPS || hvd < 0.545f - EPS || (fl & DIG_FORB) != 0u);
+    if (d25_ok && pth_min >= 0.393f + EPS && cu_min >= 0.230f + EPS) out |= 0x10u;
+    if (d25_ill || pth_max < 0.393f - EPS || cu_max < 0.223f - EPS) out |= 0x20u;
+
+    // Bits 6..7: Digital 0.30 mm (hw=0.150)
+    bool d30_ok = (ed >= 0.462f + EPS && nd >= 0.418f + EPS && hvd >= 0.570f + EPS && (fl & DIG_FORB) == 0u);
+    bool d30_ill = (ed < 0.462f - EPS || nd < 0.418f - EPS || hvd < 0.570f - EPS || (fl & DIG_FORB) != 0u);
+    if (d30_ok && pth_min >= 0.418f + EPS && cu_min >= 0.255f + EPS) out |= 0x40u;
+    if (d30_ill || pth_max < 0.418f - EPS || cu_max < 0.248f - EPS) out |= 0x80u;
+
+    out_track[li] = out;
+
+    uint8_t rail = 0u;
+    // Bits 0..1: +3V3_DIG (hw = In2? 0.250 : 0.125)
+    float hw33 = (layer == 2u) ? 0.250f : 0.125f;
+    bool r33d_ok = (ed >= 0.312f + hw33 + EPS && nd >= 0.268f + hw33 + EPS && hvd >= 0.420f + hw33 + EPS && (fl & V33D_FORB) == 0u);
+    bool r33d_ill = (ed < 0.312f + hw33 - EPS || nd < 0.268f + hw33 - EPS || hvd < 0.420f + hw33 - EPS || (fl & V33D_FORB) != 0u);
+    if (r33d_ok && pth_min >= 0.268f + hw33 + EPS && cu_min >= 0.105f + hw33 + EPS) rail |= 0x01u;
+    if (r33d_ill || pth_max < 0.268f + hw33 - EPS || cu_max < 0.098f + hw33 - EPS) rail |= 0x02u;
+
+    if ((fl & (1u<<4)) == 0u) {
+        // Bits 2..3: +3V3_ANA (hw = In2? 0.225 : 0.125)
+        float hw3a = (layer == 2u) ? 0.225f : 0.125f;
+        bool r3a_ok = (ed >= 0.312f + hw3a + EPS && nd >= 0.268f + hw3a + EPS && hvd >= 0.420f + hw3a + EPS && (fl & ANA_FORB) == 0u);
+        bool r3a_ill = (ed < 0.312f + hw3a - EPS || nd < 0.268f + hw3a - EPS || hvd < 0.420f + hw3a - EPS || (fl & ANA_FORB) != 0u);
+        if (r3a_ok && pth_min >= 0.268f + hw3a + EPS && cu_min >= 0.105f + hw3a + EPS) rail |= 0x04u;
+        if (r3a_ill || pth_max < 0.268f + hw3a - EPS || cu_max < 0.098f + hw3a - EPS) rail |= 0x08u;
+
+        // Bits 4..5: +3V0_REF (hw = In2? 0.150 : 0.100)
+        float hw30 = (layer == 2u) ? 0.150f : 0.100f;
+        bool r30_ok = (ed >= 0.312f + hw30 + EPS && nd >= 0.268f + hw30 + EPS && hvd >= 0.420f + hw30 + EPS && (fl & ANA_FORB) == 0u);
+        bool r30_ill = (ed < 0.312f + hw30 - EPS || nd < 0.268f + hw30 - EPS || hvd < 0.420f + hw30 - EPS || (fl & ANA_FORB) != 0u);
+        if (r30_ok && pth_min >= 0.268f + hw30 + EPS && cu_min >= 0.105f + hw30 + EPS) rail |= 0x10u;
+        if (r30_ill || pth_max < 0.268f + hw30 - EPS || cu_max < 0.098f + hw30 - EPS) rail |= 0x20u;
+    }
+
+    out_rail[li] = rail;
+}
+
+extern "C" __global__ void exact_precompute_static_fast_via(
+    const uint16_t* __restrict__ flags,
+    const float* __restrict__ edge_dist,
+    const float* __restrict__ npth_dist,
+    const float* __restrict__ hv_dist_f,
+    const float* __restrict__ hv_dist_b,
+    const GpuStaticDist* __restrict__ pth_hole,
+    const GpuStaticDist* __restrict__ static_cu,
+    uint32_t mcu_3v3_layer,
+    uint8_t* __restrict__ out_via,
+    uint32_t plane
+) {
+    uint32_t c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= plane) return;
+
+    uint16_t fl0 = flags[c];
+    bool spoke_forb = (flags[mcu_3v3_layer * plane + c] & (1u << 12)) != 0u;
+    bool any_reg = false;
+    float min_cu_d1 = 100.0f;
+    float min_cu_d2 = 100.0f;
+    #pragma unroll
+    for (uint32_t l = 0u; l < 4u; ++l) {
+        uint32_t li = l * plane + c;
+        if (flags[li] & (1u << 10)) any_reg = true;
+        GpuStaticDist cu = static_cu[li];
+        float cmin = (cu.net1 == 0u) ? 100.0f : cu.d1;
+        float cmax = (cu.net1 == 0u || cu.net2 == 0u) ? 100.0f : cu.d2;
+        if (cmin < min_cu_d1) min_cu_d1 = cmin;
+        if (cmax < min_cu_d2) min_cu_d2 = cmax;
+    }
+
+    float hvd = fminf(hv_dist_f[c], hv_dist_b[c]);
+    float ed = edge_dist[c];
+    float nd = npth_dist[c];
+    GpuStaticDist pth = pth_hole[c];
+    float pth_min = (pth.net1 == 0u) ? 100.0f : pth.d1;
+    float pth_max = (pth.net1 == 0u || pth.net2 == 0u) ? 100.0f : pth.d2;
+
+    const float EPS = 1e-5f;
+    bool common_ok = !any_reg && hvd >= 0.645f + EPS && ed >= 0.535f + EPS && nd >= 0.483f + EPS;
+    bool common_ill = any_reg || hvd < 0.645f - EPS || ed < 0.535f - EPS || nd < 0.483f - EPS;
+    bool base_ok = common_ok && !spoke_forb;
+    bool base_ill = common_ill || spoke_forb;
+
+    const uint16_t DIG_V_FORB = (1u<<1)|(1u<<3)|(1u<<4)|(1u<<6);
+    const uint16_t ANA_V_FORB = (1u<<1)|(1u<<3)|(1u<<6);
+    const uint16_t V33D_V_FORB = (1u<<1)|(1u<<4)|(1u<<6);
+
+    uint8_t out = 0u;
+    bool dig_ok = base_ok && ((fl0 & DIG_V_FORB) == 0u);
+    bool dig_ill = base_ill || ((fl0 & DIG_V_FORB) != 0u);
+    if (dig_ok && pth_min >= 0.485f + EPS && min_cu_d1 >= 0.385f + EPS) out |= 0x01u;
+    if (dig_ill || pth_max < 0.485f - EPS || pth_min < 0.385f - EPS || min_cu_d2 < 0.385f - EPS) out |= 0x02u;
+
+    bool ana_ok = base_ok && ((fl0 & ANA_V_FORB) == 0u);
+    bool ana_ill = base_ill || ((fl0 & ANA_V_FORB) != 0u);
+    if (ana_ok && pth_min >= 0.485f + EPS && min_cu_d1 >= 0.385f + EPS) out |= 0x04u;
+    if (ana_ill || pth_max < 0.485f - EPS || pth_min < 0.385f - EPS || min_cu_d2 < 0.385f - EPS) out |= 0x08u;
+
+    bool v33_ok = common_ok && ((fl0 & V33D_V_FORB) == 0u);
+    bool v33_ill = common_ill || ((fl0 & V33D_V_FORB) != 0u);
+    if (v33_ok && pth_min >= 0.485f + EPS && min_cu_d1 >= 0.385f + EPS) out |= 0x10u;
+    if (v33_ill || pth_max < 0.485f - EPS || pth_min < 0.385f - EPS || min_cu_d2 < 0.385f - EPS) out |= 0x20u;
+
+    out_via[c] = out;
+}
+

@@ -196,6 +196,60 @@ pub struct GpuDrawArc {
 unsafe impl DeviceRepr for GpuDrawArc {}
 unsafe impl ValidAsZeroBits for GpuDrawArc {}
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuObsCapsule {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub base_r: f32,
+    pub min_hole_r: f32,
+    pub net_id: u32,
+    pub flags: u32,
+}
+
+unsafe impl DeviceRepr for GpuObsCapsule {}
+unsafe impl ValidAsZeroBits for GpuObsCapsule {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuObsPadMeta {
+    pub v_start: u32,
+    pub v_count: u32,
+    pub net_id: u32,
+    pub flags: u32,
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub pad_clr: f32,
+    pub _pad: f32,
+}
+
+unsafe impl DeviceRepr for GpuObsPadMeta {}
+unsafe impl ValidAsZeroBits for GpuObsPadMeta {}
+
+pub struct GpuPourLayerUpload {
+    pub d_caps: CudaSlice<GpuObsCapsule>,
+    pub n_caps: u32,
+    pub d_pads: CudaSlice<GpuObsPadMeta>,
+    pub d_pad_verts: CudaSlice<f32>,
+    pub n_pads: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuStaticDist {
+    pub d1: f32,
+    pub d2: f32,
+    pub net1: u16,
+    pub net2: u16,
+}
+
+unsafe impl DeviceRepr for GpuStaticDist {}
+unsafe impl ValidAsZeroBits for GpuStaticDist {}
+
 #[derive(Debug, Clone)]
 pub struct PinSwapEval {
     pub candidate_id: usize,
@@ -241,6 +295,16 @@ pub struct GpuEngine {
     f_pf_clear: CudaFunction,
     f_pf_accum: CudaFunction,
     f_pf_update: CudaFunction,
+    f_pour_merge_hi: CudaFunction,
+    f_pour_raster_caps: CudaFunction,
+    f_pour_raster_pads: CudaFunction,
+    f_ex_occ_set: CudaFunction,
+    f_ex_hist: CudaFunction,
+    f_ex_base_cong: CudaFunction,
+    f_ex_track_cong: CudaFunction,
+    f_ex_via_cong: CudaFunction,
+    f_ex_static_track: CudaFunction,
+    f_ex_static_via: CudaFunction,
     scratch: Mutex<GpuScratch>,
 }
 
@@ -289,6 +353,16 @@ impl GpuEngine {
             f_pf_clear: load("pathfinder_clear_occ")?,
             f_pf_accum: load("pathfinder_accumulate_occ")?,
             f_pf_update: load("pathfinder_update_costs")?,
+            f_pour_merge_hi: load("pour_merge_hi_edt")?,
+            f_pour_raster_caps: load("pour_raster_capsules")?,
+            f_pour_raster_pads: load("pour_raster_pads")?,
+            f_ex_occ_set: load("exact_occ_set_words")?,
+            f_ex_hist: load("exact_hist_apply_deltas")?,
+            f_ex_base_cong: load("exact_precompute_base_cong")?,
+            f_ex_track_cong: load("exact_max_filter_tracks")?,
+            f_ex_via_cong: load("exact_max_filter_via")?,
+            f_ex_static_track: load("exact_precompute_static_fast_track")?,
+            f_ex_static_via: load("exact_precompute_static_fast_via")?,
             ctx,
             stream,
             module,
@@ -391,17 +465,14 @@ impl GpuEngine {
         Ok(out)
     }
 
-    pub fn morph_open_and_ccl_gpu(
+    fn run_morph_open_and_ccl_in_scratch(
         &self,
-        blocked: &[u8],
+        sc: &mut GpuScratch,
         w: usize,
         h: usize,
         erode_r2: u32,
     ) -> Result<(Vec<i32>, usize), String> {
         let n = w * h;
-        if n > NCELLS {
-            return Err(format!("grid {n} exceeds NCELLS {NCELLS}"));
-        }
         let nu = n as u32;
         let wu = w as u32;
         let hu = h as u32;
@@ -412,12 +483,6 @@ impl GpuEngine {
             block_dim: (16, 16, 1),
             shared_mem_bytes: 0,
         };
-
-        let mut guard = self.scratch.lock().map_err(|_| "gpu scratch poisoned")?;
-        let sc = &mut *guard;
-        self.stream
-            .memcpy_htod(blocked, &mut sc.d_occ.slice_mut(0..n))
-            .map_err(|e| format!("htod blocked: {:?}", e))?;
 
         // 1. JFA^2 distance to blocked -> core (erode)
         self.run_jfa2_in_scratch(sc, false, w, h)?;
@@ -510,6 +575,160 @@ impl GpuEngine {
             }
         }
         Ok((labels, next_id as usize))
+    }
+
+    pub fn morph_open_and_ccl_gpu(
+        &self,
+        blocked: &[u8],
+        w: usize,
+        h: usize,
+        erode_r2: u32,
+    ) -> Result<(Vec<i32>, usize), String> {
+        let n = w * h;
+        if n > NCELLS {
+            return Err(format!("grid {n} exceeds NCELLS {NCELLS}"));
+        }
+        let mut guard = self.scratch.lock().map_err(|_| "gpu scratch poisoned")?;
+        let sc = &mut *guard;
+        self.stream
+            .memcpy_htod(blocked, &mut sc.d_occ.slice_mut(0..n))
+            .map_err(|e| format!("htod blocked: {:?}", e))?;
+        self.run_morph_open_and_ccl_in_scratch(sc, w, h, erode_r2)
+    }
+
+    pub fn upload_pour_layer(
+        &self,
+        caps: &[GpuObsCapsule],
+        pads: &[GpuObsPadMeta],
+        pad_verts: &[f32],
+    ) -> Result<GpuPourLayerUpload, String> {
+        let d_caps = if caps.is_empty() {
+            self.stream.alloc_zeros(1).map_err(|e| format!("{:?}", e))?
+        } else {
+            self.stream.clone_htod(caps).map_err(|e| format!("{:?}", e))?
+        };
+        let d_pads = if pads.is_empty() {
+            self.stream.alloc_zeros(1).map_err(|e| format!("{:?}", e))?
+        } else {
+            self.stream.clone_htod(pads).map_err(|e| format!("{:?}", e))?
+        };
+        let d_pad_verts = if pad_verts.is_empty() {
+            self.stream.alloc_zeros(2).map_err(|e| format!("{:?}", e))?
+        } else {
+            self.stream.clone_htod(pad_verts).map_err(|e| format!("{:?}", e))?
+        };
+        Ok(GpuPourLayerUpload {
+            d_caps,
+            n_caps: caps.len() as u32,
+            d_pads,
+            d_pad_verts,
+            n_pads: pads.len() as u32,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn pour_zone_gpu(
+        &self,
+        layer_gpu: &GpuPourLayerUpload,
+        init_blocked: &[u8],
+        hi_occ: Option<&[u8]>,
+        hi_thresh: u32,
+        bx0: usize,
+        by0: usize,
+        zw: usize,
+        zh: usize,
+        z_net_id: u32,
+        z_flags: u32,
+        z_clr: f32,
+        erode_r2: u32,
+    ) -> Result<(Vec<i32>, usize), String> {
+        let n = zw * zh;
+        if n > NCELLS {
+            return Err(format!("zone grid {n} exceeds NCELLS {NCELLS}"));
+        }
+        let nu = n as u32;
+        let bx0u = bx0 as u32;
+        let by0u = by0 as u32;
+        let zwu = zw as u32;
+        let zhu = zh as u32;
+        let cfg1d = LaunchConfig::for_num_elems(nu);
+
+        let mut guard = self.scratch.lock().map_err(|_| "gpu scratch poisoned")?;
+        let sc = &mut *guard;
+
+        if let Some(hi) = hi_occ {
+            self.stream
+                .memcpy_htod(hi, &mut sc.d_occ.slice_mut(0..n))
+                .map_err(|e| format!("htod hi_occ: {:?}", e))?;
+            self.run_jfa2_in_scratch(sc, false, zw, zh)?;
+            self.stream
+                .memcpy_htod(init_blocked, &mut sc.d_occ.slice_mut(0..n))
+                .map_err(|e| format!("htod init_blocked: {:?}", e))?;
+            unsafe {
+                self.stream
+                    .launch_builder(&self.f_pour_merge_hi)
+                    .arg(&sc.d_dist_sq)
+                    .arg(&mut sc.d_occ)
+                    .arg(&nu)
+                    .arg(&hi_thresh)
+                    .launch(cfg1d)
+                    .map_err(|e| format!("pour_merge_hi: {:?}", e))?;
+            }
+        } else {
+            self.stream
+                .memcpy_htod(init_blocked, &mut sc.d_occ.slice_mut(0..n))
+                .map_err(|e| format!("htod init_blocked: {:?}", e))?;
+        }
+
+        if layer_gpu.n_caps > 0 {
+            let cfg_caps = LaunchConfig {
+                grid_dim: (layer_gpu.n_caps, 1, 1),
+                block_dim: (128, 1, 1),
+                shared_mem_bytes: 0,
+            };
+            unsafe {
+                self.stream
+                    .launch_builder(&self.f_pour_raster_caps)
+                    .arg(&layer_gpu.d_caps)
+                    .arg(&layer_gpu.n_caps)
+                    .arg(&mut sc.d_occ)
+                    .arg(&bx0u)
+                    .arg(&by0u)
+                    .arg(&zwu)
+                    .arg(&zhu)
+                    .arg(&z_net_id)
+                    .arg(&z_flags)
+                    .arg(&z_clr)
+                    .launch(cfg_caps)
+                    .map_err(|e| format!("pour_raster_caps: {:?}", e))?;
+            }
+        }
+        if layer_gpu.n_pads > 0 {
+            let cfg_pads = LaunchConfig {
+                grid_dim: (layer_gpu.n_pads, 1, 1),
+                block_dim: (128, 1, 1),
+                shared_mem_bytes: 0,
+            };
+            unsafe {
+                self.stream
+                    .launch_builder(&self.f_pour_raster_pads)
+                    .arg(&layer_gpu.d_pads)
+                    .arg(&layer_gpu.d_pad_verts)
+                    .arg(&layer_gpu.n_pads)
+                    .arg(&mut sc.d_occ)
+                    .arg(&bx0u)
+                    .arg(&by0u)
+                    .arg(&zwu)
+                    .arg(&zhu)
+                    .arg(&z_net_id)
+                    .arg(&z_flags)
+                    .arg(&z_clr)
+                    .launch(cfg_pads)
+                    .map_err(|e| format!("pour_raster_pads: {:?}", e))?;
+            }
+        }
+
+        self.run_morph_open_and_ccl_in_scratch(sc, zw, zh, erode_r2)
     }
 
     pub fn sweep_pin_swaps_gpu(
@@ -1571,6 +1790,278 @@ impl GpuEngine {
         self.stream.synchronize().map_err(|e| format!("{:?}", e))?;
         let out = self.stream.clone_dtoh(&d_rgb).map_err(|e| format!("{:?}", e))?;
         rgb.copy_from_slice(&out);
+        Ok(())
+    }
+}
+
+/// GPU-precomputed exact track non-zero bitmask and via congestion downloaded to host for `run_astar`.
+#[derive(Default)]
+pub struct HostCongestion {
+    pub track_nz: Vec<u8>,
+    pub via_cong: Vec<f32>,
+    pub pres_factor: f32,
+}
+
+/// Immutable GPU-precomputed 1-byte static legality tables shared across GPU wavefront and CPU `run_astar`.
+#[derive(Default)]
+pub struct StaticFastTables {
+    pub track: Vec<u8>,
+    pub rail: Vec<u8>,
+    pub via: Vec<u8>,
+}
+
+/// Persistent GPU session holding dynamic `RoutingGrid` occupancy and history
+/// to accelerate exact congestion precompute and static legality table generation.
+pub struct GpuSolverSession {
+    eng: Arc<GpuEngine>,
+    d_occ4: CudaSlice<u64>,
+    d_hist: CudaSlice<f32>,
+    d_base_cong: CudaSlice<f32>,
+    d_track_nz: CudaSlice<u8>,
+    d_via_cong: CudaSlice<f32>,
+    pub static_fast: StaticFastTables,
+}
+
+impl GpuSolverSession {
+    pub fn new(
+        eng: Arc<GpuEngine>,
+        _board: &BoardModel,
+        grid: &RoutingGrid,
+        _plan: &RoutingPlan,
+    ) -> Result<Self, String> {
+        let s = &eng.stream;
+        let pth_hole: Vec<GpuStaticDist> = grid
+            .pth_hole
+            .iter()
+            .map(|sd| GpuStaticDist {
+                d1: sd.d1,
+                d2: sd.d2,
+                net1: sd.net1,
+                net2: sd.net2,
+            })
+            .collect();
+        let static_cu: Vec<GpuStaticDist> = grid
+            .static_cu
+            .iter()
+            .map(|sd| GpuStaticDist {
+                d1: sd.d1,
+                d2: sd.d2,
+                net1: sd.net1,
+                net2: sd.net2,
+            })
+            .collect();
+        let occ4: Vec<u64> = grid
+            .occ
+            .iter()
+            .map(|o| {
+                (o.nets[0] as u64)
+                    | ((o.nets[1] as u64) << 16)
+                    | ((o.nets[2] as u64) << 32)
+                    | ((o.nets[3] as u64) << 48)
+            })
+            .collect();
+
+        let d_flags = s.clone_htod(&grid.flags).map_err(|e| format!("{:?}", e))?;
+        let d_edge_dist = s.clone_htod(&grid.edge_dist).map_err(|e| format!("{:?}", e))?;
+        let d_npth_dist = s.clone_htod(&grid.npth_dist).map_err(|e| format!("{:?}", e))?;
+        let d_hv_dist_f = s.clone_htod(&grid.hv_dist[0]).map_err(|e| format!("{:?}", e))?;
+        let d_hv_dist_b = s.clone_htod(&grid.hv_dist[1]).map_err(|e| format!("{:?}", e))?;
+        let d_pth_hole = s.clone_htod(&pth_hole).map_err(|e| format!("{:?}", e))?;
+        let d_static_cu = s.clone_htod(&static_cu).map_err(|e| format!("{:?}", e))?;
+        let mut d_static_fast_track: CudaSlice<u8> =
+            s.alloc_zeros(TOTAL_CELLS).map_err(|e| format!("{:?}", e))?;
+        let mut d_static_fast_rail: CudaSlice<u8> =
+            s.alloc_zeros(TOTAL_CELLS).map_err(|e| format!("{:?}", e))?;
+        let mut d_static_fast_via: CudaSlice<u8> =
+            s.alloc_zeros(NCELLS).map_err(|e| format!("{:?}", e))?;
+
+        let plane_u32 = NCELLS as u32;
+        let total_u32 = TOTAL_CELLS as u32;
+        let mcu_3v3_u32 = grid.mcu_3v3_layer as u32;
+        unsafe {
+            s.launch_builder(&eng.f_ex_static_track)
+                .arg(&d_flags)
+                .arg(&d_edge_dist)
+                .arg(&d_npth_dist)
+                .arg(&d_hv_dist_f)
+                .arg(&d_hv_dist_b)
+                .arg(&d_pth_hole)
+                .arg(&d_static_cu)
+                .arg(&mut d_static_fast_track)
+                .arg(&mut d_static_fast_rail)
+                .arg(&plane_u32)
+                .arg(&total_u32)
+                .launch(LaunchConfig::for_num_elems(total_u32))
+                .map_err(|e| format!("ex_static_track: {:?}", e))?;
+            s.launch_builder(&eng.f_ex_static_via)
+                .arg(&d_flags)
+                .arg(&d_edge_dist)
+                .arg(&d_npth_dist)
+                .arg(&d_hv_dist_f)
+                .arg(&d_hv_dist_b)
+                .arg(&d_pth_hole)
+                .arg(&d_static_cu)
+                .arg(&mcu_3v3_u32)
+                .arg(&mut d_static_fast_via)
+                .arg(&plane_u32)
+                .launch(LaunchConfig::for_num_elems(plane_u32))
+                .map_err(|e| format!("ex_static_via: {:?}", e))?;
+        }
+        let sf_track = s.clone_dtoh(&d_static_fast_track).map_err(|e| format!("{:?}", e))?;
+        let sf_rail = s.clone_dtoh(&d_static_fast_rail).map_err(|e| format!("{:?}", e))?;
+        let sf_via = s.clone_dtoh(&d_static_fast_via).map_err(|e| format!("{:?}", e))?;
+
+        Ok(Self {
+            d_occ4: s.clone_htod(&occ4).map_err(|e| format!("{:?}", e))?,
+            d_hist: s.clone_htod(&grid.hist).map_err(|e| format!("{:?}", e))?,
+            d_base_cong: s.alloc_zeros(TOTAL_CELLS).map_err(|e| format!("{:?}", e))?,
+            d_track_nz: s.alloc_zeros(TOTAL_CELLS).map_err(|e| format!("{:?}", e))?,
+            d_via_cong: s.alloc_zeros(NCELLS).map_err(|e| format!("{:?}", e))?,
+            static_fast: StaticFastTables {
+                track: sf_track,
+                rail: sf_rail,
+                via: sf_via,
+            },
+            eng,
+        })
+    }
+
+    pub fn sync_occ_from_grid(
+        &mut self,
+        grid: &RoutingGrid,
+        dirty_cells: &mut Vec<usize>,
+    ) -> Result<(), String> {
+        if dirty_cells.is_empty() {
+            return Ok(());
+        }
+        dirty_cells.sort_unstable();
+        dirty_cells.dedup();
+        let n = dirty_cells.len() as u32;
+        let mut cells = Vec::with_capacity(dirty_cells.len());
+        let mut words = Vec::with_capacity(dirty_cells.len());
+        for &li in dirty_cells.iter() {
+            let o = &grid.occ[li];
+            let w = (o.nets[0] as u64)
+                | ((o.nets[1] as u64) << 16)
+                | ((o.nets[2] as u64) << 32)
+                | ((o.nets[3] as u64) << 48);
+            cells.push(li as u32);
+            words.push(w);
+        }
+        dirty_cells.clear();
+        let s = &self.eng.stream;
+        let d_cells = s.clone_htod(&cells).map_err(|e| format!("{:?}", e))?;
+        let d_words = s.clone_htod(&words).map_err(|e| format!("{:?}", e))?;
+        let cfg = LaunchConfig::for_num_elems(n);
+        unsafe {
+            s.launch_builder(&self.eng.f_ex_occ_set)
+                .arg(&mut self.d_occ4)
+                .arg(&d_cells)
+                .arg(&d_words)
+                .arg(&n)
+                .launch(cfg)
+                .map_err(|e| format!("ex_occ_set: {:?}", e))?;
+        }
+        Ok(())
+    }
+
+    pub fn sync_hist_from_grid(
+        &mut self,
+        grid: &RoutingGrid,
+        dirty_cells: &mut Vec<usize>,
+    ) -> Result<(), String> {
+        if dirty_cells.is_empty() {
+            return Ok(());
+        }
+        dirty_cells.sort_unstable();
+        dirty_cells.dedup();
+        let n = dirty_cells.len() as u32;
+        let mut cells = Vec::with_capacity(dirty_cells.len());
+        let mut vals = Vec::with_capacity(dirty_cells.len());
+        for &li in dirty_cells.iter() {
+            cells.push(li as u32);
+            vals.push(grid.hist[li]);
+        }
+        dirty_cells.clear();
+        let s = &self.eng.stream;
+        let d_cells = s.clone_htod(&cells).map_err(|e| format!("{:?}", e))?;
+        let d_vals = s.clone_htod(&vals).map_err(|e| format!("{:?}", e))?;
+        let cfg = LaunchConfig::for_num_elems(n);
+        unsafe {
+            s.launch_builder(&self.eng.f_ex_hist)
+                .arg(&mut self.d_hist)
+                .arg(&d_cells)
+                .arg(&d_vals)
+                .arg(&n)
+                .launch(cfg)
+                .map_err(|e| format!("ex_hist: {:?}", e))?;
+        }
+        Ok(())
+    }
+
+    pub fn precompute_congestion(&mut self, pres_factor: f32) -> Result<(), String> {
+        let s = &self.eng.stream;
+        let total_u32 = TOTAL_CELLS as u32;
+        let wu = GW as u32;
+        let hu = GH as u32;
+        let cfg_1d = LaunchConfig::for_num_elems(total_u32);
+        let cfg_tracks = LaunchConfig {
+            grid_dim: (wu.div_ceil(16), hu.div_ceil(16), 4),
+            block_dim: (16, 16, 1),
+            shared_mem_bytes: 0,
+        };
+        let cfg_via = LaunchConfig {
+            grid_dim: (wu.div_ceil(16), hu.div_ceil(16), 1),
+            block_dim: (16, 16, 1),
+            shared_mem_bytes: 0,
+        };
+        unsafe {
+            s.launch_builder(&self.eng.f_ex_base_cong)
+                .arg(&self.d_occ4)
+                .arg(&self.d_hist)
+                .arg(&pres_factor)
+                .arg(&mut self.d_base_cong)
+                .arg(&total_u32)
+                .launch(cfg_1d)
+                .map_err(|e| format!("ex_base_cong: {:?}", e))?;
+            s.launch_builder(&self.eng.f_ex_track_cong)
+                .arg(&self.d_base_cong)
+                .arg(&mut self.d_track_nz)
+                .arg(&wu)
+                .arg(&hu)
+                .launch(cfg_tracks)
+                .map_err(|e| format!("ex_track_cong: {:?}", e))?;
+            s.launch_builder(&self.eng.f_ex_via_cong)
+                .arg(&self.d_base_cong)
+                .arg(&mut self.d_via_cong)
+                .arg(&wu)
+                .arg(&hu)
+                .launch(cfg_via)
+                .map_err(|e| format!("ex_via_cong: {:?}", e))?;
+        }
+        Ok(())
+    }
+
+    /// Download compact track non-zero bitmask (`3.7 MB`) and exact via congestion (`3.7 MB`)
+    /// into reusable host buffers so CPU Rayon threads skip empty cells and 580-cell via scans.
+    pub fn download_host_congestion(
+        &self,
+        pres_factor: f32,
+        out: &mut HostCongestion,
+    ) -> Result<(), String> {
+        if out.track_nz.len() != TOTAL_CELLS {
+            out.track_nz.resize(TOTAL_CELLS, 0);
+        }
+        if out.via_cong.len() != NCELLS {
+            out.via_cong.resize(NCELLS, 0.0);
+        }
+        let s = &self.eng.stream;
+        s.memcpy_dtoh(&self.d_track_nz, &mut out.track_nz)
+            .map_err(|e| format!("dtoh track_nz: {:?}", e))?;
+        s.memcpy_dtoh(&self.d_via_cong, &mut out.via_cong)
+            .map_err(|e| format!("dtoh via_cong: {:?}", e))?;
+        s.synchronize().map_err(|e| format!("{:?}", e))?;
+        out.pres_factor = pres_factor;
         Ok(())
     }
 }

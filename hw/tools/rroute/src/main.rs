@@ -328,10 +328,10 @@ fn main() {
 
     let (raw_segs, pre_arcs, mut vias, locked_nets) = tidy::routes_to_segments(&board, &routes);
     let segs = tidy::tidy_segments(&board, raw_segs, &pre_arcs, &vias, &locked_nets);
-    let (mut segs, arcs) =
+    let (mut segs, mut arcs) =
         rubberband::rubberband_and_fit_arcs(&board, &grid, segs, &pre_arcs, &vias, &locked_nets);
     stitch::stitch_pour_islands(&board, &grid, &segs, &arcs, &mut vias, &[]);
-    let power_polys = polygons::grow_power_polygons(&board, &grid, &mut segs, &arcs, &vias);
+    let power_polys = polygons::grow_power_polygons(&board, &grid, &mut segs, &mut arcs, &vias);
     stitch::stitch_pour_islands(&board, &grid, &segs, &arcs, &mut vias, &power_polys);
 
     let t_post = t0.elapsed();
