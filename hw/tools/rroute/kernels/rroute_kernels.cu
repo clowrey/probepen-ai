@@ -1687,6 +1687,10 @@ struct GpuPlacerParams {
     uint32_t has_agnd_sdf;
     uint32_t seed_lo;
     uint32_t seed_hi;
+    float cong_x0;
+    float cong_y0;
+    float cong_inv_dx;
+    float cong_inv_dy;
 };
 
 struct GpuPlacerFp {
@@ -1950,6 +1954,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
     const GpuPlacerDomain* __restrict__ doms,
     const GpuPlacerSwapSlot* __restrict__ swap_slots_meta,
     const uint64_t* __restrict__ swap_allowed_masks,
+    const int32_t* __restrict__ swap_net_mov_fp,
     const GpuPlacerHole* __restrict__ holes,
     const GpuPlacerPreSeg* __restrict__ pre_segs,
     const GpuPlacerBarrier* __restrict__ barriers,
@@ -1984,6 +1989,8 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
     __shared__ uint16_t sh_efa[PT_MAX_EDGES], sh_efb[PT_MAX_EDGES];
     __shared__ int32_t sh_enid[PT_MAX_EDGES];
     __shared__ uint8_t sh_eba[PT_MAX_EDGES], sh_ebb[PT_MAX_EDGES];
+    __shared__ uint8_t sh_elay[PT_MAX_EDGES];
+    __shared__ float sh_cong[256];
 
     __shared__ uint32_t sh_mv_cnt;
     __shared__ uint32_t sh_mv_fi[4];
@@ -2054,6 +2061,50 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                                 sh_sw_b = b;
                                 sh_swaps[a] = sb;
                                 sh_swaps[b] = sa;
+                                if (pr.n_mov > 0u && pt_rand01(&rng) < 0.40f) {
+                                    int32_t fa = (sa >= 0) ? swap_net_mov_fp[dm.net_start + (uint32_t)sa] : -1;
+                                    int32_t fb = (sb >= 0) ? swap_net_mov_fp[dm.net_start + (uint32_t)sb] : -1;
+                                    uint32_t fp_dom = swap_slots_meta[a].fp_idx;
+                                    if (fa >= 0 && fb >= 0 && fa != fb &&
+                                        fps[fa].is_movable && fps[fb].is_movable &&
+                                        fps[fa].compat_id == fps[fb].compat_id &&
+                                        fps[fa].rail_axis < 0 && fps[fb].rail_axis < 0) {
+                                        sh_mv_cnt = 2u;
+                                        sh_mv_fi[0] = (uint32_t)fa;
+                                        sh_old_x[0] = sh_px[fa]; sh_old_y[0] = sh_py[fa]; sh_old_r[0] = sh_prot[fa];
+                                        sh_mv_fi[1] = (uint32_t)fb;
+                                        sh_old_x[1] = sh_px[fb]; sh_old_y[1] = sh_py[fb]; sh_old_r[1] = sh_prot[fb];
+                                        sh_px[fa] = sh_old_x[1]; sh_py[fa] = sh_old_y[1];
+                                        sh_px[fb] = sh_old_x[0]; sh_py[fb] = sh_old_y[0];
+                                        sh_prot[fa] = pt_pick_allowed_rot(fps[fa].allowed_rot_mask, &rng);
+                                        sh_prot[fb] = pt_pick_allowed_rot(fps[fb].allowed_rot_mask, &rng);
+                                    } else if (fps[fp_dom].is_movable && fps[fp_dom].rail_axis < 0) {
+                                        float dx = (pt_rand01(&rng) < 0.5f) ? 0.0f : pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * 0.45f);
+                                        float dy = (pt_rand01(&rng) < 0.5f) ? 0.0f : pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * 0.45f);
+                                        sh_mv_cnt = 1u;
+                                        sh_mv_fi[0] = fp_dom;
+                                        sh_old_x[0] = sh_px[fp_dom]; sh_old_y[0] = sh_py[fp_dom]; sh_old_r[0] = sh_prot[fp_dom];
+                                        sh_px[fp_dom] += dx;
+                                        sh_py[fp_dom] += dy;
+                                        sh_prot[fp_dom] = pt_pick_allowed_rot(fps[fp_dom].allowed_rot_mask, &rng);
+                                    } else {
+                                        int32_t f_one = (fa >= 0 && fps[fa].is_movable && fps[fa].rail_axis < 0) ? fa
+                                            : ((fb >= 0 && fps[fb].is_movable && fps[fb].rail_axis < 0) ? fb : -1);
+                                        if (f_one >= 0) {
+                                            float step_lim = fminf(2.0f, move_r);
+                                            float dx = pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * step_lim);
+                                            float dy = pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * step_lim);
+                                            sh_mv_cnt = 1u;
+                                            sh_mv_fi[0] = (uint32_t)f_one;
+                                            sh_old_x[0] = sh_px[f_one]; sh_old_y[0] = sh_py[f_one]; sh_old_r[0] = sh_prot[f_one];
+                                            sh_px[f_one] += dx;
+                                            sh_py[f_one] += dy;
+                                            if (pt_rand01(&rng) < 0.5f) {
+                                                sh_prot[f_one] = pt_pick_allowed_rot(fps[f_one].allowed_rot_mask, &rng);
+                                            }
+                                        }
+                                    }
+                                }
                             } else {
                                 sh_skip_step = 1u;
                             }
@@ -2178,11 +2229,31 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                         } else {
                             float nx = pt_snap05(fp.reg_x0 + pt_rand01(&rng) * (fp.reg_x1 - fp.reg_x0));
                             float ny = pt_snap05(fp.reg_y0 + pt_rand01(&rng) * (fp.reg_y1 - fp.reg_y0));
-                            uint8_t nr = pt_pick_allowed_rot(fp.allowed_rot_mask, &rng);
-                            sh_mv_cnt = 1u;
+                            float dx = nx - sh_px[fi];
+                            float dy = ny - sh_py[fi];
+                            uint32_t cnt = 1u;
                             sh_mv_fi[0] = fi;
                             sh_old_x[0] = sh_px[fi]; sh_old_y[0] = sh_py[fi]; sh_old_r[0] = sh_prot[fi];
-                            sh_px[fi] = nx; sh_py[fi] = ny; sh_prot[fi] = nr;
+                            sh_px[fi] = nx; sh_py[fi] = ny;
+                            sh_prot[fi] = pt_pick_allowed_rot(fp.allowed_rot_mask, &rng);
+                            if (pt_rand01(&rng) < 0.40f) {
+                                const uint8_t side0 = fp.side;
+                                for (int k = 0; k < 4 && cnt < 3u; ++k) {
+                                    int32_t nfi = (int32_t)fp.adj_fp[k];
+                                    if (nfi >= 0
+                                        && fps[nfi].is_movable
+                                        && fps[nfi].side == side0
+                                        && fps[nfi].rail_axis < 0
+                                        && hypotf(sh_px[nfi] - sh_old_x[0], sh_py[nfi] - sh_old_y[0]) <= 6.5f) {
+                                        sh_mv_fi[cnt] = (uint32_t)nfi;
+                                        sh_old_x[cnt] = sh_px[nfi]; sh_old_y[cnt] = sh_py[nfi]; sh_old_r[cnt] = sh_prot[nfi];
+                                        sh_px[nfi] += dx;
+                                        sh_py[nfi] += dy;
+                                        ++cnt;
+                                    }
+                                }
+                            }
+                            sh_mv_cnt = cnt;
                         }
                     }
                 }
@@ -2400,7 +2471,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                     uint16_t fa = wfp[pu], fb = wfp[best_u];
                     if (fa != fb) {
                         net_len += best_d;
-                        if (wfcu[pu] && wfcu[best_u] && !net.is_in2_rail && best_d > 0.05f) {
+                        if (((wfcu[pu] && wfcu[best_u]) || (!wfcu[pu] && !wfcu[best_u])) && !net.is_in2_rail && best_d > 0.05f) {
                             uint32_t eidx = atomicAdd(&sh_n_edges, 1u);
                             if (eidx < PT_MAX_EDGES) {
                                 sh_ex0[eidx] = wx[pu]; sh_ey0[eidx] = wy[pu];
@@ -2408,6 +2479,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                                 sh_efa[eidx] = fa; sh_efb[eidx] = fb;
                                 sh_enid[eidx] = net.net_id;
                                 sh_eba[eidx] = wbody[pu]; sh_ebb[eidx] = wbody[best_u];
+                                sh_elay[eidx] = wfcu[pu] ? 0u : 1u;
                             }
                         }
                     }
@@ -2429,46 +2501,85 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
         uint32_t ne = (sh_n_edges < PT_MAX_EDGES) ? sh_n_edges : PT_MAX_EDGES;
         float my_pen = my_wmst;
 
+        sh_cong[tid] = 0.0f;
+        sh_cong[tid + PT_THREADS] = 0.0f;
+        __syncthreads();
+        if (pr.cong_inv_dx > 0.0f && pr.cong_inv_dy > 0.0f) {
+            for (uint32_t i = tid; i < ne; i += PT_THREADS) {
+                float ax = sh_ex0[i], ay = sh_ey0[i], bx = sh_ex1[i], by = sh_ey1[i];
+                for (uint32_t s = 0u; s < 5u; ++s) {
+                    float t = 0.25f * (float)s;
+                    float x = ax + (bx - ax) * t;
+                    float y = ay + (by - ay) * t;
+                    int ix = (int)floorf((x - pr.cong_x0) * pr.cong_inv_dx);
+                    int iy = (int)floorf((y - pr.cong_y0) * pr.cong_inv_dy);
+                    ix = ix < 0 ? 0 : (ix > 31 ? 31 : ix);
+                    iy = iy < 0 ? 0 : (iy > 7 ? 7 : iy);
+                    atomicAdd(&sh_cong[(uint32_t)iy * 32u + (uint32_t)ix], 0.45f);
+                }
+            }
+            for (uint32_t k = tid; k < pr.n_mov; k += PT_THREADS) {
+                uint32_t fi = mov_indices[k];
+                int ix = (int)floorf((sh_px[fi] - pr.cong_x0) * pr.cong_inv_dx);
+                int iy = (int)floorf((sh_py[fi] - pr.cong_y0) * pr.cong_inv_dy);
+                ix = ix < 0 ? 0 : (ix > 31 ? 31 : ix);
+                iy = iy < 0 ? 0 : (iy > 7 ? 7 : iy);
+                atomicAdd(&sh_cong[(uint32_t)iy * 32u + (uint32_t)ix], 0.55f);
+            }
+        }
+        __syncthreads();
+        if (pr.cong_inv_dx > 0.0f && pr.cong_inv_dy > 0.0f) {
+            uint32_t b0 = tid;
+            float ex0 = sh_cong[b0] - 3.5f;
+            if (ex0 > 0.0f) my_pen += 1.8f * ex0 * ex0;
+            uint32_t b1 = tid + PT_THREADS;
+            float ex1 = sh_cong[b1] - 3.5f;
+            if (ex1 > 0.0f) my_pen += 1.8f * ex1 * ex1;
+        }
+
         for (uint32_t i = tid; i < ne; i += PT_THREADS) {
             float ax = sh_ex0[i], ay = sh_ey0[i], bx = sh_ex1[i], by = sh_ey1[i];
             int32_t nid_a = sh_enid[i];
+            uint8_t lay_a = sh_elay[i];
 
             for (uint32_t j = i + 1u; j < ne; ++j) {
-                if (sh_enid[j] == nid_a) continue;
+                if (sh_enid[j] == nid_a || sh_elay[j] != lay_a) continue;
                 float cx = sh_ex0[j], cy = sh_ey0[j], dx = sh_ex1[j], dy = sh_ey1[j];
                 if ((fabsf(ax - cx) + fabsf(ay - cy) < 0.04f) ||
                     (fabsf(ax - dx) + fabsf(ay - dy) < 0.04f) ||
                     (fabsf(bx - cx) + fabsf(by - cy) < 0.04f) ||
                     (fabsf(bx - dx) + fabsf(by - dy) < 0.04f)) continue;
                 if (pt_seg_cross_f(ax, ay, bx, by, cx, cy, dx, dy)) {
-                    my_pen += 6.5f;
+                    my_pen += (lay_a == 0u) ? 6.5f : 4.0f;
                 }
             }
 
-            for (uint32_t fs = 0u; fs < pr.n_pre_segs; ++fs) {
-                if (pre_segs[fs].net_id == nid_a) continue;
-                if (pt_seg_cross_f(ax, ay, bx, by, pre_segs[fs].ax, pre_segs[fs].ay, pre_segs[fs].bx, pre_segs[fs].by)) {
-                    my_pen += 12.0f;
+            if (lay_a == 0u) {
+                for (uint32_t fs = 0u; fs < pr.n_pre_segs; ++fs) {
+                    if (pre_segs[fs].net_id == nid_a) continue;
+                    if (pt_seg_cross_f(ax, ay, bx, by, pre_segs[fs].ax, pre_segs[fs].ay, pre_segs[fs].bx, pre_segs[fs].by)) {
+                        my_pen += 12.0f;
+                    }
                 }
-            }
 
-            float min_ex = fminf(ax, bx), max_ex = fmaxf(ax, bx);
-            float min_ey = fminf(ay, by), max_ey = fmaxf(ay, by);
-            for (uint32_t bi = 0u; bi < pr.n_barriers; ++bi) {
-                const GpuPlacerBarrier& br = barriers[bi];
-                if (max_ex < br.x0 || min_ex > br.x1 || max_ey < br.y0 || min_ey > br.y1) continue;
-                bool ex_hit = false;
-                for (uint32_t e = 0u; e < br.n_exempt; ++e) {
-                    if (br.exempt[e] == nid_a) { ex_hit = true; break; }
+                float min_ex = fminf(ax, bx), max_ex = fmaxf(ax, bx);
+                float min_ey = fminf(ay, by), max_ey = fmaxf(ay, by);
+                for (uint32_t bi = 0u; bi < pr.n_barriers; ++bi) {
+                    const GpuPlacerBarrier& br = barriers[bi];
+                    if (max_ex < br.x0 || min_ex > br.x1 || max_ey < br.y0 || min_ey > br.y1) continue;
+                    bool ex_hit = false;
+                    for (uint32_t e = 0u; e < br.n_exempt; ++e) {
+                        if (br.exempt[e] == nid_a) { ex_hit = true; break; }
+                    }
+                    if (ex_hit) continue;
+                    bool bhit = (ax >= br.x0 && ax <= br.x1 && ay >= br.y0 && ay <= br.y1) ||
+                                (bx >= br.x0 && bx <= br.x1 && by >= br.y0 && by <= br.y1) ||
+                                pt_seg_cross_f(ax, ay, bx, by, br.x0, br.y0, br.x1, br.y0) ||
+                                pt_seg_cross_f(ax, ay, bx, by, br.x1, br.y0, br.x1, br.y1) ||
+                                pt_seg_cross_f(ax, ay, bx, by, br.x1, br.y1, br.x0, br.y1) ||
+                                pt_seg_cross_f(ax, ay, bx, by, br.x0, br.y1, br.x0, br.y0);
+                    if (bhit) my_pen += br.penalty;
                 }
-                if (ex_hit) continue;
-                bool bhit = (ax >= br.x0 && ax <= br.x1 && ay >= br.y0 && ay <= br.y1) ||
-                            (bx >= br.x0 && bx <= br.x1 && by >= br.y0 && by <= br.y1) ||
-                            pt_seg_cross_f(ax, ay, bx, by, br.x0, br.y0, br.x1, br.y0) ||
-                            pt_seg_cross_f(ax, ay, bx, by, br.x1, br.y0, br.x1, br.y1) ||
-                            pt_seg_cross_f(ax, ay, bx, by, br.x1, br.y1, br.x0, br.y1) ||
-                            pt_seg_cross_f(ax, ay, bx, by, br.x0, br.y1, br.x0, br.y0);
-                if (bhit) my_pen += br.penalty;
             }
 
             uint16_t fa = sh_efa[i], fb = sh_efb[i];

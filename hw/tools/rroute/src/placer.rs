@@ -1392,6 +1392,7 @@ impl PlacerContext {
         let mut mst_mm = 0.0;
         let mut weighted_mst = 0.0;
         let mut fcu_edges: Vec<(usize, Pt, Pt, usize, usize, bool, bool)> = Vec::with_capacity(96);
+        let mut bcu_edges: Vec<(usize, Pt, Pt)> = Vec::with_capacity(32);
         cong_grid.copy_from_slice(&self.cong_base_block);
         for v in domain_pins.iter_mut() {
             v.clear();
@@ -1456,8 +1457,12 @@ impl PlacerContext {
                 let (pb, fb, fcu_b, body_b) = pts_buf[best_u];
                 if fa != fb {
                     net_len += best_d;
-                    if fcu_a && fcu_b && !net.is_in2_rail && best_d > 0.05 {
-                        fcu_edges.push((net.net_id, pa, pb, fa, fb, body_a, body_b));
+                    if !net.is_in2_rail && best_d > 0.05 {
+                        if fcu_a && fcu_b {
+                            fcu_edges.push((net.net_id, pa, pb, fa, fb, body_a, body_b));
+                        } else if !fcu_a && !fcu_b {
+                            bcu_edges.push((net.net_id, pa, pb));
+                        }
                     }
                     if !net.is_in2_rail && best_d > 0.15 {
                         let steps = ((best_d / (self.cong_res * 0.85)).ceil() as usize).clamp(1, 48);
@@ -1491,28 +1496,33 @@ impl PlacerContext {
             weighted_mst += net.weight * net_len;
         }
 
-        // Exact planar F.Cu MST crossing count
-        let mut crossings = 0usize;
-        let ne = fcu_edges.len();
-        for i in 0..ne {
-            let (nid_a, a0, a1, _, _, _, _) = fcu_edges[i];
-            for j in (i + 1)..ne {
-                let (nid_b, b0, b1, _, _, _, _) = fcu_edges[j];
-                if nid_a == nid_b {
-                    continue;
-                }
-                if dist(a0, b0) < 0.03
-                    || dist(a0, b1) < 0.03
-                    || dist(a1, b0) < 0.03
-                    || dist(a1, b1) < 0.03
-                {
-                    continue;
-                }
-                if seg_cross(a0, a1, b0, b1) {
-                    crossings += 1;
+        // Exact planar F.Cu + B.Cu same-layer MST crossing counts
+        let count_crossings = |edges: &[(usize, Pt, Pt)]| -> usize {
+            let mut cnt = 0usize;
+            for i in 0..edges.len() {
+                let (nid_a, a0, a1) = edges[i];
+                for j in (i + 1)..edges.len() {
+                    let (nid_b, b0, b1) = edges[j];
+                    if nid_a == nid_b {
+                        continue;
+                    }
+                    if dist(a0, b0) < 0.03
+                        || dist(a0, b1) < 0.03
+                        || dist(a1, b0) < 0.03
+                        || dist(a1, b1) < 0.03
+                    {
+                        continue;
+                    }
+                    if seg_cross(a0, a1, b0, b1) {
+                        cnt += 1;
+                    }
                 }
             }
-        }
+            cnt
+        };
+        let fcu_pairs: Vec<(usize, Pt, Pt)> = fcu_edges.iter().map(|&(id, a, b, ..)| (id, a, b)).collect();
+        let crossings = count_crossings(&fcu_pairs);
+        let bcu_crossings = count_crossings(&bcu_edges);
 
         // Crossings against pre-routed F.Cu tracks (differential pairs, fixed regulator tracks)
         let mut fixed_crossings = 0usize;
@@ -1661,6 +1671,7 @@ impl PlacerContext {
 
         let total = weighted_mst
             + 6.5 * (crossings as f64)
+            + 4.0 * (bcu_crossings as f64)
             + 12.0 * (fixed_crossings as f64)
             + barrier_pen
             + 3.0 * (orient_hits as f64)
@@ -2615,11 +2626,19 @@ impl PlacerContext {
         }
 
         // Pin-swap domains
+        let init_poses = self.initial_poses();
         let mut gpu_doms = Vec::with_capacity(self.domains.len());
         let mut gpu_smeta = Vec::new();
         let mut gpu_smask = Vec::new();
+        let mut swap_net_mov_fp = Vec::new();
         let mut net_to_dom_sym: HashMap<usize, (i32, i32)> = HashMap::new();
         for (di, dom) in self.domains.iter().enumerate() {
+            let dom_fps: HashSet<usize> = dom.slots.iter().map(|s| s.fp_idx).collect();
+            let dom_ref_pos = dom
+                .slots
+                .first()
+                .map(|s| init_poses[s.fp_idx].0)
+                .unwrap_or(Pt::new(0.0, 0.0));
             let slot_start = gpu_smeta.len() as u32;
             for sl in &dom.slots {
                 gpu_smeta.push(GpuPlacerSwapSlot {
@@ -2641,6 +2660,25 @@ impl PlacerContext {
                     }
                 }
                 gpu_smask.push(mask);
+                let attach_fp = sn
+                    .active_net_idx
+                    .and_then(|an_idx| {
+                        self.active_nets[an_idx]
+                            .pins
+                            .iter()
+                            .filter(|p| {
+                                !dom_fps.contains(&p.fp_idx)
+                                    && self.is_movable[p.fp_idx]
+                                    && self.rails[p.fp_idx].is_none()
+                            })
+                            .min_by(|a, b| {
+                                dist(init_poses[a.fp_idx].0, dom_ref_pos)
+                                    .total_cmp(&dist(init_poses[b.fp_idx].0, dom_ref_pos))
+                            })
+                            .map(|p| p.fp_idx as i32)
+                    })
+                    .unwrap_or(-1);
+                swap_net_mov_fp.push(attach_fp);
                 if let Some(an_idx) = sn.active_net_idx {
                     net_to_dom_sym.insert(an_idx, (di as i32, sym as i32));
                 }
@@ -2864,6 +2902,10 @@ impl PlacerContext {
             has_agnd_sdf: if has_agnd { 1 } else { 0 },
             seed_lo: self.cfg.seed as u32,
             seed_hi: (self.cfg.seed >> 32) as u32,
+            cong_x0: self.reg_bbox.x0 as f32,
+            cong_y0: self.reg_bbox.y0 as f32,
+            cong_inv_dx: (32.0 / (self.reg_bbox.x1 - self.reg_bbox.x0).max(1.0)) as f32,
+            cong_inv_dy: (8.0 / (self.reg_bbox.y1 - self.reg_bbox.y0).max(1.0)) as f32,
         };
 
         let gpu_inp = GpuPlacerInput {
@@ -2878,6 +2920,7 @@ impl PlacerContext {
             doms: gpu_doms,
             swap_slots_meta: gpu_smeta,
             swap_allowed_masks: gpu_smask,
+            swap_net_mov_fp,
             holes: gpu_holes,
             pre_segs: gpu_psegs,
             barriers: gpu_barriers,

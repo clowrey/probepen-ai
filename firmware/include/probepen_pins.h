@@ -11,12 +11,12 @@
 #define PIN_POD_CH1         1u
 #define PIN_POD_CH2         2u
 #define PIN_POD_CH3         3u
-#define PIN_ADC_S2          4u
-#define PIN_BTN_MODE_N      6u
-#define PIN_CH1_OFS_PWM     7u
+#define PIN_CH1_OFS_PWM     5u
+#define PIN_LCD_BLK_GATE_N  6u
+#define PIN_ADC_S2          7u
 #define PIN_ADC_S1          8u
-#define PIN_CH1_GAIN_LO     9u
-#define PIN_CH2_OFS_PWM     10u
+#define PIN_BTN_MODE_N      9u
+#define PIN_CH1_GAIN_LO     10u
 #define PIN_CH2_RNG_X3      11u
 #define PIN_CH2_RNG_DIV     12u
 #define PIN_CH2_GAIN_LO     13u
@@ -46,11 +46,11 @@
 #define PIN_ADCB_D7         39u
 #define PIN_ADC_CLKB        40u
 #define PIN_BTN_ASK_AI_N    41u
-#define PIN_BTN_UP_N        42u
-#define PIN_BTN_DOWN_N      43u
-#define PIN_CH2_DC_SENSE    44u
-#define PIN_CH1_DC_SENSE    45u
-#define PIN_VBUS_SENSE      46u
-#define PIN_LCD_BLK_GATE_N  47u
+#define PIN_CH2_OFS_PWM     42u
+#define PIN_BTN_UP_N        43u
+#define PIN_BTN_DOWN_N      44u
+#define PIN_CH2_DC_SENSE    45u
+#define PIN_CH1_DC_SENSE    46u
+#define PIN_VBUS_SENSE      47u
 
 #endif /* PROBEPEN_PINS_H */

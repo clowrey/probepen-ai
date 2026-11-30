@@ -126,12 +126,12 @@
         "CH1_OFS_PWM",
         "ADC_S1",
         "CH1_GAIN_LO",
-        "CH2_OFS_PWM",
         "CH2_RNG_X3",
         "CH2_RNG_DIV",
         "CH2_GAIN_LO",
         "CH1_RNG_X3",
-        "CH1_RNG_DIV"
+        "CH1_RNG_DIV",
+        "LCD_BLK_GATE_N"
       ]
     },
     {
@@ -148,7 +148,7 @@
         "BTN_ASK_AI_N",
         "BTN_UP_N",
         "BTN_DOWN_N",
-        "LCD_BLK_GATE_N"
+        "CH2_OFS_PWM"
       ]
     }
   ]

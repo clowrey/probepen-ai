@@ -60,17 +60,17 @@ GPIO = {
     "POD_CH2": 2,
     "POD_CH3": 3,
     "BTN_ASK_AI_N": 41,    # north pin 2: a plain input, so it leaves the ADC pins to the sense lines
-    "LCD_BLK_GATE_N": 47,
+    "LCD_BLK_GATE_N": 6,
     "CH2_RNG_X3": 11,      # range switches U8 / U11 and the offset PWMs (GPIO6/7: PWM slice 3 A/B)
-    "CH1_OFS_PWM": 7,
-    "CH2_OFS_PWM": 10,
+    "CH1_OFS_PWM": 5,
+    "CH2_OFS_PWM": 42,
     "CH1_RNG_DIV": 15,
     "CH1_RNG_X3": 14,
     "CH2_RNG_DIV": 12,
-    "CH1_GAIN_LO": 9,    # north side, beside CH2_GAIN_LO: both go to the gain switch U6
+    "CH1_GAIN_LO": 10,    # north side, beside CH2_GAIN_LO: both go to the gain switch U6
     "CH2_GAIN_LO": 13,
     "ADC_S1": 8,
-    "ADC_S2": 4,
+    "ADC_S2": 7,
     "ADC_CLK": 16,        # ENCA: outermost lane of the A bus
     **{f"ADCA_D{i}": 24 - i for i in range(8)},
     # LCD on the ADC-facing side, in the same top-to-bottom order as the LCD flex pads under it (CS, RST, DC,
@@ -85,12 +85,12 @@ GPIO = {
     **{f"ADCB_D{i}": 32 + i for i in range(8)},
     "ADC_CLKB": 40,       # ENCB on its own pin, outermost lane of the B bus: in phase for 2 x 75 MS/s, 180 deg
                           # apart for 150 MS/s interleaved
-    "CH1_DC_SENSE": 45,   # ADC1
-    "CH2_DC_SENSE": 44,   # ADC2
-    "BTN_DOWN_N": 43,     # buttons: on the MCU side that faces the button edge of the board
-    "BTN_UP_N": 42,
-    "BTN_MODE_N": 6,
-    "VBUS_SENSE": 46,     # ADC6
+    "CH1_DC_SENSE": 46,   # ADC1
+    "CH2_DC_SENSE": 45,   # ADC2
+    "BTN_DOWN_N": 44,     # buttons: on the MCU side that faces the button edge of the board
+    "BTN_UP_N": 43,
+    "BTN_MODE_N": 9,
+    "VBUS_SENSE": 47,     # ADC6
 }
 
 # RP2354B QFN-80 pin -> GPIO number (RP2350 Datasheet Table 1674, QFN-80 column)
@@ -477,8 +477,8 @@ COMPONENTS: list[Comp] = [
     # 5 V tolerant only with IOVDD up)
     *[C(f"R{43 + i}", "r_1k_0402", {"1": f"POD_CH{i}_RAW", "2": f"POD_CH{i}"}, block="logic") for i in range(4)],
     C("D2", "srv05_4", {
-        "1": "POD_CH3_RAW", "2": "GND", "3": "POD_CH0_RAW",
-        "4": "POD_CH1_RAW", "5": "NC", "6": "POD_CH2_RAW",
+        "1": "POD_CH1_RAW", "2": "GND", "3": "POD_CH2_RAW",
+        "4": "POD_CH3_RAW", "5": "NC", "6": "POD_CH0_RAW",
     }, block="logic"),   # VP open: the internal TVS still clamps; tied to VBUS it fed a live target into the pen
 
     # ---- LCD: 1.14"/0.96" 13P 0.70 mm Solder FPC on B.Cu + AO3401A high-side backlight (lcd) -

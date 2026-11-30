@@ -288,6 +288,10 @@ pub struct GpuPlacerParams {
     pub has_agnd_sdf: u32,
     pub seed_lo: u32,
     pub seed_hi: u32,
+    pub cong_x0: f32,
+    pub cong_y0: f32,
+    pub cong_inv_dx: f32,
+    pub cong_inv_dy: f32,
 }
 
 unsafe impl DeviceRepr for GpuPlacerParams {}
@@ -474,6 +478,7 @@ pub struct GpuPlacerInput {
     pub doms: Vec<GpuPlacerDomain>,
     pub swap_slots_meta: Vec<GpuPlacerSwapSlot>,
     pub swap_allowed_masks: Vec<u64>,
+    pub swap_net_mov_fp: Vec<i32>,
     pub holes: Vec<GpuPlacerHole>,
     pub pre_segs: Vec<GpuPlacerPreSeg>,
     pub barriers: Vec<GpuPlacerBarrier>,
@@ -2361,8 +2366,10 @@ impl GpuEngine {
         let d_nets = s.clone_htod(&non_empty_t(&inp.nets)).map_err(|e| format!("{:?}", e))?;
         let d_spins = s.clone_htod(&non_empty_t(&inp.static_pins)).map_err(|e| format!("{:?}", e))?;
         let d_doms = s.clone_htod(&non_empty_t(&inp.doms)).map_err(|e| format!("{:?}", e))?;
+        let non_empty_snet = |v: &[i32]| if v.is_empty() { vec![-1i32] } else { v.to_vec() };
         let d_smeta = s.clone_htod(&non_empty_t(&inp.swap_slots_meta)).map_err(|e| format!("{:?}", e))?;
         let d_smask = s.clone_htod(&non_empty_u64(&inp.swap_allowed_masks)).map_err(|e| format!("{:?}", e))?;
+        let d_snet_fp = s.clone_htod(&non_empty_snet(&inp.swap_net_mov_fp)).map_err(|e| format!("{:?}", e))?;
         let d_holes = s.clone_htod(&non_empty_t(&inp.holes)).map_err(|e| format!("{:?}", e))?;
         let d_psegs = s.clone_htod(&non_empty_t(&inp.pre_segs)).map_err(|e| format!("{:?}", e))?;
         let d_barriers = s.clone_htod(&non_empty_t(&inp.barriers)).map_err(|e| format!("{:?}", e))?;
@@ -2443,6 +2450,7 @@ impl GpuEngine {
                     .arg(&d_doms)
                     .arg(&d_smeta)
                     .arg(&d_smask)
+                    .arg(&d_snet_fp)
                     .arg(&d_holes)
                     .arg(&d_psegs)
                     .arg(&d_barriers)
