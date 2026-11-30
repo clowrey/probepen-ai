@@ -449,7 +449,7 @@
 		(property "Datasheet" "" (at 0 0 0)
 			(effects (font (size 1.27 1.27)) (hide yes))
 		)
-		(property "Description" "ALPS SKRTLAE010 side-push SMD tactile switch, 4.5 x 3.4 x 3.3 mm, 1.6 N, guide pegs (1=A, 2=B, MP=shell)" (at 0 0 0)
+		(property "Description" "ALPS SKRTLAE010 side-push tactile switch, 4.5 x 3.4 x 3.3 mm, 1.6 N, plated mounting slots (1=A, 2=B, MP=shell)" (at 0 0 0)
 			(effects (font (size 1.27 1.27)) (hide yes))
 		)
 		(symbol "SW_Side_SKRT_0_1"

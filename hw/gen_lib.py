@@ -10,7 +10,7 @@ Datasheet sources:
   RT9013-33GB         Richtek RT9013 (DS9013-10), SOT-23-5
   BAV199              Nexperia BAV199 (2020-09-01), SOT-23
   LCD_FPC_13P_Solder  1.14" 135x240 ST7789 / 0.96" 80x160 ST7735S 13P 0.70 mm solder FPC
-  SW_Side_SKRT        ALPS SKRTLAE010 (C110293) 4.5x3.4x3.3 mm side-push SMD tactile switch (KiCad's land pattern, pads trimmed off the peg holes)
+  SW_Side_SKRT        ALPS SKRTLAE010 (C110293) 4.5x3.4x3.3 mm side-push SMD tactile switch (0.50x1.00 mm plated mounting slots, trimmed pads)
   Nose_WAGO2060_KF381 WAGO 2060-453/998-404 3P 4.0 mm SMD + DNP KF250NH-3.81-3P THT + 14x2.8 mm F/B via-stitched probe pads
   JZ100               Knowles Voltronics JZ100 trimmer capacitor (5.5 mm span, 2.0 mm gap, 4.0 mm pad height)
   LED_Side_XL3806     XINGLIGHT XL-3806UWC (C2843778) 3.8x1.0x0.6 mm side-emitting white LED (1=K, 2=A)
@@ -209,7 +209,7 @@ def symbols() -> str:
         (-5.08, -5.08, 5.08, 5.08), pins, g,
     ))
 
-    # 6. SW_Side_SKRT (ALPS SKRTLAE010 / C110293 side-push SMD tactile switch, 2 guide pegs)
+    # 6. SW_Side_SKRT (ALPS SKRTLAE010 / C110293 side-push tactile switch, 2x 0.50x1.00 mm plated mounting slots)
     g_sw = _poly([(-2.54, 1.27), (2.54, 2.54)]) + _poly([(-2.54, -2.54), (2.54, -2.54)])
     pins = [
         ("1", "A", "passive", -7.62, 1.27, 0),
@@ -218,7 +218,7 @@ def symbols() -> str:
     ]
     out.append(_symbol(
         "SW_Side_SKRT", "SW", "SKRTLAE010",
-        "ALPS SKRTLAE010 side-push SMD tactile switch, 4.5 x 3.4 x 3.3 mm, 1.6 N, guide pegs (1=A, 2=B, MP=shell)",
+        "ALPS SKRTLAE010 side-push tactile switch, 4.5 x 3.4 x 3.3 mm, 1.6 N, plated mounting slots (1=A, 2=B, MP=shell)",
         "ppa:SW_Push_Side_SKRTLAE010",
         (-5.08, -3.81, 5.08, 3.81), pins, g_sw,
     ))
@@ -423,22 +423,40 @@ def fp_nose_wago2060_kf381_probe():
 
 
 def fp_sw_skrt():
-    """ALPS SKRTLAE010 (C110293) side-push switch: KiCad's land pattern with the pads trimmed on the guide-peg side,
-    so each keeps 0.25 mm from the 0.9 mm peg holes (KiCad's keeps 0.075 mm at the signal pads and 0.15 mm at the
-    shell tabs, under JLC's hole-to-copper minimum). Plunger +y at rot 0; the shell tabs end 1.5 mm in front."""
+    """ALPS SKRTLAE010 (C110293) side-push switch: KiCad's land pattern with the two side mounting holes
+    converted to 0.50 x 1.00 mm vertical plated oval slots (MP = GND, 0.80 x 1.30 mm annular ring, F.Paste only
+    so B.Cu stays flat for the LCD glass) and the adjacent pads trimmed for >= 0.20 mm copper / >= 0.35 mm
+    drill clearance. Plunger +y at rot 0; the shell tabs end 1.5 mm in front."""
     lib = os.path.join(os.environ.get("KICAD10_FOOTPRINT_DIR", "/usr/share/kicad/footprints"), "Button_Switch_SMD.pretty")
     fp = pcbnew.FootprintLoad(lib, "SW_Push_1P1T-MP_NO_Horizontal_Alps_SKRTLAE010")
     fp.SetFPID(pcbnew.LIB_ID("ppa", "SW_Push_Side_SKRTLAE010"))
     fp.Value().SetText("SW_Push_Side_SKRTLAE010")
     for p in fp.Pads():
         x, y = pcbnew.ToMM(p.GetPosition().x), pcbnew.ToMM(p.GetPosition().y)
-        if p.GetNumber() == "1":                     # outer signal pads: 0.75 -> 0.55 wide, inner edge kept
+        if p.GetAttribute() == pcbnew.PAD_ATTRIB_NPTH:  # side metal mounting ears -> 0.50x1.00 mm plated slots (MP)
+            p.SetAttribute(pcbnew.PAD_ATTRIB_PTH)
+            ls = p.PTHMask()
+            ls.AddLayer(pcbnew.F_Paste)
+            p.SetLayerSet(ls)
+            p.SetNumber("MP")
+            p.SetShape(pcbnew.PADSTACK.ALL_LAYERS, pcbnew.PAD_SHAPE_OVAL)
+            p.SetSize(pcbnew.PADSTACK.ALL_LAYERS, _v(0.80, 1.30))
+            p.SetDrillShape(pcbnew.PAD_DRILL_SHAPE_OBLONG)
+            p.SetDrillSize(_v(0.50, 1.00))
+            p.SetRemoveUnconnected(False)
+            p.SetLocalZoneConnection(pcbnew.ZONE_CONNECTION_FULL)
+        elif p.GetNumber() == "1":                   # outer signal pads: 0.75 -> 0.55 wide, inner edge kept
             sx = 1.0 if x > 0 else -1.0
             p.SetSize(pcbnew.PADSTACK.ALL_LAYERS, _v(0.55, 1.8))
             p.SetPosition(_v(x - sx * 0.10, y))
-        elif p.GetNumber() == "MP":                  # shell tabs: 0.9 -> 0.75 deep, front edge kept
-            p.SetSize(pcbnew.PADSTACK.ALL_LAYERS, _v(1.3, 0.75))
-            p.SetPosition(_v(x, y + 0.075))
+        elif p.GetNumber() == "MP":                  # shell tabs: 0.90 -> 0.65 deep, front edge kept at +1.50
+            p.SetSize(pcbnew.PADSTACK.ALL_LAYERS, _v(1.3, 0.65))
+            p.SetPosition(_v(x, y + 0.125))
+    for g in fp.GraphicalItems():
+        if g.GetLayer() == pcbnew.F_SilkS:
+            e = g.GetEnd()
+            if abs(pcbnew.ToMM(g.GetStart().x)) > 2.3 and pcbnew.ToMM(e.y) > -0.90:
+                g.SetEnd(_v(pcbnew.ToMM(e.x), -0.90))
     return fp
 
 

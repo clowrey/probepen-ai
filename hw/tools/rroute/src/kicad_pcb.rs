@@ -1231,7 +1231,7 @@ mod tests {
             return;
         }
         let bm = parse_kicad_pcb(&pcb).expect("parse probepen_ai.kicad_pcb");
-        assert_eq!(bm.pads.len(), 750);
+        assert_eq!(bm.pads.len(), 782);
         assert_eq!(bm.holes.len(), 63);
         assert_eq!(bm.areas.len(), 8);
         assert_eq!(bm.zones.len(), 14);
@@ -1239,6 +1239,19 @@ mod tests {
         assert_eq!(bm.fixed_vias.len(), 18);
         assert!((bm.length - 125.0).abs() < 0.05);
         assert!((bm.width - 17.6).abs() < 0.05);
+
+        let sw_slots: Vec<&Hole> = bm
+            .holes
+            .iter()
+            .filter(|h| matches!(h.ref_name.as_str(), "SW1" | "SW2" | "SW3" | "SW4") && h.is_slot())
+            .collect();
+        assert_eq!(sw_slots.len(), 8);
+        for h in sw_slots {
+            assert!(!h.npth, "expected plated slot on {}", h.ref_name);
+            assert!((h.r - 0.25).abs() < 1e-3, "sw slot radius {}", h.r);
+            assert!((h.a.x - h.b.x).abs() < 1e-3, "expected vertical slot {:?}->{:?}", h.a, h.b);
+            assert!((dist(h.a, h.b) - 0.50).abs() < 1e-3, "sw slot len {}", dist(h.a, h.b));
+        }
 
         let j1_slots: Vec<&Hole> = bm
             .holes

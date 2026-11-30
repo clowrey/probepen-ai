@@ -154,9 +154,9 @@ _LIST = [
         "button", "C110293", "ppa:SW_Side_SKRT",
         "ppa:SW_Push_Side_SKRTLAE010",
         "SKRTLAE010", mpn="SKRTLAE010", basic=False, per_board=4, rotation=0,
-        extra={"notes": "ALPS SKRTLAE010 4.5x3.4x3.3 mm side-push tactile switch (1.6 N, 100k cycles, guide pegs; "
-                         "Ask AI / Mode / Up / Down): the front shell tabs sit 0.3 mm inside the edge, the plunger "
-                         "stands 0.25 mm proud"},
+        extra={"notes": "ALPS SKRTLAE010 4.5x3.4x3.3 mm side-push tactile switch (1.6 N, 100k cycles, metal mounting tabs "
+                         "in 0.50x1.00 mm plated slots; Ask AI / Mode / Up / Down): the front shell tabs sit 0.3 mm inside "
+                         "the edge, the plunger stands 0.25 mm proud"},
     ),
     Part(
         "wago_2060_3p", "C2765056", "Connector_Generic:Conn_01x03",
