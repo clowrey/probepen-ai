@@ -897,7 +897,7 @@ extern "C" __global__ void wavefront_route_batch(
 
     uint32_t layer_extra[4] = {0u, p.in1_extra, p.in2_extra, 0u};
     uint32_t task_jitter = (p.jitter_seed == 0u) ? 0u :
-        (((task_idx * 2654435761u + iter_idx * 1013904223u + p.jitter_seed) >> 27) & 3u);
+        ((((task_idx * 2654435761u + iter_idx * 1013904223u + p.jitter_seed * 2246822519u) >> 26) & 7u) * 8u);
 
     while (s_q_len > 0u) {
         if (threadIdx.x == 0) {
@@ -948,7 +948,7 @@ extern "C" __global__ void wavefront_route_batch(
                 uint32_t step = (d < 4u ? 100u : 141u) + lextra + pen + (pen > 0u ? task_jitter : 0u);
                 uint32_t new_g = cur_g + step;
                 uint32_t nh = octilinear_h_dev((uint16_t)nx, (uint16_t)ny, t.dst_x, t.dst_y);
-                if (new_g + nh >= s_best_goal) continue;
+                if (new_g + nh >= goal_limit) continue;
 
                 uint32_t n_lidx = layer * box_plane + (uint32_t)(ny - (int)t.by0) * bw + (uint32_t)(nx - (int)t.bx0);
                 uint32_t new_packed = (new_g << 4) | d;
@@ -981,7 +981,7 @@ extern "C" __global__ void wavefront_route_batch(
                     }
                     uint32_t pen = cell_penalty[pen_off + ng_idx];
                     uint32_t new_g = cur_g + p.via_cost + pen;
-                    if (new_g + h_here >= s_best_goal) continue;
+                    if (new_g + h_here >= goal_limit) continue;
 
                     uint32_t n_lidx = nl * box_plane + ly * bw + lx;
                     uint32_t new_packed = (new_g << 4) | (8u + layer);

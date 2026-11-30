@@ -533,10 +533,12 @@ impl RoutingGrid {
                         .iter()
                         .map(|poly| pt_poly_signed_dist(p, poly))
                         .fold(f64::NEG_INFINITY, f64::max);
-                    // Allow AGND plane vias across the main AGND island (x >= afe_cutout_x.1) AND inside
+                    // Allow AGND plane vias across the main AGND island (x >= afe_cutout_x.1, inset >= 0.42 mm
+                    // so vias stay inside In1 AGND's 0.40 mm clearance + 0.14 mm min_thickness edge) AND inside
                     // the 4-layer center AGND tongue east of J5.2 (x >= 18.0, where agnd_sd >= 0.28 keeps
                     // vias strictly within |y| <= 0.87 mm, clearing R1/R1B HV pads by ~0.70 mm).
-                    if agnd_sd >= 0.28 && x >= 18.0 {
+                    let min_agnd_sd = if x < board.afe_cutout_x.1 { 0.28 } else { 0.42 };
+                    if agnd_sd >= min_agnd_sd && x >= 18.0 {
                         base_fl |= FLG_VALID_AGND_VIA;
                     } else if gnd_sd >= 0.28 && agnd_sd <= -0.66 {
                         base_fl |= FLG_VALID_GND_VIA;

@@ -1197,7 +1197,7 @@ impl GpuEngine {
                 let bw = (bx1 - bx0 + 1) as u32;
                 let bh = (by1 - by0 + 1) as u32;
                 let box_cells = 4 * bw * bh;
-                let q_cap = (box_cells / 4).max(8192).min(box_cells);
+                let q_cap = (box_cells / 2).max(16384).min(box_cells);
                 let max_path_len = ((bw + bh) * 3).max(256);
 
                 gpu_tasks.push(GpuTask {
@@ -1639,6 +1639,9 @@ impl GpuEngine {
         grid: &RoutingGrid,
         plan: &RoutingPlan,
         tasks: &[NetTask],
+        via_cost: u32,
+        in2_extra: u32,
+        jitter_seed: u32,
     ) -> Result<(HashMap<usize, Vec<usize>>, HashMap<usize, (usize, usize, usize, usize)>, f64), String> {
         let t0 = Instant::now();
         let mut hard_block = vec![0u8; TOTAL_CELLS];
@@ -1735,7 +1738,7 @@ impl GpuEngine {
                 let bw = (bx1 - bx0 + 1) as u32;
                 let bh = (by1 - by0 + 1) as u32;
                 let box_cells = 4 * bw * bh;
-                let q_cap = (box_cells / 4).max(8192).min(box_cells);
+                let q_cap = (box_cells / 2).max(16384).min(box_cells);
                 let max_path_len = ((bw + bh) * 3).max(256);
                 gpu_tasks.push(GpuTask {
                     box_offset: box_off,
@@ -1771,10 +1774,10 @@ impl GpuEngine {
         }
 
         let params = [GpuPortfolioParams {
-            via_cost: 350,
+            via_cost,
             in1_extra: 1_000_000,
-            in2_extra: 160,
-            jitter_seed: 1,
+            in2_extra,
+            jitter_seed,
         }];
 
         let d_tasks = self.stream.clone_htod(&gpu_tasks).map_err(|e| format!("{:?}", e))?;
@@ -2173,6 +2176,26 @@ impl GpuSolverSession {
             },
             eng,
         })
+    }
+
+    /// Reset dynamic GPU occupancy and history buffers from `grid` while retaining cached `static_fast`.
+    pub fn reset_dynamic(&mut self, grid: &RoutingGrid) -> Result<(), String> {
+        let occ4: Vec<u64> = grid
+            .occ
+            .iter()
+            .map(|o| {
+                (o.nets[0] as u64)
+                    | ((o.nets[1] as u64) << 16)
+                    | ((o.nets[2] as u64) << 32)
+                    | ((o.nets[3] as u64) << 48)
+            })
+            .collect();
+        let s = &self.eng.stream;
+        s.memcpy_htod(&occ4, &mut self.d_occ4)
+            .map_err(|e| format!("reset d_occ4: {:?}", e))?;
+        s.memcpy_htod(&grid.hist, &mut self.d_hist)
+            .map_err(|e| format!("reset d_hist: {:?}", e))?;
+        Ok(())
     }
 
     pub fn sync_occ_from_grid(

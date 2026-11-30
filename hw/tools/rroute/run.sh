@@ -26,6 +26,8 @@ hw/tools/rroute/target/release/rroute \
   --detail-png docs/img/layer_detail.png \
   --render-svg docs/img/board_layers.svg \
   --detail-svg docs/img/layer_detail.svg \
+  --trials 4 \
+  --max-secs 220 \
   --dru hw/probepen_ai.kicad_dru
 
 cp hw/out/rroute_layers.png docs/img/board_layers.png

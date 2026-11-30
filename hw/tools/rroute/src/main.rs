@@ -194,7 +194,7 @@ fn main() {
     }
     if args.len() < 3 {
         eprintln!(
-            "Usage: rroute <board.kicad_pcb|board.json> <out_routes.py> [--out-pcb <out.kicad_pcb>] [--render-png <layers.png>] [--detail-png <detail.png>] [--render-svg <layers.svg>] [--detail-svg <detail.svg>] [--plan <routing_plan.json>] [--stuck-dir <dir>] [--max-stagnant <N>] [--max-secs <S>] [--fail-on-stall] [--sweep-pins-only <N>] [--no-gpu] [--live-json <live.json>] [--dru <rules.kicad_dru>]"
+            "Usage: rroute <board.kicad_pcb|board.json> <out_routes.py> [--out-pcb <out.kicad_pcb>] [--render-png <layers.png>] [--detail-png <detail.png>] [--render-svg <layers.svg>] [--detail-svg <detail.svg>] [--plan <routing_plan.json>] [--stuck-dir <dir>] [--max-stagnant <N>] [--max-secs <S>] [--trials <N>] [--fail-on-stall] [--sweep-pins-only <N>] [--no-gpu] [--live-json <live.json>] [--dru <rules.kicad_dru>]"
         );
         std::process::exit(2);
     }
@@ -244,6 +244,9 @@ fn main() {
             i += 2;
         } else if args[i] == "--max-secs" && i + 1 < args.len() {
             limits.max_secs = args[i + 1].parse().expect("parse --max-secs");
+            i += 2;
+        } else if args[i] == "--trials" && i + 1 < args.len() {
+            limits.pf_trials = args[i + 1].parse::<usize>().expect("parse --trials").max(1);
             i += 2;
         } else if args[i] == "--fail-on-stall" {
             limits.fail_on_stall = true;

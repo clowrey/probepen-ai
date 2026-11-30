@@ -19,6 +19,7 @@ pub struct SolverLimits {
     pub max_secs: f64,
     pub stuck_dir: Option<PathBuf>,
     pub fail_on_stall: bool,
+    pub pf_trials: usize,
 }
 
 impl Default for SolverLimits {
@@ -29,6 +30,7 @@ impl Default for SolverLimits {
             max_secs: 180.0,
             stuck_dir: None,
             fail_on_stall: false,
+            pf_trials: 1,
         }
     }
 }
@@ -1248,6 +1250,7 @@ mod tests {
             max_iters: 10,
             max_secs: 20.0,
             fail_on_stall: true,
+            ..SolverLimits::default()
         };
         let (_routes, stuck_opt) = crate::solver::solve_board(&board, &mut grid, &tasks, &plan, &limits);
         let rep = stuck_opt.expect("expected HARD_TRAP stuck report");

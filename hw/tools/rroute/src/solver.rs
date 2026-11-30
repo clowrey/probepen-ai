@@ -1026,10 +1026,10 @@ fn run_astar(
                     }
                     if v_cong < 1e5 && !opts.ignore_peer_occ && net.name == "AGND" {
                         // In1 AGND has 0.40 mm clearance + 0.14 mm min_thickness (anti-pad r = 0.625 mm):
-                        // steer AGND plane-tap vias away from foreign In1 via anti-pads (0.34 + 0.45 = 0.79 mm)
-                        'agnd_ring: for dy in (-9isize..=9).step_by(2) {
-                            for dx in (-9isize..=9).step_by(2) {
-                                if dx * dx + dy * dy > 81 {
+                        // steer AGND plane-tap vias away from foreign In1 via anti-pads (0.625 + 0.225 = 0.85 mm < 0.89 mm)
+                        'agnd_ring: for dy in (-11isize..=11).step_by(2) {
+                            for dx in (-11isize..=11).step_by(2) {
+                                if dx * dx + dy * dy > 121 {
                                     continue;
                                 }
                                 let nx = ix as isize + dx;
@@ -1465,6 +1465,7 @@ pub fn route_single_task(
         false,
         None,
         None,
+        None,
     )
 }
 
@@ -1495,12 +1496,13 @@ pub fn route_single_task_guided(
         false,
         host_cong,
         static_fast,
+        None,
     )
 }
 
 fn route_single_task_viaopt(
     board: &BoardModel,
-    grid: &RoutingGrid,
+    grid: &mut RoutingGrid,
     plan: &RoutingPlan,
     scratch: &mut AstarScratch,
     task: &NetTask,
@@ -1508,6 +1510,7 @@ fn route_single_task_viaopt(
     in2_cost_mult: f64,
     via_cost_mult: f64,
     static_fast: Option<&StaticFastTables>,
+    max_expansions: usize,
 ) -> NetRoute {
     route_single_task_impl(
         board,
@@ -1523,6 +1526,7 @@ fn route_single_task_viaopt(
         false,
         None,
         static_fast,
+        Some(max_expansions),
     )
 }
 
@@ -1535,7 +1539,7 @@ pub fn route_single_task_alone(
     let mult = NetParams::from_net(board, task.net_id).in2_cost_mult as f64;
     TLS_SCRATCH.with(|cell| {
         let mut scratch = cell.borrow_mut();
-        route_single_task_impl(board, grid, plan, &mut scratch, task, 0.8, mult, 1.0, None, None, true, None, None)
+        route_single_task_impl(board, grid, plan, &mut scratch, task, 0.8, mult, 1.0, None, None, true, None, None, None)
     })
 }
 
@@ -1553,6 +1557,7 @@ fn route_single_task_impl(
     ignore_peer_occ: bool,
     host_cong: Option<&HostCongestion>,
     static_fast: Option<&StaticFastTables>,
+    max_expansions_override: Option<usize>,
 ) -> NetRoute {
     let net_id = task.net_id;
     let net = &board.nets[net_id];
@@ -1905,11 +1910,16 @@ fn route_single_task_impl(
             (y1 + viaopt_margin).min(GH - 1),
         );
 
-        let (init_bbox, init_max_exp) = if via_cost_mult > 1.01 {
-            (viaopt_bbox, 450_000)
-        } else {
-            (first_bbox, 500_000)
-        };
+        let default_init = if via_cost_mult > 1.01 { 450_000 } else { 500_000 };
+        let init_max_exp = max_expansions_override.unwrap_or(default_init);
+        let init_bbox = if via_cost_mult > 1.01 { viaopt_bbox } else { first_bbox };
+        let med_max_exp = max_expansions_override
+            .filter(|&m| m < 450_000)
+            .unwrap_or(900_000);
+        let full_max_exp = max_expansions_override
+            .filter(|&m| m < 450_000)
+            .map(|m| m.saturating_mul(3) / 2)
+            .unwrap_or(1_400_000);
         let opts = SearchOpts {
             pres_factor,
             in2_cost_mult,
@@ -1935,7 +1945,7 @@ fn route_single_task_impl(
             .or_else(|| {
                 let med_opts = SearchOpts {
                     bbox: med_bbox,
-                    max_expansions: 900_000,
+                    max_expansions: med_max_exp,
                     ..opts
                 };
                 run_astar(board, grid, plan, scratch, net_id, &starts, &tree_cells, &med_opts)
@@ -1943,7 +1953,7 @@ fn route_single_task_impl(
             .or_else(|| {
                 let full_opts = SearchOpts {
                     bbox: (0, 0, GW - 1, GH - 1),
-                    max_expansions: 1_400_000,
+                    max_expansions: full_max_exp,
                     ..opts
                 };
                 run_astar(board, grid, plan, scratch, net_id, &starts, &tree_cells, &full_opts)
@@ -2462,6 +2472,74 @@ fn route_wirelength_mm(route: &NetRoute) -> f64 {
     tot
 }
 
+fn is_signal_role(role: NetRole) -> bool {
+    !matches!(
+        role,
+        NetRole::GroundPlane | NetRole::In2SupplyRail | NetRole::UnusedNc
+    )
+}
+
+/// Summarize routing quality as `(signal_vias, signal_short_hops_3mm, total_vias, wirelength_x100)`.
+fn count_route_metrics(
+    board: &BoardModel,
+    tasks: &[NetTask],
+    routes: &[Option<NetRoute>],
+) -> (usize, usize, usize, i64) {
+    let mut sig_vias = 0usize;
+    let mut short_hops = 0usize;
+    let mut total_vias = 0usize;
+    let mut wire_mm = 0.0f64;
+    for (ti, ro) in routes.iter().enumerate() {
+        let Some(r) = ro.as_ref() else {
+            continue;
+        };
+        total_vias += r.vias.len();
+        wire_mm += route_wirelength_mm(r);
+        if is_signal_role(board.nets[tasks[ti].net_id].role) {
+            sig_vias += r.vias.len();
+            short_hops += count_short_via_hops(&r.vias, 3.0);
+        }
+    }
+    (sig_vias, short_hops, total_vias, (wire_mm * 100.0).round() as i64)
+}
+
+fn restore_grid_from_routes(grid: &mut RoutingGrid, routes: &[Option<NetRoute>]) {
+    grid.occ.fill(crate::grid::CellOcc::default());
+    grid.extra_occ.clear();
+    grid.hist.fill(0.0);
+    for ro in routes {
+        if let Some(r) = ro {
+            stamp_route(grid, r);
+        }
+    }
+}
+
+fn mix_trial_tiebreak(net_id: usize, trial_idx: usize) -> u64 {
+    let mut x = ((net_id as u64).wrapping_add(1))
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ ((trial_idx as u64).wrapping_add(1)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+fn bbox_area_cells(b: (usize, usize, usize, usize)) -> u64 {
+    ((b.2.saturating_sub(b.0) + 1) as u64) * ((b.3.saturating_sub(b.1) + 1) as u64)
+}
+
+fn iter0_sort_key(
+    ov_p: u8,
+    net_id: usize,
+    net_name: &str,
+    box_cells: u64,
+    trial_idx: usize,
+) -> (u8, u64, String) {
+    match trial_idx {
+        0 | 1 | 2 => (ov_p, box_cells, net_name.to_string()),
+        _ => (ov_p, mix_trial_tiebreak(net_id, trial_idx), net_name.to_string()),
+    }
+}
+
 fn is_viaopt_eligible(
     board: &BoardModel,
     locked_diff_nets: &HashSet<usize>,
@@ -2556,6 +2634,7 @@ fn viaopt_single_sweep(
             params[ti].in2_cost_mult as f64,
             via_cost_mult,
             static_fast,
+            450_000,
         );
         stamp_route(grid, &new_r);
         let conflict_free = new_r.complete
@@ -2790,6 +2869,7 @@ fn minimize_vias_post_converge(
                     params[ti_a].in2_cost_mult as f64,
                     4.0,
                     static_fast,
+                    220_000,
                 );
                 stamp_route(grid, &new_a);
                 let a_ok = new_a.complete
@@ -2818,6 +2898,7 @@ fn minimize_vias_post_converge(
                     params[ti_b].in2_cost_mult as f64,
                     3.0,
                     static_fast,
+                    220_000,
                 );
                 stamp_route(grid, &new_b);
                 let b_ok = new_b.complete
@@ -2946,6 +3027,7 @@ fn minimize_vias_post_converge(
                     params[gti].in2_cost_mult as f64,
                     3.5,
                     static_fast,
+                    180_000,
                 );
                 stamp_route(grid, &nr);
                 let lim = in2_limits[&gti];
@@ -3095,6 +3177,7 @@ fn consolidate_supply_vias_post_converge(
             params[ti].in2_cost_mult as f64,
             2.6,
             static_fast,
+            450_000,
         );
         stamp_route(grid, &new_r);
         let conflict_free = new_r.complete
@@ -3235,8 +3318,9 @@ fn pack_parallel_bundles(
     locked_diff_nets: &HashSet<usize>,
     diff_pair_partners: &HashMap<usize, usize>,
     static_fast: Option<&StaticFastTables>,
-) {
+) -> usize {
     let bundles = discover_parallel_bundles(board, tasks, routes, locked_diff_nets);
+    let mut rolled_back = 0usize;
     for (lay, bundle_tis) in bundles {
         let mut saved_routes: Vec<(usize, NetRoute)> = Vec::with_capacity(bundle_tis.len());
         let mut x0 = GW;
@@ -3327,6 +3411,7 @@ fn pack_parallel_bundles(
                 names
             );
         } else {
+            rolled_back += 1;
             eprintln!(
                 "[rroute-buspack] rolled back {} lanes on {} ({:?})",
                 bundle_tis.len(),
@@ -3335,6 +3420,7 @@ fn pack_parallel_bundles(
             );
         }
     }
+    rolled_back
 }
 
 fn route_in2_mm(route: &NetRoute) -> f64 {
@@ -3576,93 +3662,225 @@ pub fn solve_board(
     let mut in_batch_coll = 0usize;
     let mut cpu_net_ms = vec![0.0f64; tasks.len()];
 
-    // Compute fast GPU PathFinder guide corridors (~0.5 s on RTX 5070 Ti) to steer long nets & bbox hints
-    let (gpu_guides, gpu_corridors): (
-        HashMap<usize, Vec<usize>>,
-        HashMap<usize, (usize, usize, usize, usize)>,
-    ) = crate::gpu::global()
-        .and_then(|eng| eng.guide_corridors_gpu(board, grid, plan, tasks).ok())
-        .map(|(g, c, ms)| {
-            eprintln!(
-                "[rroute-gpu] computed {} net guide corridors ({} tight bboxes) in {:.1} ms",
-                g.len(),
-                c.len(),
-                ms
-            );
-            (g, c)
-        })
-        .unwrap_or_default();
+    struct ConvergedTrial {
+        metrics: (usize, usize, usize, i64),
+        conv_iter: usize,
+        trial_idx: usize,
+        routes: Vec<Option<NetRoute>>,
+        params: Vec<NetParams>,
+    }
 
-    // Precompute padded bounding box (in grid cells) per task as fallback for coarse 4-layer tile coloring
+    let num_trials = limits.pf_trials.max(1);
+    let base_routes = routes.clone();
+    let base_params = params.clone();
+    let base_occ = if num_trials > 1 {
+        Some(grid.occ.clone())
+    } else {
+        None
+    };
+    let base_extra_occ = if num_trials > 1 {
+        Some(grid.extra_occ.clone())
+    } else {
+        None
+    };
+
+    let mut converged_trials: Vec<ConvergedTrial> = Vec::new();
+    let mut best_conv_iters: Option<usize> = None;
+    let mut best_partial: Option<((usize, usize), Vec<Option<NetRoute>>, String, usize)> = None;
     let color_pad = (1.8 / RES) as usize;
-    let task_boxes: Vec<(usize, usize, usize, usize)> = tasks
-        .iter()
-        .map(|t| {
-            if let Some(&cb) = gpu_corridors.get(&t.net_id) {
-                return cb;
-            }
-            let mut x0 = GW - 1;
-            let mut y0 = GH - 1;
-            let mut x1 = 0usize;
-            let mut y1 = 0usize;
-            for cl in &t.clusters {
-                for &pid in &cl.pad_ids {
-                    let p = &board.pads[pid];
-                    let cx = gx(p.center.x).clamp(0, (GW - 1) as isize) as usize;
-                    let cy = gy(p.center.y).clamp(0, (GH - 1) as isize) as usize;
-                    x0 = x0.min(cx);
-                    y0 = y0.min(cy);
-                    x1 = x1.max(cx);
-                    y1 = y1.max(cy);
-                }
-                for &(_, pt) in &cl.anchors {
-                    let cx = gx(pt.x).clamp(0, (GW - 1) as isize) as usize;
-                    let cy = gy(pt.y).clamp(0, (GH - 1) as isize) as usize;
-                    x0 = x0.min(cx);
-                    y0 = y0.min(cy);
-                    x1 = x1.max(cx);
-                    y1 = y1.max(cy);
-                }
-            }
-            if x0 > x1 {
-                (0, 0, GW - 1, GH - 1)
-            } else {
-                (
-                    x0.saturating_sub(color_pad),
-                    y0.saturating_sub(color_pad),
-                    (x1 + color_pad).min(GW - 1),
-                    (y1 + color_pad).min(GH - 1),
-                )
-            }
-        })
-        .collect();
+    let mut fallback_used = false;
+    let mut pass = 0usize;
+    let max_passes = if num_trials > 1 { num_trials + 1 } else { 1 };
 
-    // Phase 1: Parallel Batched PathFinder -> Gauss-Seidel tail with fast-fail triage
-    let mut pres_factor: f64 = 0.8;
-    let mut hist_step: f64 = 0.6;
-    let max_iters = limits.max_iters;
-    let mut best_shared = usize::MAX;
-    let mut stagnant = 0usize;
-    let mut best_score = (usize::MAX, usize::MAX);
-    let mut no_improve_iters = 0usize;
-    let mut converged = false;
-    let mut abort_reason: Option<String> = None;
-
-    for iter in 0..max_iters {
-        let mut deadlock_rip_nets: HashSet<usize> = HashSet::new();
-        let to_route: Vec<usize> = if iter == 0 {
-            let mut list: Vec<usize> = (0..tasks.len()).filter(|i| routes[*i].is_none()).collect();
-            list.sort_by_key(|&i| {
-                let n = &board.nets[tasks[i].net_id];
-                let ov_p = plan
-                    .overrides
-                    .get(&n.id)
-                    .and_then(|o| o.priority)
-                    .unwrap_or_else(|| role_priority(n.role));
-                (ov_p, n.name.clone())
-            });
-            list
+    while pass < max_passes {
+        let (trial_idx, full_budget) = if pass < num_trials {
+            let elapsed = t_solve_start.elapsed().as_secs_f64();
+            let enough_good = converged_trials.len() >= 2
+                && converged_trials.iter().map(|c| c.metrics.0).min().unwrap_or(999) <= 90
+                && elapsed > 95.0;
+            if pass > 0 && !converged_trials.is_empty() && (elapsed > limits.max_secs * 0.72 || enough_good) {
+                break;
+            }
+            (pass, num_trials == 1)
+        } else if num_trials > 1 && converged_trials.is_empty() && !fallback_used {
+            fallback_used = true;
+            let ft = best_partial.as_ref().map(|p| p.3).unwrap_or(0);
+            eprintln!(
+                "[rroute-portfolio] no fast exploratory trial converged; running full-budget fallback on best partial trial {}",
+                ft
+            );
+            (ft, true)
         } else {
+            break;
+        };
+        let t_trial_start = Instant::now();
+
+        if pass > 0 {
+            if let Some(ref bo) = base_occ {
+                grid.occ.clone_from(bo);
+            }
+            if let Some(ref be) = base_extra_occ {
+                grid.extra_occ = be.clone();
+            }
+            grid.hist.fill(0.0);
+            routes = base_routes.clone();
+            params = base_params.clone();
+            dirty_occ_cells.clear();
+            dirty_hist_cells.clear();
+            if let Some(sess) = gpu_sess.as_mut() {
+                let _ = sess.reset_dynamic(grid);
+            }
+        }
+
+        // Compute fast GPU PathFinder guide corridors (~0.5 s on RTX 5070 Ti)
+        let (g_via, g_in2, jitter_seed) = match trial_idx {
+            0 => (650u32, 180u32, 2u32),
+            1 => (550u32, 220u32, 1u32),
+            2 => (750u32, 200u32, 3u32),
+            3 => (550u32, 240u32, 4u32),
+            _ => (
+                450u32 + 50u32 * ((trial_idx as u32) % 3),
+                200u32,
+                (trial_idx + 1) as u32,
+            ),
+        };
+        let (gpu_guides, gpu_corridors): (
+            HashMap<usize, Vec<usize>>,
+            HashMap<usize, (usize, usize, usize, usize)>,
+        ) = crate::gpu::global()
+            .and_then(|eng| {
+                eng.guide_corridors_gpu(board, grid, plan, tasks, g_via, g_in2, jitter_seed)
+                    .ok()
+            })
+            .map(|(g, c, ms)| {
+                if num_trials > 1 {
+                    eprintln!(
+                        "[rroute-gpu] trial {} guide corridors (via={}, in2={}, seed={}): {} nets ({} tight bboxes) in {:.1} ms",
+                        trial_idx,
+                        g_via,
+                        g_in2,
+                        jitter_seed,
+                        g.len(),
+                        c.len(),
+                        ms
+                    );
+                } else {
+                    eprintln!(
+                        "[rroute-gpu] computed {} net guide corridors ({} tight bboxes) in {:.1} ms",
+                        g.len(),
+                        c.len(),
+                        ms
+                    );
+                }
+                (g, c)
+            })
+            .unwrap_or_default();
+
+        // Precompute padded bounding box (in grid cells) per task as fallback for coarse 4-layer tile coloring
+        let task_boxes: Vec<(usize, usize, usize, usize)> = tasks
+            .iter()
+            .map(|t| {
+                if let Some(&cb) = gpu_corridors.get(&t.net_id) {
+                    return cb;
+                }
+                let mut x0 = GW - 1;
+                let mut y0 = GH - 1;
+                let mut x1 = 0usize;
+                let mut y1 = 0usize;
+                for cl in &t.clusters {
+                    for &pid in &cl.pad_ids {
+                        let p = &board.pads[pid];
+                        let cx = gx(p.center.x).clamp(0, (GW - 1) as isize) as usize;
+                        let cy = gy(p.center.y).clamp(0, (GH - 1) as isize) as usize;
+                        x0 = x0.min(cx);
+                        y0 = y0.min(cy);
+                        x1 = x1.max(cx);
+                        y1 = y1.max(cy);
+                    }
+                    for &(_, pt) in &cl.anchors {
+                        let cx = gx(pt.x).clamp(0, (GW - 1) as isize) as usize;
+                        let cy = gy(pt.y).clamp(0, (GH - 1) as isize) as usize;
+                        x0 = x0.min(cx);
+                        y0 = y0.min(cy);
+                        x1 = x1.max(cx);
+                        y1 = y1.max(cy);
+                    }
+                }
+                if x0 > x1 {
+                    (0, 0, GW - 1, GH - 1)
+                } else {
+                    (
+                        x0.saturating_sub(color_pad),
+                        y0.saturating_sub(color_pad),
+                        (x1 + color_pad).min(GW - 1),
+                        (y1 + color_pad).min(GH - 1),
+                    )
+                }
+            })
+            .collect();
+
+        // Phase 1: Parallel Batched PathFinder -> Gauss-Seidel tail with fast-fail triage
+        let mut pres_factor: f64 = 0.8;
+        let mut hist_step: f64 = 0.6;
+        let max_iters = if full_budget {
+            limits.max_iters
+        } else {
+            match best_conv_iters {
+                Some(bci) => limits.max_iters.min(bci + 10).max(22).min(28),
+                None => limits.max_iters.min(28),
+            }
+        };
+        let trial_max_stagnant = if full_budget {
+            limits.max_stagnant
+        } else {
+            limits.max_stagnant.min(10)
+        };
+        let trial_max_secs = if full_budget {
+            (limits.max_secs - t_solve_start.elapsed().as_secs_f64()).max(60.0)
+        } else {
+            48.0f64.min(limits.max_secs)
+        };
+        let mut best_shared = usize::MAX;
+        let mut stagnant = 0usize;
+        let mut best_score = (usize::MAX, usize::MAX);
+        let mut no_improve_iters = 0usize;
+        let mut converged = false;
+        let mut conv_iter = max_iters;
+        let mut abort_reason: Option<String> = None;
+
+        for iter in 0..max_iters {
+            let mut deadlock_rip_nets: HashSet<usize> = HashSet::new();
+            let to_route: Vec<usize> = if iter == 0 {
+                let mut list: Vec<usize> = (0..tasks.len()).filter(|i| routes[*i].is_none()).collect();
+                if trial_idx == 3 {
+                    list.sort_by(|&a, &b| {
+                        let na = &board.nets[tasks[a].net_id];
+                        let nb = &board.nets[tasks[b].net_id];
+                        let pa = plan
+                            .overrides
+                            .get(&na.id)
+                            .and_then(|o| o.priority)
+                            .unwrap_or_else(|| role_priority(na.role));
+                        let pb = plan
+                            .overrides
+                            .get(&nb.id)
+                            .and_then(|o| o.priority)
+                            .unwrap_or_else(|| role_priority(nb.role));
+                        pa.cmp(&pb).then_with(|| nb.name.cmp(&na.name))
+                    });
+                } else {
+                    list.sort_by_key(|&i| {
+                        let n = &board.nets[tasks[i].net_id];
+                        let ov_p = plan
+                            .overrides
+                            .get(&n.id)
+                            .and_then(|o| o.priority)
+                            .unwrap_or_else(|| role_priority(n.role));
+                        iter0_sort_key(ov_p, n.id, &n.name, bbox_area_cells(task_boxes[i]), trial_idx)
+                    });
+                }
+                list
+            } else {
             let mut dirty_nets = BTreeSet::new();
             let mut shared_cells = BTreeSet::new();
             let mut actually_shared_nets: HashSet<usize> = HashSet::new();
@@ -3719,6 +3937,7 @@ pub fn solve_board(
             if dirty_nets.is_empty() {
                 eprintln!("[rroute] converged cleanly at iteration {iter}");
                 converged = true;
+                conv_iter = iter;
                 break;
             }
 
@@ -3729,9 +3948,9 @@ pub fn solve_board(
             } else {
                 no_improve_iters += 1;
             }
-            let elapsed_s = t_solve_start.elapsed().as_secs_f64();
-            if (iter >= 6 && no_improve_iters >= limits.max_stagnant) || elapsed_s > limits.max_secs {
-                let why = if elapsed_s > limits.max_secs {
+            let elapsed_s = t_trial_start.elapsed().as_secs_f64();
+            if (iter >= 6 && no_improve_iters >= trial_max_stagnant) || elapsed_s > trial_max_secs {
+                let why = if elapsed_s > trial_max_secs {
                     format!("time_budget_{:.1}s", elapsed_s)
                 } else {
                     format!("stagnant_{}_iters", no_improve_iters)
@@ -4316,49 +4535,33 @@ pub fn solve_board(
 
         pres_factor = (pres_factor * 1.28).min(120.0);
         hist_step = (hist_step * 1.12).min(16.0);
-    }
+        } // end for iter in 0..max_iters
 
-    if converged {
-        minimize_vias_post_converge(
-            board,
-            grid,
-            plan,
-            &mut scratch,
-            tasks,
-            &params,
-            &mut routes,
-            &locked_diff_nets,
-            &diff_pair_partners,
-            static_fast_ref,
-        );
-        let t_bp = Instant::now();
-        pack_parallel_bundles(
-            board,
-            grid,
-            plan,
-            &mut scratch,
-            tasks,
-            &params,
-            &mut routes,
-            &locked_diff_nets,
-            &diff_pair_partners,
-            static_fast_ref,
-        );
-        bundle_pack_s = t_bp.elapsed().as_secs_f64();
-        consolidate_supply_vias_post_converge(
-            board,
-            grid,
-            plan,
-            &mut scratch,
-            tasks,
-            &params,
-            &mut routes,
-            &locked_diff_nets,
-            &diff_pair_partners,
-            static_fast_ref,
-            &backend,
-        );
-    }
+        if converged {
+            let raw_m = count_route_metrics(board, tasks, &routes);
+            best_conv_iters = Some(best_conv_iters.map_or(conv_iter, |b| b.min(conv_iter)));
+            if num_trials > 1 {
+                eprintln!(
+                    "[rroute-portfolio] trial {} converged at iter {}: raw sig_vias={}, hops(<=3mm)={}, total_vias={}",
+                    trial_idx, conv_iter, raw_m.0, raw_m.1, raw_m.2
+                );
+            }
+            converged_trials.push(ConvergedTrial {
+                metrics: raw_m,
+                conv_iter,
+                trial_idx,
+                routes: routes.clone(),
+                params: params.clone(),
+            });
+        } else if converged_trials.is_empty() {
+            let reason = abort_reason.unwrap_or_else(|| format!("max_iters_{max_iters}"));
+            let replace = best_partial.as_ref().map_or(true, |(bs, _, _, _)| best_score < *bs);
+            if replace {
+                best_partial = Some((best_score, routes.clone(), reason, trial_idx));
+            }
+        }
+        pass += 1;
+    } // end while pass < max_passes
 
     let mut top_slow: Vec<(f64, &str)> = cpu_net_ms
         .iter()
@@ -4373,20 +4576,132 @@ pub fn solve_board(
         .map(|(ms, nm)| format!("{nm}:{ms:.0}ms"))
         .collect();
 
-    eprintln!(
-        "[rroute] solver breakdown: gpu_sync={:.3}s, cpu_par={:.3}s (in_batch_coll={}), cpu_planar={:.3}s, cpu_ground={:.3}s, cpu_tail={:.3}s, bundle_pack={:.3}s, top_cpu=[{}]",
-        gpu_sync_s, cpu_par_s, in_batch_coll, cpu_planar_s, cpu_ground_s, cpu_tail_s, bundle_pack_s, top_str.join(", ")
-    );
+    if !converged_trials.is_empty() {
+        converged_trials.sort_by(|a, b| {
+            a.metrics
+                .cmp(&b.metrics)
+                .then_with(|| a.conv_iter.cmp(&b.conv_iter))
+                .then_with(|| a.trial_idx.cmp(&b.trial_idx))
+        });
+        let polish_k = if num_trials <= 1 {
+            1
+        } else {
+            converged_trials.len().min(2)
+        };
+        let best_raw_sig = converged_trials[0].metrics.0;
+        let mut best_polished: Option<((bool, usize, usize, usize, usize, i64), usize, Vec<Option<NetRoute>>, crate::backend::PourReport)> = None;
+        let single_fast_path = num_trials == 1 && polish_k == 1;
 
-    let pour_rep = backend.check_pour_connectivity(board, grid);
-    eprintln!(
-        "[rroute] pour check: B_+3V3_DIG_components={}, F_+1V1_CORE_components={}, ok={}",
-        pour_rep.b_3v3_components, pour_rep.f_1v1_components, pour_rep.ok
-    );
+        for (pi, cand) in converged_trials.into_iter().take(polish_k).enumerate() {
+            if pi > 0 && cand.metrics.0 > best_raw_sig + 10 {
+                eprintln!(
+                    "[rroute-portfolio] skipping polish for rank #{} trial={} (raw sig_vias={} > best {}+10)",
+                    pi + 1,
+                    cand.trial_idx,
+                    cand.metrics.0,
+                    best_raw_sig
+                );
+                continue;
+            }
+            let mut cand_routes = cand.routes;
+            if !single_fast_path {
+                restore_grid_from_routes(grid, &cand_routes);
+            }
+            minimize_vias_post_converge(
+                board,
+                grid,
+                plan,
+                &mut scratch,
+                tasks,
+                &cand.params,
+                &mut cand_routes,
+                &locked_diff_nets,
+                &diff_pair_partners,
+                static_fast_ref,
+            );
+            let t_bp = Instant::now();
+            let rolled_back = pack_parallel_bundles(
+                board,
+                grid,
+                plan,
+                &mut scratch,
+                tasks,
+                &cand.params,
+                &mut cand_routes,
+                &locked_diff_nets,
+                &diff_pair_partners,
+                static_fast_ref,
+            );
+            bundle_pack_s += t_bp.elapsed().as_secs_f64();
+            consolidate_supply_vias_post_converge(
+                board,
+                grid,
+                plan,
+                &mut scratch,
+                tasks,
+                &cand.params,
+                &mut cand_routes,
+                &locked_diff_nets,
+                &diff_pair_partners,
+                static_fast_ref,
+                &backend,
+            );
+            let pour_rep = backend.check_pour_connectivity(board, grid);
+            let m = count_route_metrics(board, tasks, &cand_routes);
+            let rank_key = (!pour_rep.ok, m.0, m.1, m.2, rolled_back, m.3);
+            if num_trials > 1 {
+                eprintln!(
+                    "[rroute-portfolio] polished rank #{} trial={}: sig_vias={}, hops(<=3mm)={}, total_vias={}, rolled_back={}, pour_ok={}",
+                    pi + 1, cand.trial_idx, m.0, m.1, m.2, rolled_back, pour_rep.ok
+                );
+            }
+            let take = best_polished.as_ref().map_or(true, |bp| rank_key < bp.0);
+            if take {
+                best_polished = Some((rank_key, cand.trial_idx, cand_routes, pour_rep));
+            }
+        }
 
-    let stuck_report = if !converged {
-        let reason = abort_reason.unwrap_or_else(|| format!("max_iters_{max_iters}"));
-        Some(diagnose_stuck(
+        let (winner_key, winner_trial, winner_routes, pour_rep) = best_polished.unwrap();
+        if !single_fast_path {
+            restore_grid_from_routes(grid, &winner_routes);
+        }
+        routes = winner_routes;
+        if num_trials > 1 {
+            eprintln!(
+                "[rroute-portfolio] winner trial={} of {} -> sig_vias={}, total_vias={}, short_hops(<=3mm)={}, rolled_back={}, pour_ok={}",
+                winner_trial, num_trials, winner_key.1, winner_key.3, winner_key.2, winner_key.4, pour_rep.ok
+            );
+        }
+        eprintln!(
+            "[rroute] solver breakdown: gpu_sync={:.3}s, cpu_par={:.3}s (in_batch_coll={}), cpu_planar={:.3}s, cpu_ground={:.3}s, cpu_tail={:.3}s, bundle_pack={:.3}s, top_cpu=[{}]",
+            gpu_sync_s, cpu_par_s, in_batch_coll, cpu_planar_s, cpu_ground_s, cpu_tail_s, bundle_pack_s, top_str.join(", ")
+        );
+        eprintln!(
+            "[rroute] pour check: B_+3V3_DIG_components={}, F_+1V1_CORE_components={}, ok={}",
+            pour_rep.b_3v3_components, pour_rep.f_1v1_components, pour_rep.ok
+        );
+        if let Some(sdir) = &limits.stuck_dir {
+            let _ = std::fs::remove_file(sdir.join("stuck_report.json"));
+        }
+        (routes.into_iter().flatten().collect(), None)
+    } else {
+        let (_, partial_routes, reason, _) = best_partial.unwrap_or_else(|| {
+            ((usize::MAX, usize::MAX), routes.clone(), format!("max_iters_{}", limits.max_iters), 0)
+        });
+        if num_trials > 1 {
+            restore_grid_from_routes(grid, &partial_routes);
+        }
+        routes = partial_routes;
+        let pour_rep = backend.check_pour_connectivity(board, grid);
+        eprintln!(
+            "[rroute] solver breakdown: gpu_sync={:.3}s, cpu_par={:.3}s (in_batch_coll={}), cpu_planar={:.3}s, cpu_ground={:.3}s, cpu_tail={:.3}s, bundle_pack={:.3}s, top_cpu=[{}]",
+            gpu_sync_s, cpu_par_s, in_batch_coll, cpu_planar_s, cpu_ground_s, cpu_tail_s, bundle_pack_s, top_str.join(", ")
+        );
+        eprintln!(
+            "[rroute] pour check: B_+3V3_DIG_components={}, F_+1V1_CORE_components={}, ok={}",
+            pour_rep.b_3v3_components, pour_rep.f_1v1_components, pour_rep.ok
+        );
+        let stuck_report = Some(diagnose_stuck(
             board,
             grid,
             plan,
@@ -4396,20 +4711,14 @@ pub fn solve_board(
             &reason,
             t_solve_start.elapsed().as_secs_f64() * 1000.0,
             limits.stuck_dir.as_deref(),
-        ))
-    } else {
-        if let Some(sdir) = &limits.stuck_dir {
-            let _ = std::fs::remove_file(sdir.join("stuck_report.json"));
-        }
-        None
-    };
-
-    (routes.into_iter().flatten().collect(), stuck_report)
+        ));
+        (routes.into_iter().flatten().collect(), stuck_report)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::count_short_via_hops;
+    use super::{bbox_area_cells, count_short_via_hops, iter0_sort_key, mix_trial_tiebreak};
 
     #[test]
     fn test_count_short_via_hops() {
@@ -4422,5 +4731,19 @@ mod tests {
         let tri = vec![(0, 0), (30, 0), (0, 40)];
         assert_eq!(count_short_via_hops(&tri, 3.0), 3);
         assert_eq!(count_short_via_hops(&tri, 2.0), 2);
+    }
+
+    #[test]
+    fn test_iter0_sort_key_deterministic_trials() {
+        assert_eq!(bbox_area_cells((10, 20, 14, 29)), 50);
+        // Trials 0, 1, 2 put compact bbox first within same priority
+        for t in [0, 1, 2] {
+            let ka = iter0_sort_key(5, 1, "NET_A", 50, t);
+            let kb = iter0_sort_key(5, 2, "NET_B", 10, t);
+            assert!(kb < ka);
+        }
+        // Trial 4+ mixes deterministically per net & trial
+        assert_eq!(mix_trial_tiebreak(7, 4), mix_trial_tiebreak(7, 4));
+        assert_ne!(mix_trial_tiebreak(7, 4), mix_trial_tiebreak(7, 5));
     }
 }
