@@ -311,6 +311,11 @@ fn main() {
         return;
     }
 
+    let live_emitter = live_json
+        .as_ref()
+        .map(|lj| std::sync::Arc::new(drc::LiveEmitter::new(&board, lj.clone())));
+    limits.live = live_emitter.clone();
+
     let (routes, stuck_report) = solver::solve_board(&board, &mut grid, &tasks, &routing_plan, &limits);
     if limits.fail_on_stall {
         if let Some(ref rep) = stuck_report {
@@ -352,6 +357,25 @@ fn main() {
         power_polys.len(),
         (t_post - t_solve).as_secs_f64()
     );
+
+    if let Some(ref em) = live_emitter {
+        em.emit_geometry(
+            &board,
+            &segs,
+            &arcs,
+            &vias,
+            &power_polys,
+            &routes,
+            &[],
+            drc::LiveMeta {
+                stage: "post-process & polygons".into(),
+                total_trials: limits.pf_trials,
+                total_vias: vias.len(),
+                ..Default::default()
+            },
+            false,
+        );
+    }
 
     let rules = dru_path
         .as_deref()
@@ -415,8 +439,29 @@ fn main() {
         )
         .expect("render SVGs");
     }
-    if let Some(lj) = &live_json {
-        drc::write_live_json(&board, &segs, &vias, &routes, &drc_errs, lj).expect("write live json");
+    if let Some(ref em) = live_emitter {
+        em.emit_geometry(
+            &board,
+            &segs,
+            &arcs,
+            &vias,
+            &power_polys,
+            &routes,
+            &drc_errs,
+            drc::LiveMeta {
+                stage: if drc_errs.is_empty() {
+                    "done (DRC clean)".into()
+                } else {
+                    format!("done ({} drc)", drc_errs.len())
+                },
+                trial: limits.pf_trials,
+                total_trials: limits.pf_trials,
+                total_vias: vias.len(),
+                done: true,
+                ..Default::default()
+            },
+            true,
+        );
     }
     eprintln!("[rroute] total elapsed: {:.3}s", t0.elapsed().as_secs_f64());
 }

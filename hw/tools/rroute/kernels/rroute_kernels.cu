@@ -1792,6 +1792,10 @@ struct GpuPlacerBarrier {
 struct GpuPlacerMaxDist {
     uint32_t fp_a;
     uint32_t fp_b;
+    float lx_a;
+    float ly_a;
+    float lx_b;
+    float ly_b;
     float max_mm;
     float weight;
 };
@@ -2708,10 +2712,20 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
 
         for (uint32_t mi = tid; mi < pr.n_max_dist; mi += PT_THREADS) {
             const GpuPlacerMaxDist& md = max_dists[mi];
-            float d = hypotf(sh_px[md.fp_a] - sh_px[md.fp_b], sh_py[md.fp_a] - sh_py[md.fp_b]);
+            uint8_t ra = sh_prot[md.fp_a] & 3u;
+            float csa = fps[md.fp_a].cos_r[ra];
+            float sna = fps[md.fp_a].sin_r[ra];
+            float ax = sh_px[md.fp_a] + md.lx_a * csa + md.ly_a * sna;
+            float ay = sh_py[md.fp_a] - md.lx_a * sna + md.ly_a * csa;
+            uint8_t rb = sh_prot[md.fp_b] & 3u;
+            float csb = fps[md.fp_b].cos_r[rb];
+            float snb = fps[md.fp_b].sin_r[rb];
+            float bx = sh_px[md.fp_b] + md.lx_b * csb + md.ly_b * snb;
+            float by = sh_py[md.fp_b] - md.lx_b * snb + md.ly_b * csb;
+            float d = hypotf(ax - bx, ay - by);
             if (d > md.max_mm) {
                 float ex = d - md.max_mm;
-                my_pen += md.weight * ex * ex;
+                my_pen += md.weight * (ex * ex + 0.35f * ex);
             }
         }
 

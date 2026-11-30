@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = ROOT / "hw" / "probepen_ai.kicad_pcb"
-NO_BODY = ("MountingHole", "TestPoint")
+NO_BODY = ("MountingHole", "TestPoint", "NetTie")
 
 
 def footprints():

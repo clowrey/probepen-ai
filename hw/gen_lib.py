@@ -457,6 +457,10 @@ def fp_sw_skrt():
             e = g.GetEnd()
             if abs(pcbnew.ToMM(g.GetStart().x)) > 2.3 and pcbnew.ToMM(e.y) > -0.90:
                 g.SetEnd(_v(pcbnew.ToMM(e.x), -0.90))
+    fp.Models().clear()
+    m3d = pcbnew.FP_3DMODEL()
+    m3d.m_Filename = "${KIPRJMOD}/lib/ppa.3dshapes/gen/SW_Push_Side_SKRTLAE010.step"
+    fp.Models().push_back(m3d)
     return fp
 
 

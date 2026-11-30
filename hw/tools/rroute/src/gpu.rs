@@ -466,6 +466,10 @@ unsafe impl ValidAsZeroBits for GpuPlacerBarrier {}
 pub struct GpuPlacerMaxDist {
     pub fp_a: u32,
     pub fp_b: u32,
+    pub lx_a: f32,
+    pub ly_a: f32,
+    pub lx_b: f32,
+    pub ly_b: f32,
     pub max_mm: f32,
     pub weight: f32,
 }

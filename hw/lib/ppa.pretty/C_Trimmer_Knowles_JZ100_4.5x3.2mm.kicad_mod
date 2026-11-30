@@ -7,7 +7,7 @@
 	(property "Reference" "REF**"
 		(at 0 -3.2 0)
 		(layer "F.SilkS")
-		(uuid "4752572b-12f5-48c1-9249-376bb0023a05")
+		(uuid "f439d00f-23b0-4e1c-a7b7-bc572ec27ab8")
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -17,7 +17,7 @@
 	(property "Value" "C_Trimmer_Knowles_JZ100_4.5x3.2mm"
 		(at 0 3.2 0)
 		(layer "F.Fab")
-		(uuid "73c58fba-d64d-4020-9899-148212bf8170")
+		(uuid "a0525011-2c40-4e8d-905f-6479b3c1e2f8")
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -28,7 +28,7 @@
 		(at 0 0 0)
 		(layer "F.Fab")
 		(hide yes)
-		(uuid "e5cc39d5-2d1d-445c-9f68-997a62400fa5")
+		(uuid "51945989-f39d-41e0-9afd-ad3630fb86cb")
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -39,7 +39,7 @@
 		(at 0 0 0)
 		(layer "F.Fab")
 		(hide yes)
-		(uuid "57567dba-8277-41d3-b175-fc4f89620352")
+		(uuid "24939833-6bec-4b27-9b41-1bc2d7b4eb0e")
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -56,7 +56,7 @@
 			(type default)
 		)
 		(layer "F.SilkS")
-		(uuid "ff42dbd3-1850-422f-8de9-fa28dc68227a")
+		(uuid "2c648b71-b333-4f2f-b358-0fc08b95ac1c")
 	)
 	(fp_line
 		(start -0.75 2.25)
@@ -66,7 +66,7 @@
 			(type default)
 		)
 		(layer "F.SilkS")
-		(uuid "bbc3a016-50be-41d4-aaf8-6a933899db7e")
+		(uuid "08ff90ca-d5d6-4505-a2d5-07cd6f5cc1d8")
 	)
 	(fp_rect
 		(start -3 -2.35)
@@ -77,7 +77,7 @@
 		)
 		(fill no)
 		(layer "F.CrtYd")
-		(uuid "5146fbe3-75b7-445b-a795-c93c01042711")
+		(uuid "152882a4-7193-4ec9-a6ee-5bf2e4f2c2f7")
 	)
 	(fp_rect
 		(start -2.25 -1.6)
@@ -88,7 +88,7 @@
 		)
 		(fill no)
 		(layer "F.Fab")
-		(uuid "9d06332c-c6a0-4e3b-9fb3-f9b80da517b9")
+		(uuid "b9aa6c36-b98f-43c3-8c75-0df644ec8f71")
 	)
 	(pad "1" smd roundrect
 		(at -1.875 0)
@@ -96,7 +96,7 @@
 		(layers "F.Cu" "F.Mask" "F.Paste")
 		(roundrect_rratio 0.08)
 		(thermal_bridge_angle 45)
-		(uuid "2e605258-8c7f-468f-a9a2-0fd577f7461b")
+		(uuid "6ca64ed1-06a7-4793-aff2-b5f59901614a")
 	)
 	(pad "2" smd roundrect
 		(at 1.875 0)
@@ -104,7 +104,7 @@
 		(layers "F.Cu" "F.Mask" "F.Paste")
 		(roundrect_rratio 0.08)
 		(thermal_bridge_angle 45)
-		(uuid "3ff2e5a1-d18c-4f1a-87f2-a5ca66ecba3e")
+		(uuid "542f93a4-440e-4406-9521-ffb7be1d7e67")
 	)
 	(embedded_fonts no)
 )

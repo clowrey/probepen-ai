@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::path::Path;
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rayon::prelude::*;
 
@@ -1462,6 +1464,411 @@ fn fmt_f(v: f64) -> String {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct LiveMeta {
+    pub stage: String,
+    pub trial: usize,
+    pub total_trials: usize,
+    pub iter: usize,
+    pub shared_cells: usize,
+    pub pres: f64,
+    pub sig_vias: usize,
+    pub total_vias: usize,
+    pub elapsed_ms: u64,
+    pub done: bool,
+}
+
+impl Default for LiveMeta {
+    fn default() -> Self {
+        Self {
+            stage: String::new(),
+            trial: 0,
+            total_trials: 1,
+            iter: 0,
+            shared_cells: 0,
+            pres: 0.0,
+            sig_vias: 0,
+            total_vias: 0,
+            elapsed_ms: 0,
+            done: false,
+        }
+    }
+}
+
+struct LiveFrame {
+    seq: u64,
+    segs: Vec<Seg>,
+    arcs: Vec<ArcSeg>,
+    vias: Vec<Via>,
+    power_polys: Vec<PolyZone>,
+    incomplete: Vec<String>,
+    drc_errs: Vec<String>,
+    meta: LiveMeta,
+}
+
+#[derive(Default)]
+struct LiveMailbox {
+    pending: Option<LiveFrame>,
+    shutdown: bool,
+}
+
+fn build_live_static_prefix(board: &BoardModel) -> String {
+    let mut out = String::with_capacity(32 * 1024);
+    out.push_str(&format!(
+        "  \"length\": {}, \"width\": {},\n",
+        board.length, board.width
+    ));
+    out.push_str("  \"edge\": [");
+    for (ei, ep) in board.edge.iter().enumerate() {
+        if ei > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        for (pi, p) in ep.iter().enumerate() {
+            if pi > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!("[{:.3},{:.3}]", p.x, p.y));
+        }
+        out.push(']');
+    }
+    out.push_str("],\n");
+    out.push_str("  \"pads\": [");
+    for (i, p) in board.pads.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "{{\"net\":{},\"layer\":{},\"bb\":[{:.3},{:.3},{:.3},{:.3}]}}",
+            escape_json_str(&p.net_name),
+            escape_json_str(LAYERS[p.layer]),
+            p.bbox.x0,
+            p.bbox.y0,
+            p.bbox.x1,
+            p.bbox.y1
+        ));
+    }
+    out.push_str("],\n");
+    out
+}
+
+fn build_live_json_doc(static_prefix: &str, net_names: &[String], frame: &LiveFrame) -> String {
+    let mut out = String::with_capacity(static_prefix.len() + 256 * 1024);
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    out.push_str("{\n");
+    out.push_str(&format!("  \"seq\": {}, \"ts_ms\": {},\n", frame.seq, ts_ms));
+    out.push_str(&format!(
+        "  \"meta\": {{\"stage\":{},\"trial\":{},\"total_trials\":{},\"iter\":{},\"shared_cells\":{},\"pres\":{:.2},\"sig_vias\":{},\"total_vias\":{},\"elapsed_ms\":{},\"done\":{}}},\n",
+        escape_json_str(&frame.meta.stage),
+        frame.meta.trial,
+        frame.meta.total_trials,
+        frame.meta.iter,
+        frame.meta.shared_cells,
+        frame.meta.pres,
+        frame.meta.sig_vias,
+        frame.meta.total_vias,
+        frame.meta.elapsed_ms,
+        if frame.meta.done { "true" } else { "false" }
+    ));
+    out.push_str(static_prefix);
+
+    let net_of = |id: usize| -> &str { net_names.get(id).map(|s| s.as_str()).unwrap_or("") };
+
+    out.push_str("  \"segments\": [");
+    for (i, s) in frame.segs.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "[{},{},{:.3},{:.4},{:.4},{:.4},{:.4},{}]",
+            escape_json_str(net_of(s.net_id)),
+            escape_json_str(LAYERS[s.layer]),
+            s.width,
+            s.a.x,
+            s.a.y,
+            s.b.x,
+            s.b.y,
+            if s.fixed { "true" } else { "false" }
+        ));
+    }
+    out.push_str("],\n");
+
+    out.push_str("  \"arcs\": [");
+    for (i, a) in frame.arcs.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "[{},{},{:.3},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4}]",
+            escape_json_str(net_of(a.net_id)),
+            escape_json_str(LAYERS[a.layer]),
+            a.width,
+            a.start.x,
+            a.start.y,
+            a.mid.x,
+            a.mid.y,
+            a.end.x,
+            a.end.y
+        ));
+    }
+    out.push_str("],\n");
+
+    out.push_str("  \"vias\": [");
+    for (i, v) in frame.vias.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "[{},{:.4},{:.4},{:.2},{:.2}]",
+            escape_json_str(net_of(v.net_id)),
+            v.xy.x,
+            v.xy.y,
+            v.size,
+            v.drill
+        ));
+    }
+    out.push_str("],\n");
+
+    out.push_str("  \"power_polys\": [");
+    for (i, pz) in frame.power_polys.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "[{},{},[",
+            escape_json_str(net_of(pz.net_id)),
+            escape_json_str(LAYERS[pz.layer])
+        ));
+        for (pi, pt) in pz.outline.iter().enumerate() {
+            if pi > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!("[{:.3},{:.3}]", pt.x, pt.y));
+        }
+        out.push_str("]]");
+    }
+    out.push_str("],\n");
+
+    out.push_str("  \"incomplete\": [");
+    for (i, n) in frame.incomplete.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&escape_json_str(n));
+    }
+    out.push_str("],\n");
+
+    out.push_str("  \"drc_errors\": [");
+    for (i, e) in frame.drc_errs.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&escape_json_str(e));
+    }
+    out.push_str("]\n}\n");
+    out
+}
+
+fn write_live_atomic(dst: &Path, json: &str) -> Result<(), String> {
+    if let Some(parent) = dst.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    let tmp_name = format!(
+        ".{}.tmp",
+        dst.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("rroute_live.json")
+    );
+    let tmp_path = dst.with_file_name(tmp_name);
+    fs::write(&tmp_path, json).map_err(|e| e.to_string())?;
+    fs::rename(&tmp_path, dst).map_err(|e| e.to_string())
+}
+
+/// Non-blocking single-slot background writer for real-time viewer snapshots.
+pub struct LiveEmitter {
+    start: Instant,
+    gate: Mutex<(Instant, u64)>,
+    mailbox: Arc<(Mutex<LiveMailbox>, Condvar)>,
+    writer: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl LiveEmitter {
+    pub fn new(board: &BoardModel, dst: PathBuf) -> Self {
+        let static_prefix = build_live_static_prefix(board);
+        let net_names: Vec<String> = board.nets.iter().map(|n| n.name.clone()).collect();
+        let mailbox = Arc::new((Mutex::new(LiveMailbox::default()), Condvar::new()));
+        let mb_bg = Arc::clone(&mailbox);
+        let dst_bg = dst;
+        let handle = thread::Builder::new()
+            .name("rroute-live-writer".into())
+            .spawn(move || {
+                let (lock, cvar) = &*mb_bg;
+                loop {
+                    let frame_opt = {
+                        let mut st = match lock.lock() {
+                            Ok(g) => g,
+                            Err(_) => break,
+                        };
+                        while st.pending.is_none() && !st.shutdown {
+                            st = match cvar.wait(st) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
+                        }
+                        if st.pending.is_none() && st.shutdown {
+                            None
+                        } else {
+                            st.pending.take()
+                        }
+                    };
+                    let Some(frame) = frame_opt else {
+                        break;
+                    };
+                    let doc = build_live_json_doc(&static_prefix, &net_names, &frame);
+                    let _ = write_live_atomic(&dst_bg, &doc);
+                }
+            })
+            .expect("spawn rroute-live-writer");
+        Self {
+            start: Instant::now(),
+            gate: Mutex::new((Instant::now() - Duration::from_secs(10), 0)),
+            mailbox,
+            writer: Mutex::new(Some(handle)),
+        }
+    }
+
+    pub fn elapsed_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+
+    fn push_frame(&self, mut frame: LiveFrame, force: bool, shutdown: bool) -> bool {
+        let now = Instant::now();
+        let seq = {
+            let Ok(mut g) = self.gate.lock() else {
+                return false;
+            };
+            if !force && now.duration_since(g.0) < Duration::from_millis(200) {
+                return false;
+            }
+            g.0 = now;
+            g.1 += 1;
+            g.1
+        };
+        frame.seq = seq;
+        if frame.meta.elapsed_ms == 0 {
+            frame.meta.elapsed_ms = self.elapsed_ms();
+        }
+        let (lock, cvar) = &*self.mailbox;
+        if let Ok(mut st) = lock.lock() {
+            st.pending = Some(frame);
+            if shutdown {
+                st.shutdown = true;
+            }
+            cvar.notify_one();
+        }
+        true
+    }
+
+    pub fn emit_routes(
+        &self,
+        board: &BoardModel,
+        routes: &[Option<NetRoute>],
+        mut meta: LiveMeta,
+        force: bool,
+    ) {
+        // Fast check before cloning route geometry
+        if !force {
+            if let Ok(g) = self.gate.lock() {
+                if Instant::now().duration_since(g.0) < Duration::from_millis(200) {
+                    return;
+                }
+            }
+        }
+        let done_routes: Vec<NetRoute> = routes.iter().flatten().cloned().collect();
+        let (segs, arcs, vias, _) = crate::tidy::routes_to_segments(board, &done_routes);
+        let incomplete: Vec<String> = routes
+            .iter()
+            .flatten()
+            .filter(|r| !r.complete)
+            .map(|r| board.net_name(r.net_id).to_string())
+            .collect();
+        if meta.total_vias == 0 {
+            meta.total_vias = vias.len();
+        }
+        if meta.sig_vias == 0 {
+            meta.sig_vias = vias
+                .iter()
+                .filter(|v| {
+                    let net = &board.nets[v.net_id];
+                    !net.is_supply_plane && net.role != NetRole::In2SupplyRail
+                })
+                .count();
+        }
+        let _ = octi_dir;
+        self.push_frame(
+            LiveFrame {
+                seq: 0,
+                segs,
+                arcs,
+                vias,
+                power_polys: Vec::new(),
+                incomplete,
+                drc_errs: Vec::new(),
+                meta,
+            },
+            force,
+            false,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_geometry(
+        &self,
+        board: &BoardModel,
+        segs: &[Seg],
+        arcs: &[ArcSeg],
+        vias: &[Via],
+        power_polys: &[PolyZone],
+        routes: &[NetRoute],
+        drc_errs: &[String],
+        meta: LiveMeta,
+        done: bool,
+    ) {
+        let incomplete: Vec<String> = routes
+            .iter()
+            .filter(|r| !r.complete)
+            .map(|r| board.net_name(r.net_id).to_string())
+            .collect();
+        self.push_frame(
+            LiveFrame {
+                seq: 0,
+                segs: segs.to_vec(),
+                arcs: arcs.to_vec(),
+                vias: vias.to_vec(),
+                power_polys: power_polys.to_vec(),
+                incomplete,
+                drc_errs: drc_errs.to_vec(),
+                meta,
+            },
+            true,
+            done,
+        );
+        if done {
+            if let Ok(mut w) = self.writer.lock() {
+                if let Some(h) = w.take() {
+                    let _ = h.join();
+                }
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
 pub fn write_live_json(
     board: &BoardModel,
     segs: &[Seg],
@@ -1470,81 +1877,116 @@ pub fn write_live_json(
     drc_errs: &[String],
     dst: &Path,
 ) -> Result<(), String> {
-    let mut out = String::with_capacity(256 * 1024);
-    out.push_str("{\n");
-    out.push_str(&format!("  \"length\": {}, \"width\": {},\n", board.length, board.width));
-
-    out.push_str("  \"edge\": [");
-    for (ei, ep) in board.edge.iter().enumerate() {
-        if ei > 0 { out.push(','); }
-        out.push('[');
-        for (pi, p) in ep.iter().enumerate() {
-            if pi > 0 { out.push(','); }
-            out.push_str(&format!("[{:.3},{:.3}]", p.x, p.y));
-        }
-        out.push(']');
-    }
-    out.push_str("],\n");
-
-    out.push_str("  \"pads\": [");
-    for (i, p) in board.pads.iter().enumerate() {
-        if i > 0 { out.push(','); }
-        out.push_str(&format!(
-            "{{\"net\":{},\"layer\":{},\"bb\":[{:.3},{:.3},{:.3},{:.3}]}}",
-            escape_json_str(&p.net_name),
-            escape_json_str(LAYERS[p.layer]),
-            p.bbox.x0, p.bbox.y0, p.bbox.x1, p.bbox.y1
-        ));
-    }
-    out.push_str("],\n");
-
-    out.push_str("  \"segments\": [");
-    for (i, s) in segs.iter().enumerate() {
-        if i > 0 { out.push(','); }
-        out.push_str(&format!(
-            "[{},{},{:.3},{:.4},{:.4},{:.4},{:.4},{}]",
-            escape_json_str(board.net_name(s.net_id)),
-            escape_json_str(LAYERS[s.layer]),
-            s.width, s.a.x, s.a.y, s.b.x, s.b.y,
-            if s.fixed { "true" } else { "false" }
-        ));
-    }
-    out.push_str("],\n");
-
-    out.push_str("  \"vias\": [");
-    for (i, v) in vias.iter().enumerate() {
-        if i > 0 { out.push(','); }
-        out.push_str(&format!(
-            "[{},{:.4},{:.4},{:.2},{:.2}]",
-            escape_json_str(board.net_name(v.net_id)),
-            v.xy.x, v.xy.y, v.size, v.drill
-        ));
-    }
-    out.push_str("],\n");
-
-    let incomplete: Vec<&str> = routes
+    let static_prefix = build_live_static_prefix(board);
+    let net_names: Vec<String> = board.nets.iter().map(|n| n.name.clone()).collect();
+    let incomplete: Vec<String> = routes
         .iter()
         .filter(|r| !r.complete)
-        .map(|r| board.net_name(r.net_id))
+        .map(|r| board.net_name(r.net_id).to_string())
         .collect();
-    let _ = octi_dir;
+    let frame = LiveFrame {
+        seq: 1,
+        segs: segs.to_vec(),
+        arcs: Vec::new(),
+        vias: vias.to_vec(),
+        power_polys: Vec::new(),
+        incomplete,
+        drc_errs: drc_errs.to_vec(),
+        meta: LiveMeta {
+            stage: "done".to_string(),
+            done: true,
+            total_vias: vias.len(),
+            ..Default::default()
+        },
+    };
+    let doc = build_live_json_doc(&static_prefix, &net_names, &frame);
+    write_live_atomic(dst, &doc)
+}
 
-    out.push_str("  \"incomplete\": [");
-    for (i, n) in incomplete.iter().enumerate() {
-        if i > 0 { out.push(','); }
-        out.push_str(&escape_json_str(n));
-    }
-    out.push_str("],\n");
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{BoardModel, NetInfo, NetRole};
 
-    out.push_str("  \"drc_errors\": [");
-    for (i, e) in drc_errs.iter().enumerate() {
-        if i > 0 { out.push(','); }
-        out.push_str(&escape_json_str(e));
+    #[test]
+    fn test_live_emitter_atomic_write() {
+        let mut net_by_name = HashMap::new();
+        net_by_name.insert("SIG".to_string(), 0usize);
+        let board = BoardModel {
+            length: 40.0,
+            width: 15.0,
+            ux: 20.0,
+            uy: 0.0,
+            ad9288_xy: Pt::new(10.0, 0.0),
+            afe_cutout_x: (0.0, 0.0),
+            afe_cutout_y: (0.0, 0.0),
+            edge: vec![vec![
+                Pt::new(0.0, -7.5),
+                Pt::new(40.0, -7.5),
+                Pt::new(40.0, 7.5),
+                Pt::new(0.0, 7.5),
+            ]],
+            pads: Vec::new(),
+            holes: Vec::new(),
+            areas: Vec::new(),
+            zones: Vec::new(),
+            fixed_segs: Vec::new(),
+            fixed_vias: Vec::new(),
+            nets: vec![NetInfo {
+                id: 0,
+                name: "SIG".into(),
+                netclass: "Default".into(),
+                role: NetRole::DigitalSlow,
+                is_analog: false,
+                is_hv: false,
+                is_nose_ok: true,
+                is_supply_plane: false,
+                outer_width: 0.12,
+                in2_width: 0.12,
+                pad_ids: Vec::new(),
+            }],
+            net_by_name,
+            pad_grid: std::array::from_fn(|_| SpatialGrid::new(2.0)),
+            fixed_seg_grid: std::array::from_fn(|_| SpatialGrid::new(2.0)),
+        };
+        let tmp_dir = std::env::temp_dir().join("rroute_live_test");
+        let dst = tmp_dir.join("live_test.json");
+        let _ = fs::remove_file(&dst);
+        let emitter = LiveEmitter::new(&board, dst.clone());
+        let seg = Seg {
+            net_id: 0,
+            layer: 0,
+            width: 0.12,
+            a: Pt::new(1.0, 0.0),
+            b: Pt::new(10.0, 0.0),
+            fixed: false,
+        };
+        emitter.emit_geometry(
+            &board,
+            &[seg],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            LiveMeta {
+                stage: "done".into(),
+                trial: 1,
+                total_trials: 1,
+                iter: 3,
+                shared_cells: 0,
+                pres: 1.5,
+                sig_vias: 0,
+                total_vias: 0,
+                elapsed_ms: 42,
+                done: true,
+            },
+            true,
+        );
+        let txt = fs::read_to_string(&dst).expect("read written live json");
+        assert!(txt.contains("\"stage\":\"done\""));
+        assert!(txt.contains("\"segments\": [[\"SIG\",\"F\",0.120,1.0000,0.0000,10.0000,0.0000,false]]"));
+        assert!(!dst.with_file_name(".live_test.json.tmp").exists());
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
-    out.push_str("]\n}\n");
-
-    if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    fs::write(dst, out).map_err(|e| e.to_string())
 }

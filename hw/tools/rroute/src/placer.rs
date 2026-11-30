@@ -40,7 +40,9 @@ pub struct RailConstraint {
 #[derive(Debug, Clone)]
 pub struct MaxDistConstraint {
     pub ref_name: String,
+    pub pin_a: Option<String>,
     pub anchor_ref: String,
+    pub anchor_pin: Option<String>,
     pub max_mm: f64,
     pub weight: f64,
 }
@@ -178,11 +180,18 @@ impl PlaceConfig {
                 let Some(anchor_ref) = item.get("anchor_ref").and_then(|v| v.as_str()) else {
                     continue;
                 };
+                let pin_a = item.get("pin").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let anchor_pin = item
+                    .get("anchor_pin")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
                 let max_mm = item.get("max_mm").and_then(|v| v.as_f64()).unwrap_or(4.0);
                 let weight = item.get("weight").and_then(|v| v.as_f64()).unwrap_or(25.0);
                 cfg.max_dist_constraints.push(MaxDistConstraint {
                     ref_name: ref_name.to_string(),
+                    pin_a,
                     anchor_ref: anchor_ref.to_string(),
+                    anchor_pin,
                     max_mm,
                     weight,
                 });
@@ -455,6 +464,39 @@ pub struct ScoreBreakdown {
     pub align_bonus: f64,
 }
 
+#[derive(Debug, Clone)]
+struct ResolvedMaxDist {
+    fp_a: usize,
+    lx_a: f64,
+    ly_a: f64,
+    fp_b: usize,
+    lx_b: f64,
+    ly_b: f64,
+    max_mm: f64,
+    weight: f64,
+}
+
+fn resolve_pin_local(fp: &FootprintInfo, pin: Option<&str>) -> (f64, f64) {
+    let Some(pin_name) = pin else {
+        return (0.0, 0.0);
+    };
+    let mut sx = 0.0;
+    let mut sy = 0.0;
+    let mut cnt = 0usize;
+    for p in &fp.pads {
+        if !p.is_npth && p.pad_num == pin_name {
+            sx += p.lx;
+            sy += p.ly;
+            cnt += 1;
+        }
+    }
+    if cnt > 0 {
+        (sx / (cnt as f64), sy / (cnt as f64))
+    } else {
+        (0.0, 0.0)
+    }
+}
+
 pub struct PlacerContext {
     pub board: BoardModel,
     pub fps: Vec<FootprintInfo>,
@@ -482,6 +524,7 @@ pub struct PlacerContext {
     cong_res: f64,
     cong_base_block: Vec<f64>,
     fp_inner_body_local: Vec<Option<BBox>>,
+    resolved_maxd: Vec<ResolvedMaxDist>,
 }
 
 impl PlacerContext {
@@ -893,17 +936,78 @@ impl PlacerContext {
             }
         }
 
-        // Auto power-rail / test-pad affinity for movable footprints with zero active signal nets
+        // Auto filter/decoupling capacitor pin-to-pin affinity + power-rail/test-pad fallback
         let existing_maxd_refs: HashSet<String> = cfg
             .max_dist_constraints
             .iter()
             .map(|m| m.ref_name.clone())
             .collect();
         let locked_indices: Vec<usize> = (0..n_fps).filter(|&fi| !is_movable[fi]).collect();
+        let is_cap_ref = |r: &str| {
+            let mut cs = r.chars();
+            matches!(cs.next(), Some('C')) && cs.next().map_or(false, |c| c.is_ascii_digit())
+        };
         let mut auto_maxd: Vec<MaxDistConstraint> = Vec::new();
         for &fi in &movable_indices {
             let fp = &fps[fi];
-            if !fp_nets[fi].is_empty() || existing_maxd_refs.contains(&fp.ref_name) {
+            if existing_maxd_refs.contains(&fp.ref_name) {
+                continue;
+            }
+            if is_cap_ref(&fp.ref_name) && fp.pads.len() == 2 {
+                let p0 = &fp.pads[0];
+                let p1 = &fp.pads[1];
+                let p0_gnd = matches!(p0.net_name.as_str(), "GND" | "AGND");
+                let p1_gnd = matches!(p1.net_name.as_str(), "GND" | "AGND");
+                let hot_pad = if p0_gnd && !p1_gnd {
+                    Some(p1)
+                } else if p1_gnd && !p0_gnd {
+                    Some(p0)
+                } else {
+                    None
+                };
+                if let Some(cpad) = hot_pad {
+                    let net_name = cpad.net_name.as_str();
+                    if !net_name.is_empty() && !net_name.starts_with("unconnected-") {
+                        let is_rail = net_name.starts_with('+')
+                            || net_name.contains("VDD")
+                            || net_name.contains("VBUS")
+                            || net_name.contains("REF");
+                        let mut best_ic: Option<(usize, String, f64)> = None;
+                        let mut best_any: Option<(usize, String, f64)> = None;
+                        for (oi, ofp) in fps.iter().enumerate() {
+                            if oi == fi || is_cap_ref(&ofp.ref_name) || ofp.ref_name.starts_with("TP_") {
+                                continue;
+                            }
+                            for opad in &ofp.pads {
+                                if opad.is_npth || opad.net_name != net_name {
+                                    continue;
+                                }
+                                let d = dist(cpad.orig_center, opad.orig_center);
+                                if is_rail && ofp.pads.len() >= 3 {
+                                    if best_ic.as_ref().map_or(true, |b| d < b.2) {
+                                        best_ic = Some((oi, opad.pad_num.clone(), d));
+                                    }
+                                }
+                                if best_any.as_ref().map_or(true, |b| d < b.2) {
+                                    best_any = Some((oi, opad.pad_num.clone(), d));
+                                }
+                            }
+                        }
+                        if let Some((anchor_fi, anchor_pin, _)) = best_ic.or(best_any) {
+                            auto_maxd.push(MaxDistConstraint {
+                                ref_name: fp.ref_name.clone(),
+                                pin_a: Some(cpad.pad_num.clone()),
+                                anchor_ref: fps[anchor_fi].ref_name.clone(),
+                                anchor_pin: Some(anchor_pin),
+                                max_mm: if is_rail { 3.5 } else { 3.0 },
+                                weight: 45.0,
+                            });
+                            continue;
+                        }
+                    }
+                }
+            }
+            if !fp_nets[fi].is_empty() {
                 continue;
             }
             let non_gnd_nets: Vec<&str> = fp
@@ -948,7 +1052,9 @@ impl PlacerContext {
             if let Some((li, _)) = best_anchor {
                 auto_maxd.push(MaxDistConstraint {
                     ref_name: fp.ref_name.clone(),
+                    pin_a: None,
                     anchor_ref: fps[li].ref_name.clone(),
+                    anchor_pin: None,
                     max_mm: 7.0,
                     weight: 10.0,
                 });
@@ -1015,6 +1121,32 @@ impl PlacerContext {
         drop((locked_set, explicit_mov, rail_map, reg_box_map));
         cfg.max_dist_constraints.extend(auto_maxd);
 
+        let mut ref_to_idx: HashMap<&str, usize> = HashMap::with_capacity(fps.len());
+        for (idx, f) in fps.iter().enumerate() {
+            ref_to_idx.insert(f.ref_name.as_str(), idx);
+        }
+        let resolved_maxd: Vec<ResolvedMaxDist> = cfg
+            .max_dist_constraints
+            .iter()
+            .filter_map(|mdc| {
+                let fp_a = *ref_to_idx.get(mdc.ref_name.as_str())?;
+                let fp_b = *ref_to_idx.get(mdc.anchor_ref.as_str())?;
+                let (lx_a, ly_a) = resolve_pin_local(&fps[fp_a], mdc.pin_a.as_deref());
+                let (lx_b, ly_b) = resolve_pin_local(&fps[fp_b], mdc.anchor_pin.as_deref());
+                Some(ResolvedMaxDist {
+                    fp_a,
+                    lx_a,
+                    ly_a,
+                    fp_b,
+                    lx_b,
+                    ly_b,
+                    max_mm: mdc.max_mm,
+                    weight: mdc.weight,
+                })
+            })
+            .collect();
+        drop(ref_to_idx);
+
         Self {
             board,
             fps,
@@ -1042,6 +1174,7 @@ impl PlacerContext {
             cong_res,
             cong_base_block,
             fp_inner_body_local,
+            resolved_maxd,
         }
     }
 
@@ -1760,20 +1893,29 @@ impl PlacerContext {
             }
         }
 
-        // Max-distance constraints
+        // Max-distance constraints (pin-to-pin or center-to-center in rotated world frame)
         let mut max_dist_pen = 0.0;
-        if !self.cfg.max_dist_constraints.is_empty() {
-            for mdc in &self.cfg.max_dist_constraints {
-                if let (Some(i), Some(j)) = (
-                    self.fps.iter().position(|f| f.ref_name == mdc.ref_name),
-                    self.fps.iter().position(|f| f.ref_name == mdc.anchor_ref),
-                ) {
-                    let d = dist(poses[i].0, poses[j].0);
-                    if d > mdc.max_mm {
-                        let ex = d - mdc.max_mm;
-                        max_dist_pen += mdc.weight * ex * ex;
-                    }
-                }
+        for md in &self.resolved_maxd {
+            let (pa, ra) = poses[md.fp_a];
+            let (ax, ay) = if md.lx_a != 0.0 || md.ly_a != 0.0 {
+                let rad = ra.to_radians();
+                let (sn, cs) = rad.sin_cos();
+                (pa.x + md.lx_a * cs + md.ly_a * sn, pa.y - md.lx_a * sn + md.ly_a * cs)
+            } else {
+                (pa.x, pa.y)
+            };
+            let (pb, rb) = poses[md.fp_b];
+            let (bx, by) = if md.lx_b != 0.0 || md.ly_b != 0.0 {
+                let rad = rb.to_radians();
+                let (sn, cs) = rad.sin_cos();
+                (pb.x + md.lx_b * cs + md.ly_b * sn, pb.y - md.lx_b * sn + md.ly_b * cs)
+            } else {
+                (pb.x, pb.y)
+            };
+            let d = dist(Pt::new(ax, ay), Pt::new(bx, by));
+            if d > md.max_mm {
+                let ex = d - md.max_mm;
+                max_dist_pen += md.weight * (ex * ex + 0.35 * ex);
             }
         }
 
@@ -2920,20 +3062,20 @@ impl PlacerContext {
             })
             .collect();
 
-        let mut gpu_maxd = Vec::new();
-        for mdc in &self.cfg.max_dist_constraints {
-            if let (Some(i), Some(j)) = (
-                self.fps.iter().position(|f| f.ref_name == mdc.ref_name),
-                self.fps.iter().position(|f| f.ref_name == mdc.anchor_ref),
-            ) {
-                gpu_maxd.push(GpuPlacerMaxDist {
-                    fp_a: i as u32,
-                    fp_b: j as u32,
-                    max_mm: mdc.max_mm as f32,
-                    weight: mdc.weight as f32,
-                });
-            }
-        }
+        let gpu_maxd: Vec<GpuPlacerMaxDist> = self
+            .resolved_maxd
+            .iter()
+            .map(|md| GpuPlacerMaxDist {
+                fp_a: md.fp_a as u32,
+                fp_b: md.fp_b as u32,
+                lx_a: md.lx_a as f32,
+                ly_a: md.ly_a as f32,
+                lx_b: md.lx_b as f32,
+                ly_b: md.ly_b as f32,
+                max_mm: md.max_mm as f32,
+                weight: md.weight as f32,
+            })
+            .collect();
 
         // Build diverse legalized replica initializations in parallel
         let base_swaps = self.initial_swap_state();
@@ -3660,15 +3802,24 @@ pub fn run_place_cli(args: &[String]) {
         }
     }
 
-    // Bucket B: lowest score ignoring decoupling-cap max_dist_pen
+    // Bucket B: lowest total score among proximity-clean chains (max_dist_pen <= 40.0)
     if diverse.len() < target_k && k_no_maxd > 0 {
-        let mut by_no_maxd: Vec<usize> = (0..legal_chains.len()).collect();
-        by_no_maxd.sort_by(|&a, &b| {
-            let va = legal_chains[a].0.total - legal_chains[a].0.max_dist_pen;
-            let vb = legal_chains[b].0.total - legal_chains[b].0.max_dist_pen;
-            va.total_cmp(&vb)
+        let mut by_prox: Vec<usize> = (0..legal_chains.len()).collect();
+        by_prox.sort_by(|&a, &b| {
+            let clean_a = legal_chains[a].0.max_dist_pen <= 40.0;
+            let clean_b = legal_chains[b].0.max_dist_pen <= 40.0;
+            match (clean_a, clean_b) {
+                (true, false) => std::cmp::Ordering::Less,
+                (false, true) => std::cmp::Ordering::Greater,
+                (true, true) => legal_chains[a].0.total.total_cmp(&legal_chains[b].0.total),
+                (false, false) => legal_chains[a]
+                    .0
+                    .max_dist_pen
+                    .total_cmp(&legal_chains[b].0.max_dist_pen)
+                    .then_with(|| legal_chains[a].0.total.total_cmp(&legal_chains[b].0.total)),
+            }
         });
-        for ci in by_no_maxd {
+        for ci in by_prox {
             if diverse.len() >= target_k || n_b_nomaxd >= k_no_maxd {
                 break;
             }
@@ -3684,7 +3835,7 @@ pub fn run_place_cli(args: &[String]) {
         }
     }
 
-    // Bucket C: lowest planar-crossing + wirelength score (preferring unseen pin-swap configs)
+    // Bucket C: lowest planar-crossing + wirelength score (including cap max_dist_pen hygiene)
     if diverse.len() < target_k {
         let mut by_planar: Vec<usize> = (0..legal_chains.len()).collect();
         let planar_key = |sc: &ScoreBreakdown| -> f64 {
@@ -3693,6 +3844,7 @@ pub fn run_place_cli(args: &[String]) {
                 + 8.0 * (sc.barrier_crossings as f64)
                 + 3.0 * (sc.orient_hits as f64)
                 + 0.25 * sc.mst_mm
+                + 1.0 * sc.max_dist_pen
         };
         by_planar.sort_by(|&a, &b| planar_key(&legal_chains[a].0).total_cmp(&planar_key(&legal_chains[b].0)));
 
@@ -4500,5 +4652,95 @@ mod tests {
         );
         assert_eq!(sc.orient_hits, 0, "expected 0 orient hits after macro rotation");
         assert!(sc.total < base_sc.total - 20.0, "expected large score drop: {:.2} -> {:.2}", base_sc.total, sc.total);
+    }
+
+    #[test]
+    fn test_placer_pin_to_pin_filter_cap_proximity() {
+        let nets = vec![
+            make_synth_net(0, "GND"),
+            make_synth_net(1, "SIG_FILT"),
+        ];
+        let make_pad = |num: &str, lx: f64, ly: f64, pos: Pt, net: &str| LocalPad {
+            pad_num: num.to_string(),
+            lx,
+            ly,
+            orig_center: Pt::new(pos.x + lx, pos.y + ly),
+            w: 0.45,
+            h: 0.45,
+            pad_rot_local: 0.0,
+            shape: "rect".to_string(),
+            rratio: 0.0,
+            layers: vec![0],
+            is_pth: false,
+            is_npth: false,
+            drill_dims: None,
+            drill_offset: (0.0, 0.0),
+            net_name: net.to_string(),
+        };
+        let r_pos = Pt::new(10.0, 0.0);
+        let c_pos = Pt::new(22.0, 0.0); // 12 mm away from R1
+        let fp_res = FootprintInfo {
+            ref_name: "R1".to_string(),
+            fp_id: "R_0402".to_string(),
+            pos: r_pos,
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.9, y0: -0.5, x1: 0.9, y1: 0.5 },
+            pads: vec![
+                make_pad("1", -0.5, 0.0, r_pos, "GND"),
+                make_pad("2", 0.5, 0.0, r_pos, "SIG_FILT"),
+            ],
+        };
+        // C99 is a 2-pin shunt cap (pin 1 on SIG_FILT, pin 2 on GND), placed 12mm away with pin 1 facing away (+0.5)
+        let fp_cap = FootprintInfo {
+            ref_name: "C99".to_string(),
+            fp_id: "C_0402".to_string(),
+            pos: c_pos,
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.9, y0: -0.5, x1: 0.9, y1: 0.5 },
+            pads: vec![
+                make_pad("1", 0.5, 0.0, c_pos, "SIG_FILT"),
+                make_pad("2", -0.5, 0.0, c_pos, "GND"),
+            ],
+        };
+        let fps = vec![fp_res, fp_cap];
+        let board = make_synth_board(nets);
+        let mut cfg = PlaceConfig::default();
+        cfg.movable_refs = vec!["C99".into()];
+        cfg.locked_refs = vec!["R1".into()];
+        cfg.movable_region_x = Some([6.0, 26.0]);
+        cfg.movable_region_y = Some([-4.0, 4.0]);
+        cfg.sa_steps = 15_000;
+        cfg.seed = 77;
+        cfg.route_top_k = 0;
+
+        let ctx = PlacerContext::new(board, fps, cfg, &[], &[]);
+        // Verify auto-inferred pin-to-pin constraint exists on C99.1 -> R1.2
+        assert!(
+            ctx.cfg.max_dist_constraints.iter().any(|m| {
+                m.ref_name == "C99"
+                    && m.pin_a.as_deref() == Some("1")
+                    && m.anchor_ref == "R1"
+                    && m.anchor_pin.as_deref() == Some("2")
+            }),
+            "expected auto-inferred pin-to-pin filter cap constraint for C99.1 -> R1.2"
+        );
+        let base_sc = ctx.eval_cost_joint(&ctx.initial_poses(), &ctx.initial_swap_state());
+        assert!(base_sc.max_dist_pen > 100.0, "expected strong penalty at 12 mm distance");
+
+        let (sc, ps, _sw) = ctx.run_sa_chain(0);
+        assert!(ctx.all_legal(&ps));
+        let (cp, crot) = ps[1];
+        let rad = crot.to_radians();
+        let (sn, cs) = rad.sin_cos();
+        let c_hot = Pt::new(cp.x + 0.5 * cs, cp.y - 0.5 * sn);
+        let r_pin = Pt::new(r_pos.x + 0.5, r_pos.y);
+        let pin_gap = dist(c_hot, r_pin);
+        assert!(
+            pin_gap <= 3.0 && sc.max_dist_pen == 0.0,
+            "expected C99.1 within 3.0mm of R1.2 and 0 penalty, got gap={pin_gap:.2}mm, pen={:.2}",
+            sc.max_dist_pen
+        );
     }
 }

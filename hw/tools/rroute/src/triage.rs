@@ -12,7 +12,7 @@ use crate::solver::{
     allowed_layers_for_net, cluster_anchor_cells, route_single_task_alone, NetRoute,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SolverLimits {
     pub max_iters: usize,
     pub max_stagnant: usize,
@@ -20,6 +20,7 @@ pub struct SolverLimits {
     pub stuck_dir: Option<PathBuf>,
     pub fail_on_stall: bool,
     pub pf_trials: usize,
+    pub live: Option<std::sync::Arc<crate::drc::LiveEmitter>>,
 }
 
 impl Default for SolverLimits {
@@ -31,6 +32,7 @@ impl Default for SolverLimits {
             stuck_dir: None,
             fail_on_stall: false,
             pf_trials: 1,
+            live: None,
         }
     }
 }

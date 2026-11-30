@@ -4,114 +4,313 @@
 <meta charset="utf-8">
 <title>ProbePen-AI rroute Live Viewer</title>
 <style>
-  body { margin: 0; background: #10141c; color: #e2e8f0; font-family: system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; }
-  header { padding: 8px 14px; background: #1a202c; display: flex; gap: 16px; align-items: center; font-size: 13px; border-bottom: 1px solid #2d3748; }
-  label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+  :root {
+    --bg: #0e131b;
+    --bar: #171e29;
+    --border: #2a3444;
+    --pill: #232d3d;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, sans-serif; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  header { padding: 7px 12px; background: var(--bar); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12.5px; border-bottom: 1px solid var(--border); }
+  label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; user-select: none; }
   canvas { flex: 1; display: block; width: 100%; height: 100%; cursor: grab; }
-  .pill { padding: 2px 8px; border-radius: 999px; background: #2d3748; font-family: monospace; }
+  canvas:active { cursor: grabbing; }
+  .pill { padding: 2px 9px; border-radius: 999px; background: var(--pill); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; white-space: nowrap; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; font-weight: 600; font-size: 11px; letter-spacing: 0.04em; background: #1e293b; border: 1px solid #334155; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; }
+  .badge.live { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.45); color: #34d399; }
+  .badge.live .dot { background: #10b981; animation: pulse 1.2s ease-in-out infinite; }
+  .badge.done { background: rgba(56, 189, 248, 0.14); border-color: rgba(56, 189, 248, 0.45); color: #38bdf8; }
+  .badge.done .dot { background: #38bdf8; }
+  @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.8); } }
+  button { background: var(--pill); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 3px 9px; font-size: 12px; cursor: pointer; }
+  button:hover { background: #2e3b4e; }
+  #hover { margin-left: auto; color: var(--muted); }
+  input[type="file"] { font-size: 11px; color: var(--muted); max-width: 175px; }
 </style>
 </head>
 <body>
 <header>
   <strong>rroute</strong>
+  <span id="status-badge" class="badge"><span class="dot"></span><span id="status-txt">WAIT</span></span>
   <label><input type="checkbox" id="lay-F" checked> <span style="color:#f56565">F.Cu</span></label>
   <label><input type="checkbox" id="lay-In1" checked> <span style="color:#ecc94b">In1.Cu</span></label>
   <label><input type="checkbox" id="lay-In2" checked> <span style="color:#48bb78">In2.Cu</span></label>
   <label><input type="checkbox" id="lay-B" checked> <span style="color:#4299e1">B.Cu</span></label>
-  <span id="stats" class="pill">Load hw/out/rroute_live.json via local server or file picker</span>
-  <input type="file" id="picker" accept=".json" style="margin-left:auto">
+  <label><input type="checkbox" id="lay-Polys" checked> <span style="color:#a3e635">Polys</span></label>
+  <label><input type="checkbox" id="live-chk" checked> Live</label>
+  <button id="fit-btn" type="button">Fit</button>
+  <span id="stage" class="pill">waiting for hw/out/rroute_live.json</span>
+  <span id="stats" class="pill">--</span>
+  <span id="hover" class="pill">hover: -</span>
+  <input type="file" id="picker" accept=".json">
 </header>
 <canvas id="c"></canvas>
 <script>
 const COLORS = { F: "#f56565", In1: "#ecc94b", In2: "#48bb78", B: "#4299e1" };
+const POLY_COLORS = {
+  "+5V_VBUS": "rgba(245, 158, 11, 0.24)",
+  "+3V3_DIG": "rgba(74, 222, 128, 0.22)",
+  "+3V3_ANA": "rgba(56, 189, 248, 0.22)",
+  "+3V0_REF": "rgba(192, 132, 252, 0.24)",
+  "+1V1_CORE": "rgba(244, 114, 182, 0.24)",
+};
 const c = document.getElementById("c"), ctx = c.getContext("2d");
-let data = null, zoom = 9, ox = 20, oy = 160, dragging = false, lx = 0, ly = 0;
+let data = null, zoom = 9, ox = 20, oy = 160, fitted = false;
+let dragging = false, lx = 0, ly = 0, lastSeq = -1, lastKey = "", pollTimer = null, inFlight = false;
+
+function resizeCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(1, c.clientWidth), h = Math.max(1, c.clientHeight);
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(h * dpr);
+  }
+}
 
 function fit() {
   if (!data) return;
-  c.width = c.clientWidth; c.height = c.clientHeight;
-  zoom = Math.min((c.width - 40) / data.length, (c.height - 40) / data.width);
-  ox = (c.width - data.length * zoom) / 2;
-  oy = c.height / 2;
+  resizeCanvas();
+  const dpr = window.devicePixelRatio || 1;
+  const w = c.width / dpr, h = c.height / dpr;
+  zoom = Math.min((w - 40) / data.length, (h - 40) / data.width);
+  ox = (w - data.length * zoom) / 2;
+  oy = h / 2;
+  fitted = true;
   draw();
 }
 
+function strokeArc3pt(x1, y1, xm, ym, x2, y2) {
+  const ax = xm - x1, ay = ym - y1;
+  const bx = x2 - x1, by = y2 - y1;
+  const d = 2 * (ax * by - ay * bx);
+  if (Math.abs(d) < 1e-6) {
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(xm, ym); ctx.lineTo(x2, y2); ctx.stroke();
+    return;
+  }
+  const a2 = ax * ax + ay * ay;
+  const b2 = bx * bx + by * by;
+  const cx = x1 + (by * a2 - ay * b2) / d;
+  const cy = y1 + (ax * b2 - bx * a2) / d;
+  const r = Math.hypot(x1 - cx, y1 - cy);
+  if (!Number.isFinite(r) || r > 500) {
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(xm, ym); ctx.lineTo(x2, y2); ctx.stroke();
+    return;
+  }
+  let a1 = Math.atan2(y1 - cy, x1 - cx);
+  let am = Math.atan2(ym - cy, xm - cx);
+  let a3 = Math.atan2(y2 - cy, x2 - cx);
+  const norm = a => ((a % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+  const ccwSweep = norm(a3 - a1);
+  const midSweep = norm(am - a1);
+  const anticlockwise = midSweep > ccwSweep;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, a1, a3, anticlockwise);
+  ctx.stroke();
+}
+
 function draw() {
+  resizeCanvas();
+  const dpr = window.devicePixelRatio || 1;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const w = c.width / dpr, h = c.height / dpr;
+  ctx.fillStyle = "#0e131b";
+  ctx.fillRect(0, 0, w, h);
   if (!data) return;
-  ctx.fillStyle = "#10141c";
-  ctx.fillRect(0, 0, c.width, c.height);
+
   ctx.save();
   ctx.translate(ox, oy);
   ctx.scale(zoom, zoom);
-
-  ctx.strokeStyle = "#cbd5e0";
-  ctx.lineWidth = 0.15;
-  for (const poly of data.edge) {
-    ctx.beginPath();
-    poly.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
-    ctx.closePath();
-    ctx.stroke();
-  }
 
   const show = {
     F: document.getElementById("lay-F").checked,
     In1: document.getElementById("lay-In1").checked,
     In2: document.getElementById("lay-In2").checked,
     B: document.getElementById("lay-B").checked,
+    Polys: document.getElementById("lay-Polys").checked,
   };
 
-  for (const p of data.pads) {
+  if (show.Polys && show.In2 && Array.isArray(data.power_polys)) {
+    for (const [net, lay, poly] of data.power_polys) {
+      if (!poly || poly.length < 3) continue;
+      ctx.fillStyle = POLY_COLORS[net] || "rgba(163, 230, 53, 0.20)";
+      ctx.beginPath();
+      poly.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  ctx.strokeStyle = "#cbd5e0";
+  ctx.lineWidth = Math.max(0.14, 1.0 / zoom);
+  for (const poly of data.edge || []) {
+    ctx.beginPath();
+    poly.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.closePath();
+    ctx.stroke();
+  }
+
+  for (const p of data.pads || []) {
     if (!show[p.layer]) continue;
-    ctx.fillStyle = COLORS[p.layer] + "55";
+    ctx.fillStyle = (COLORS[p.layer] || "#94a3b8") + "55";
     const [x0, y0, x1, y1] = p.bb;
     ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
   }
 
   ctx.lineCap = "round";
-  for (const [net, lay, w, x1, y1, x2, y2] of data.segments) {
+  for (const [net, lay, lw, x1, y1, x2, y2] of data.segments || []) {
     if (!show[lay]) continue;
-    ctx.strokeStyle = COLORS[lay];
-    ctx.lineWidth = w;
+    ctx.strokeStyle = COLORS[lay] || "#e2e8f0";
+    ctx.lineWidth = lw;
     ctx.beginPath();
     ctx.moveTo(x1, y1);
     ctx.lineTo(x2, y2);
     ctx.stroke();
   }
 
-  for (const [net, x, y, sz, dr] of data.vias) {
+  for (const [net, lay, lw, x1, y1, xm, ym, x2, y2] of data.arcs || []) {
+    if (!show[lay]) continue;
+    ctx.strokeStyle = COLORS[lay] || "#e2e8f0";
+    ctx.lineWidth = lw;
+    strokeArc3pt(x1, y1, xm, ym, x2, y2);
+  }
+
+  for (const [net, x, y, sz, dr] of data.vias || []) {
     ctx.fillStyle = "#e2e8f0";
     ctx.beginPath(); ctx.arc(x, y, sz / 2, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = "#10141c";
+    ctx.fillStyle = "#0e131b";
     ctx.beginPath(); ctx.arc(x, y, dr / 2, 0, Math.PI * 2); ctx.fill();
   }
+
+  for (const err of data.drc_errors || []) {
+    const m = /@\s*\(([-\d.]+),([-\d.]+)\)/.exec(err);
+    if (!m) continue;
+    const ex = parseFloat(m[1]), ey = parseFloat(m[2]);
+    ctx.strokeStyle = "#fb7185";
+    ctx.lineWidth = 0.25;
+    ctx.beginPath(); ctx.arc(ex, ey, 0.9, 0, Math.PI * 2); ctx.stroke();
+  }
+
   ctx.restore();
 }
 
-function loadObj(d) {
-  data = d;
+function updateHud(d) {
+  const m = d.meta || {};
+  const badge = document.getElementById("status-badge");
+  const stxt = document.getElementById("status-txt");
+  const liveOn = document.getElementById("live-chk").checked;
+  if (m.done) {
+    badge.className = "badge done";
+    stxt.textContent = "DONE";
+  } else if (liveOn) {
+    badge.className = "badge live";
+    stxt.textContent = "LIVE";
+  } else {
+    badge.className = "badge";
+    stxt.textContent = "PAUSED";
+  }
+  const tStr = m.elapsed_ms ? ` | ${(m.elapsed_ms / 1000).toFixed(1)}s` : "";
+  const shStr = typeof m.shared_cells === "number" && !m.done ? ` | shared ${m.shared_cells}` : "";
+  document.getElementById("stage").textContent = (m.stage || "loaded") + shStr + tStr;
+  const sig = typeof m.sig_vias === "number" ? m.sig_vias : "?";
+  const tot = (d.vias || []).length;
+  const inc = (d.incomplete || []).length;
+  const drc = (d.drc_errors || []).length;
+  const arcs = (d.arcs || []).length;
   document.getElementById("stats").textContent =
-    `${d.segments.length} segs | ${d.vias.length} vias | incomplete: ${d.incomplete.length} | drc: ${d.drc_errors.length}`;
-  fit();
+    `vias ${tot} (sig ${sig}) | segs ${(d.segments || []).length} | arcs ${arcs} | unconn ${inc} | drc ${drc}`;
+}
+
+function loadObj(d) {
+  const key = `${d.seq || 0}:${d.ts_ms || 0}:${(d.segments || []).length}:${(d.vias || []).length}:${(d.meta && d.meta.stage) || ""}`;
+  if (key === lastKey && data) return;
+  lastKey = key;
+  lastSeq = d.seq || 0;
+  data = d;
+  updateHud(d);
+  if (!fitted) fit();
+  else draw();
+}
+
+async function pollLive() {
+  if (!document.getElementById("live-chk").checked || inFlight) return;
+  inFlight = true;
+  try {
+    const r = await fetch(`../../out/rroute_live.json?t=${Date.now()}`, { cache: "no-store" });
+    if (r.ok) {
+      const txt = await r.text();
+      if (txt && txt.charCodeAt(0) === 123) {
+        loadObj(JSON.parse(txt));
+      }
+    }
+  } catch (_) {
+    // Ignore transient partial/offline state cleanly
+  } finally {
+    inFlight = false;
+  }
 }
 
 document.getElementById("picker").onchange = e => {
   const f = e.target.files[0];
-  if (f) f.text().then(t => loadObj(JSON.parse(t)));
+  if (f) {
+    document.getElementById("live-chk").checked = false;
+    f.text().then(t => { fitted = false; loadObj(JSON.parse(t)); });
+  }
 };
-for (const id of ["lay-F", "lay-In1", "lay-In2", "lay-B"]) {
+document.getElementById("live-chk").onchange = () => {
+  if (data) updateHud(data);
+  if (document.getElementById("live-chk").checked) pollLive();
+};
+document.getElementById("fit-btn").onclick = fit;
+for (const id of ["lay-F", "lay-In1", "lay-In2", "lay-B", "lay-Polys"]) {
   document.getElementById(id).onchange = draw;
 }
-window.onresize = fit;
-c.onwheel = e => { e.preventDefault(); zoom *= e.deltaY < 0 ? 1.15 : 0.87; draw(); };
+window.onresize = () => { draw(); };
+c.onwheel = e => {
+  e.preventDefault();
+  const rect = c.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  const factor = e.deltaY < 0 ? 1.15 : 0.87;
+  const wx = (mx - ox) / zoom, wy = (my - oy) / zoom;
+  zoom *= factor;
+  ox = mx - wx * zoom;
+  oy = my - wy * zoom;
+  draw();
+};
 c.onmousedown = e => { dragging = true; lx = e.clientX; ly = e.clientY; };
 window.onmouseup = () => { dragging = false; };
 window.onmousemove = e => {
-  if (!dragging) return;
-  ox += e.clientX - lx; oy += e.clientY - ly;
-  lx = e.clientX; ly = e.clientY;
-  draw();
+  if (dragging) {
+    ox += e.clientX - lx; oy += e.clientY - ly;
+    lx = e.clientX; ly = e.clientY;
+    draw();
+    return;
+  }
+  if (!data) return;
+  const rect = c.getBoundingClientRect();
+  const wx = (e.clientX - rect.left - ox) / zoom;
+  const wy = (e.clientY - rect.top - oy) / zoom;
+  let best = "-", bestD = Math.max(0.8, 10 / zoom);
+  for (const [net, x, y] of data.vias || []) {
+    const d = Math.hypot(wx - x, wy - y);
+    if (d < bestD) { bestD = d; best = `${net} (via)`; }
+  }
+  if (best === "-") {
+    for (const [net, lay, lw, x1, y1, x2, y2] of data.segments || []) {
+      const dx = x2 - x1, dy = y2 - y1, l2 = dx * dx + dy * dy;
+      const t = l2 > 1e-9 ? Math.max(0, Math.min(1, ((wx - x1) * dx + (wy - y1) * dy) / l2)) : 0;
+      const d = Math.hypot(wx - (x1 + t * dx), wy - (y1 + t * dy));
+      if (d < bestD) { bestD = d; best = `${net} (${lay})`; }
+    }
+  }
+  document.getElementById("hover").textContent = `hover: ${best} @ (${wx.toFixed(1)}, ${wy.toFixed(1)})`;
 };
-fetch("../../out/rroute_live.json").then(r => r.ok ? r.json() : null).then(d => d && loadObj(d)).catch(() => {});
+
+pollLive();
+pollTimer = setInterval(pollLive, 250);
 </script>
 </body>
 </html>

@@ -828,6 +828,22 @@ impl RoutingGrid {
     }
 
     #[inline]
+    pub fn has_net_occ(&self, li: usize, net_id: usize) -> bool {
+        let o = &self.occ[li];
+        if o.n_distinct == 0 {
+            return false;
+        }
+        let nid = (net_id + 1) as u16;
+        if o.nets.contains(&nid) {
+            return true;
+        }
+        if let Some(extra) = self.extra_occ.get(&li) {
+            return extra.iter().any(|&(n, _)| n == nid);
+        }
+        false
+    }
+
+    #[inline]
     pub fn is_shared(&self, li: usize) -> bool {
         self.occ[li].n_distinct > 1
     }

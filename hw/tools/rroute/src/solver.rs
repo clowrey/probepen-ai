@@ -899,6 +899,7 @@ fn run_astar(
         0
     };
 
+    let agnd_net_id: Option<usize> = board.net_by_name.get("AGND").copied();
     let mut vbg = scratch.via_block_gen;
     if opts.allow_via || opts.is_plane_tap {
         scratch.via_block_gen += 1;
@@ -1026,10 +1027,10 @@ fn run_astar(
                     }
                     if v_cong < 1e5 && !opts.ignore_peer_occ && net.name == "AGND" {
                         // In1 AGND has 0.40 mm clearance + 0.14 mm min_thickness (anti-pad r = 0.625 mm):
-                        // steer AGND plane-tap vias away from foreign In1 via anti-pads (0.625 + 0.225 = 0.85 mm < 0.89 mm)
-                        'agnd_ring: for dy in (-11isize..=11).step_by(2) {
-                            for dx in (-11isize..=11).step_by(2) {
-                                if dx * dx + dy * dy > 121 {
+                        // steer AGND plane-tap vias away from foreign In1 via anti-pads (19 cells = 0.95 mm)
+                        'agnd_ring: for dy in (-19isize..=19).step_by(3) {
+                            for dx in (-19isize..=19).step_by(3) {
+                                if dx * dx + dy * dy > 361 {
                                     continue;
                                 }
                                 let nx = ix as isize + dx;
@@ -1041,8 +1042,36 @@ fn run_astar(
                                 if scratch.local_occ_mark[vli] != log
                                     && grid.foreign_occ_count(vli, net_id) > 0
                                 {
-                                    v_cong = v_cong.max(8.0 * opts.pres_factor.max(1.0) + 4.0);
+                                    v_cong = v_cong.max(40.0 * opts.pres_factor.max(1.0) + 12.0);
                                     break 'agnd_ring;
+                                }
+                            }
+                        }
+                    } else if v_cong < 1e5
+                        && !opts.ignore_peer_occ
+                        && net.name != "AGND"
+                        && ((grid.flags[lidx(crate::model::LAYER_IN1, c)] & FLG_VALID_AGND_VIA) != 0
+                            || (ix >= 16
+                                && (grid.flags[lidx(crate::model::LAYER_IN1, cidx(ix - 16, iy))]
+                                    & FLG_VALID_AGND_VIA)
+                                    != 0))
+                    {
+                        if let Some(agnd_id) = agnd_net_id {
+                            'agnd_tap_guard: for dy in (-19isize..=19).step_by(3) {
+                                for dx in (-19isize..=19).step_by(3) {
+                                    if dx * dx + dy * dy > 361 {
+                                        continue;
+                                    }
+                                    let nx = ix as isize + dx;
+                                    let ny = iy as isize + dy;
+                                    if nx < 0 || nx >= GW as isize || ny < 0 || ny >= GH as isize {
+                                        continue;
+                                    }
+                                    let vli = lidx(crate::model::LAYER_IN1, cidx(nx as usize, ny as usize));
+                                    if grid.has_net_occ(vli, agnd_id) {
+                                        v_cong = v_cong.max(40.0 * opts.pres_factor.max(1.0) + 12.0);
+                                        break 'agnd_tap_guard;
+                                    }
                                 }
                             }
                         }
@@ -1354,6 +1383,34 @@ fn run_astar(
                                     let c_cell = (fc as f64) * opts.pres_factor * crit_scale + h;
                                     if c_cell > v_cong {
                                         v_cong = c_cell;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !opts.ignore_peer_occ
+                        && net.name != "AGND"
+                        && ((grid.flags[lidx(crate::model::LAYER_IN1, c)] & FLG_VALID_AGND_VIA) != 0
+                            || (ix >= 16
+                                && (grid.flags[lidx(crate::model::LAYER_IN1, cidx(ix - 16, iy))]
+                                    & FLG_VALID_AGND_VIA)
+                                    != 0))
+                    {
+                        if let Some(agnd_id) = agnd_net_id {
+                            'agnd_guard: for dy in (-19isize..=19).step_by(3) {
+                                for dx in (-19isize..=19).step_by(3) {
+                                    if dx * dx + dy * dy > 361 {
+                                        continue;
+                                    }
+                                    let vx = ix as isize + dx;
+                                    let vy = iy as isize + dy;
+                                    if vx < 0 || vx >= GW as isize || vy < 0 || vy >= GH as isize {
+                                        continue;
+                                    }
+                                    let vli = lidx(crate::model::LAYER_IN1, cidx(vx as usize, vy as usize));
+                                    if grid.has_net_occ(vli, agnd_id) {
+                                        v_cong = v_cong.max(40.0 * opts.pres_factor.max(1.0) + 12.0);
+                                        break 'agnd_guard;
                                     }
                                 }
                             }
@@ -3810,6 +3867,18 @@ pub fn solve_board(
             diff_pair_partners.insert(cdm, cdp);
         }
     }
+    if let Some(ref em) = limits.live {
+        em.emit_routes(
+            board,
+            &routes,
+            crate::drc::LiveMeta {
+                stage: "diffpair pre-route".into(),
+                total_trials: limits.pf_trials.max(1),
+                ..Default::default()
+            },
+            true,
+        );
+    }
 
     // Phase 0: sequential critical nose/crystal/USB_DM-DP/AdcBus seeds before parallel PathFinder
     let mut phase0: Vec<usize> = (0..tasks.len())
@@ -3873,6 +3942,18 @@ pub fn solve_board(
         routes[ti] = Some(r);
     }
     grid.add_hv_segments(&hv_segs);
+    if let Some(ref em) = limits.live {
+        em.emit_routes(
+            board,
+            &routes,
+            crate::drc::LiveMeta {
+                stage: "phase0 (crystal/hv/adc)".into(),
+                total_trials: limits.pf_trials.max(1),
+                ..Default::default()
+            },
+            true,
+        );
+    }
 
     let mut gpu_sess = crate::gpu::global()
         .and_then(|eng| GpuSolverSession::new(eng, board, grid, plan).ok());
@@ -4166,6 +4247,22 @@ pub fn solve_board(
                 eprintln!("[rroute] converged cleanly at iteration {iter}");
                 converged = true;
                 conv_iter = iter;
+                if let Some(ref em) = limits.live {
+                    em.emit_routes(
+                        board,
+                        &routes,
+                        crate::drc::LiveMeta {
+                            stage: format!("trial {}/{} · converged", trial_idx + 1, num_trials),
+                            trial: trial_idx + 1,
+                            total_trials: num_trials,
+                            iter,
+                            shared_cells: 0,
+                            pres: pres_factor,
+                            ..Default::default()
+                        },
+                        true,
+                    );
+                }
                 break;
             }
 
@@ -4761,6 +4858,28 @@ pub fn solve_board(
             }
         }
 
+        if let Some(ref em) = limits.live {
+            let shared_cnt = routes
+                .iter()
+                .flatten()
+                .flat_map(|r| r.stamped.iter())
+                .filter(|&&li| cell_has_real_conflict(grid, li, &diff_pair_partners))
+                .count();
+            em.emit_routes(
+                board,
+                &routes,
+                crate::drc::LiveMeta {
+                    stage: format!("trial {}/{} · iter {}", trial_idx + 1, num_trials, iter),
+                    trial: trial_idx + 1,
+                    total_trials: num_trials,
+                    iter,
+                    shared_cells: shared_cnt,
+                    pres: pres_factor,
+                    ..Default::default()
+                },
+                iter == 0,
+            );
+        }
         pres_factor = (pres_factor * 1.28).min(120.0);
         hist_step = (hist_step * 1.12).min(16.0);
         } // end for iter in 0..max_iters
@@ -4876,6 +4995,21 @@ pub fn solve_board(
             );
             let pour_rep = backend.check_pour_connectivity(board, grid);
             let m = count_route_metrics(board, tasks, &cand_routes);
+            if let Some(ref em) = limits.live {
+                em.emit_routes(
+                    board,
+                    &cand_routes,
+                    crate::drc::LiveMeta {
+                        stage: format!("polish #{}/{} (trial {})", pi + 1, polish_k, cand.trial_idx + 1),
+                        trial: cand.trial_idx + 1,
+                        total_trials: num_trials,
+                        sig_vias: m.0,
+                        total_vias: m.2,
+                        ..Default::default()
+                    },
+                    true,
+                );
+            }
             let rank_key = (!pour_rep.ok, m.0, m.1, m.2, rolled_back, m.3);
             if num_trials > 1 {
                 eprintln!(
