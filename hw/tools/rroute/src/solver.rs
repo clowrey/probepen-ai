@@ -617,6 +617,7 @@ fn rasterize_pre_route_to_stamped(
 struct SearchOpts<'a> {
     pres_factor: f64,
     in2_cost_mult: f64,
+    via_cost_mult: f64,
     in2_max_steps: u16,
     allow_via: bool,
     bbox: (usize, usize, usize, usize),
@@ -706,7 +707,7 @@ fn run_astar(
     let in2_w = net.in2_width;
     let k_outer = scratch.kernel_for(outer_w, extra_clr);
     let k_in2 = scratch.kernel_for(in2_w, extra_clr);
-    let v_cost = via_cost_mm(net.role, &net.name);
+    let v_cost = via_cost_mm(net.role, &net.name) * opts.via_cost_mult;
 
     scratch.gen_id += 1;
     let gid = scratch.gen_id;
@@ -1458,6 +1459,7 @@ pub fn route_single_task(
         task,
         pres_factor,
         in2_cost_mult,
+        1.0,
         hug_cells,
         None,
         false,
@@ -1487,10 +1489,39 @@ pub fn route_single_task_guided(
         task,
         pres_factor,
         in2_cost_mult,
+        1.0,
         hug_cells,
         corridor_bbox,
         false,
         host_cong,
+        static_fast,
+    )
+}
+
+fn route_single_task_viaopt(
+    board: &BoardModel,
+    grid: &RoutingGrid,
+    plan: &RoutingPlan,
+    scratch: &mut AstarScratch,
+    task: &NetTask,
+    pres_factor: f64,
+    in2_cost_mult: f64,
+    via_cost_mult: f64,
+    static_fast: Option<&StaticFastTables>,
+) -> NetRoute {
+    route_single_task_impl(
+        board,
+        grid,
+        plan,
+        scratch,
+        task,
+        pres_factor,
+        in2_cost_mult,
+        via_cost_mult,
+        None,
+        None,
+        false,
+        None,
         static_fast,
     )
 }
@@ -1504,7 +1535,7 @@ pub fn route_single_task_alone(
     let mult = NetParams::from_net(board, task.net_id).in2_cost_mult as f64;
     TLS_SCRATCH.with(|cell| {
         let mut scratch = cell.borrow_mut();
-        route_single_task_impl(board, grid, plan, &mut scratch, task, 0.8, mult, None, None, true, None, None)
+        route_single_task_impl(board, grid, plan, &mut scratch, task, 0.8, mult, 1.0, None, None, true, None, None)
     })
 }
 
@@ -1516,6 +1547,7 @@ fn route_single_task_impl(
     task: &NetTask,
     pres_factor: f64,
     in2_cost_mult: f64,
+    via_cost_mult: f64,
     hug_cells: Option<&[usize]>,
     corridor_bbox: Option<(usize, usize, usize, usize)>,
     ignore_peer_occ: bool,
@@ -1664,6 +1696,7 @@ fn route_single_task_impl(
             let opts = SearchOpts {
                 pres_factor,
                 in2_cost_mult,
+                via_cost_mult,
                 in2_max_steps: 0,
                 allow_via: true,
                 bbox,
@@ -1868,6 +1901,7 @@ fn route_single_task_impl(
         let opts = SearchOpts {
             pres_factor,
             in2_cost_mult,
+            via_cost_mult,
             in2_max_steps,
             allow_via,
             bbox: first_bbox,
@@ -2127,6 +2161,7 @@ fn reroute_dirty_ground_taps(
         let opts = SearchOpts {
             pres_factor,
             in2_cost_mult,
+            via_cost_mult: 1.0,
             in2_max_steps: 0,
             allow_via: true,
             bbox,
@@ -2384,6 +2419,494 @@ fn discover_parallel_bundles(
     out
 }
 
+fn count_short_via_hops(vias: &[(usize, usize)], max_mm: f64) -> usize {
+    let max_d2 = max_mm * max_mm + 1e-9;
+    let mut count = 0usize;
+    for i in 0..vias.len() {
+        for j in (i + 1)..vias.len() {
+            let dx = (vias[i].0 as f64 - vias[j].0 as f64) * RES;
+            let dy = (vias[i].1 as f64 - vias[j].1 as f64) * RES;
+            if dx * dx + dy * dy <= max_d2 {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn route_wirelength_mm(route: &NetRoute) -> f64 {
+    let mut tot = 0.0;
+    for gp in &route.paths {
+        for w in gp.cells.windows(2) {
+            let dx = (w[0].0 as isize - w[1].0 as isize).abs();
+            let dy = (w[0].1 as isize - w[1].1 as isize).abs();
+            tot += if dx != 0 && dy != 0 {
+                RES * std::f64::consts::SQRT_2
+            } else {
+                RES * (dx + dy) as f64
+            };
+        }
+    }
+    tot
+}
+
+fn is_viaopt_eligible(
+    board: &BoardModel,
+    locked_diff_nets: &HashSet<usize>,
+    net_id: usize,
+) -> bool {
+    !locked_diff_nets.contains(&net_id)
+        && !matches!(
+            board.nets[net_id].role,
+            NetRole::GroundPlane
+                | NetRole::In2SupplyRail
+                | NetRole::HvInput
+                | NetRole::Crystal
+                | NetRole::UsbMcuPair
+                | NetRole::AdcBus
+                | NetRole::UnusedNc
+        )
+}
+
+fn viaopt_single_sweep(
+    board: &BoardModel,
+    grid: &mut RoutingGrid,
+    plan: &RoutingPlan,
+    scratch: &mut AstarScratch,
+    tasks: &[NetTask],
+    params: &[NetParams],
+    routes: &mut [Option<NetRoute>],
+    locked_diff_nets: &HashSet<usize>,
+    diff_pair_partners: &HashMap<usize, usize>,
+    static_fast: Option<&StaticFastTables>,
+    via_cost_mult: f64,
+    hop_window_mm: f64,
+) -> usize {
+    let mut order: Vec<(usize, usize, usize, i64)> = routes
+        .iter()
+        .enumerate()
+        .filter_map(|(ti, ro)| {
+            let r = ro.as_ref()?;
+            if r.vias.is_empty() || !is_viaopt_eligible(board, locked_diff_nets, tasks[ti].net_id) {
+                return None;
+            }
+            let hops = count_short_via_hops(&r.vias, hop_window_mm);
+            let wl = (route_wirelength_mm(r) * 100.0).round() as i64;
+            Some((ti, hops, r.vias.len(), wl))
+        })
+        .collect();
+    order.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| b.3.cmp(&a.3))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    let mut accepted = 0usize;
+    for (ti, _, _, _) in order {
+        let Some(old) = routes[ti].take() else {
+            continue;
+        };
+        let old_vias = old.vias.len();
+        let old_short = count_short_via_hops(&old.vias, hop_window_mm);
+        let old_len = route_wirelength_mm(&old);
+        let old_in2_limit = route_in2_mm(&old) + 0.5;
+        rip_up_route(grid, &old);
+
+        let new_r = route_single_task_viaopt(
+            board,
+            grid,
+            plan,
+            scratch,
+            &tasks[ti],
+            1e6,
+            params[ti].in2_cost_mult as f64,
+            via_cost_mult,
+            static_fast,
+        );
+        stamp_route(grid, &new_r);
+        let conflict_free = new_r.complete
+            && new_r
+                .stamped
+                .iter()
+                .all(|&li| !cell_has_real_conflict(grid, li, diff_pair_partners));
+        let in2_ok = route_in2_mm(&new_r) <= old_in2_limit;
+        let new_vias = new_r.vias.len();
+        let new_short = count_short_via_hops(&new_r.vias, hop_window_mm);
+        let new_len = route_wirelength_mm(&new_r);
+        let improved = new_vias < old_vias
+            || (new_vias == old_vias && new_short < old_short)
+            || (new_vias == old_vias && new_short == old_short && new_len + 0.35 < old_len);
+
+        if conflict_free && in2_ok && improved {
+            routes[ti] = Some(new_r);
+            accepted += 1;
+        } else {
+            rip_up_route(grid, &new_r);
+            stamp_route(grid, &old);
+            routes[ti] = Some(old);
+        }
+    }
+    accepted
+}
+
+/// Post-convergence via minimization and cooperative blocking-net jump-via elimination.
+/// Runs with clean zeroed PathFinder congestion history so nets drop stale detour vias cleanly.
+fn minimize_vias_post_converge(
+    board: &BoardModel,
+    grid: &mut RoutingGrid,
+    plan: &RoutingPlan,
+    scratch: &mut AstarScratch,
+    tasks: &[NetTask],
+    params: &[NetParams],
+    routes: &mut [Option<NetRoute>],
+    locked_diff_nets: &HashSet<usize>,
+    diff_pair_partners: &HashMap<usize, usize>,
+    static_fast: Option<&StaticFastTables>,
+) {
+    let t0 = Instant::now();
+    let count_totals = |rs: &[Option<NetRoute>]| -> (usize, usize) {
+        let mut vias = 0usize;
+        let mut hops = 0usize;
+        for (ti, ro) in rs.iter().enumerate() {
+            if let Some(r) = ro {
+                vias += r.vias.len();
+                if is_viaopt_eligible(board, locked_diff_nets, tasks[ti].net_id) {
+                    hops += count_short_via_hops(&r.vias, 3.0);
+                }
+            }
+        }
+        (vias, hops)
+    };
+    let (before_vias, before_hops) = count_totals(routes);
+
+    let saved_hist: Vec<(usize, f32)> = grid
+        .hist
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &h)| if h != 0.0 { Some((i, h)) } else { None })
+        .collect();
+    grid.hist.fill(0.0);
+
+    // Phase 1: Single-net high-via-cost rip-up & re-route
+    let mut p1_acc = 0usize;
+    for _ in 0..3 {
+        let acc = viaopt_single_sweep(
+            board,
+            grid,
+            plan,
+            scratch,
+            tasks,
+            params,
+            routes,
+            locked_diff_nets,
+            diff_pair_partners,
+            static_fast,
+            5.0,
+            3.0,
+        );
+        p1_acc += acc;
+        if acc == 0 {
+            break;
+        }
+    }
+
+    // Phase 2: Cooperative pairwise blocking-net rip-up
+    let mut ti_by_net: HashMap<usize, usize> = HashMap::new();
+    for (ti, task) in tasks.iter().enumerate() {
+        ti_by_net.insert(task.net_id, ti);
+    }
+
+    let mut p2_acc = 0usize;
+    for _ in 0..2 {
+        let mut p2_sweep = 0usize;
+        let mut cand_a: Vec<(usize, usize, usize)> = routes
+            .iter()
+            .enumerate()
+            .filter_map(|(ti, ro)| {
+                let r = ro.as_ref()?;
+                if r.vias.len() >= 2 && is_viaopt_eligible(board, locked_diff_nets, tasks[ti].net_id) {
+                    Some((ti, count_short_via_hops(&r.vias, 3.5), r.vias.len()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        cand_a.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.cmp(&b.0)));
+
+        let max_pair_d2 = 4.5f64 * 4.5f64 + 1e-9;
+        let pad_pair = (0.5 / RES).ceil() as isize;
+        let pad_single = (0.8 / RES).ceil() as isize;
+
+        for (ti_a, _, _) in cand_a {
+            let net_a = tasks[ti_a].net_id;
+            let Some(vias_a) = routes[ti_a].as_ref().map(|r| r.vias.clone()) else {
+                continue;
+            };
+            if vias_a.len() < 2 {
+                continue;
+            }
+
+            let mut boxes: Vec<(usize, usize, usize, usize)> = Vec::new();
+            for i in 0..vias_a.len() {
+                for j in (i + 1)..vias_a.len() {
+                    let dx = (vias_a[i].0 as f64 - vias_a[j].0 as f64) * RES;
+                    let dy = (vias_a[i].1 as f64 - vias_a[j].1 as f64) * RES;
+                    if dx * dx + dy * dy <= max_pair_d2 {
+                        let x0 = (vias_a[i].0.min(vias_a[j].0) as isize - pad_pair).clamp(0, (GW - 1) as isize) as usize;
+                        let x1 = (vias_a[i].0.max(vias_a[j].0) as isize + pad_pair).clamp(0, (GW - 1) as isize) as usize;
+                        let y0 = (vias_a[i].1.min(vias_a[j].1) as isize - pad_pair).clamp(0, (GH - 1) as isize) as usize;
+                        let y1 = (vias_a[i].1.max(vias_a[j].1) as isize + pad_pair).clamp(0, (GH - 1) as isize) as usize;
+                        boxes.push((x0, y0, x1, y1));
+                    }
+                }
+            }
+            if boxes.is_empty() {
+                for &(vx, vy) in &vias_a {
+                    let x0 = (vx as isize - pad_single).clamp(0, (GW - 1) as isize) as usize;
+                    let x1 = (vx as isize + pad_single).clamp(0, (GW - 1) as isize) as usize;
+                    let y0 = (vy as isize - pad_single).clamp(0, (GH - 1) as isize) as usize;
+                    let y1 = (vy as isize + pad_single).clamp(0, (GH - 1) as isize) as usize;
+                    boxes.push((x0, y0, x1, y1));
+                }
+            }
+
+            let mut blocker_hits: HashMap<usize, usize> = HashMap::new();
+            for (x0, y0, x1, y1) in boxes {
+                for lay in [LAYER_F, LAYER_B] {
+                    for iy in y0..=y1 {
+                        let row = iy * GW;
+                        for ix in x0..=x1 {
+                            let li = lidx(lay, row + ix);
+                            let occ = &grid.occ[li];
+                            for &nid1 in &occ.nets {
+                                if nid1 != 0 {
+                                    let nid = (nid1 - 1) as usize;
+                                    if nid != net_a
+                                        && is_viaopt_eligible(board, locked_diff_nets, nid)
+                                        && ti_by_net.contains_key(&nid)
+                                    {
+                                        *blocker_hits.entry(nid).or_insert(0) += 1;
+                                    }
+                                }
+                            }
+                            if occ.n_distinct > 4 {
+                                if let Some(extra) = grid.extra_occ.get(&li) {
+                                    for &(nid1, _) in extra {
+                                        if nid1 != 0 {
+                                            let nid = (nid1 - 1) as usize;
+                                            if nid != net_a
+                                                && is_viaopt_eligible(board, locked_diff_nets, nid)
+                                                && ti_by_net.contains_key(&nid)
+                                            {
+                                                *blocker_hits.entry(nid).or_insert(0) += 1;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if blocker_hits.is_empty() {
+                continue;
+            }
+            let mut blockers: Vec<(usize, usize)> = blocker_hits
+                .into_iter()
+                .filter_map(|(nid, hits)| ti_by_net.get(&nid).map(|&ti| (hits, ti)))
+                .collect();
+            blockers.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            blockers.truncate(3);
+
+            for (_, ti_b) in blockers {
+                let (Some(old_a), Some(old_b)) = (routes[ti_a].take(), routes[ti_b].take()) else {
+                    break;
+                };
+                let old_a_vias = old_a.vias.len();
+                let old_sum_vias = old_a_vias + old_b.vias.len();
+                let old_a_in2 = route_in2_mm(&old_a) + 0.5;
+                let old_b_in2 = route_in2_mm(&old_b) + 0.5;
+                rip_up_route(grid, &old_a);
+                rip_up_route(grid, &old_b);
+
+                let new_a = route_single_task_viaopt(
+                    board,
+                    grid,
+                    plan,
+                    scratch,
+                    &tasks[ti_a],
+                    1e6,
+                    params[ti_a].in2_cost_mult as f64,
+                    5.5,
+                    static_fast,
+                );
+                stamp_route(grid, &new_a);
+                let a_ok = new_a.complete
+                    && new_a
+                        .stamped
+                        .iter()
+                        .all(|&li| !cell_has_real_conflict(grid, li, diff_pair_partners))
+                    && route_in2_mm(&new_a) <= old_a_in2
+                    && new_a.vias.len() < old_a_vias;
+                if !a_ok {
+                    rip_up_route(grid, &new_a);
+                    stamp_route(grid, &old_a);
+                    stamp_route(grid, &old_b);
+                    routes[ti_a] = Some(old_a);
+                    routes[ti_b] = Some(old_b);
+                    continue;
+                }
+
+                let new_b = route_single_task_viaopt(
+                    board,
+                    grid,
+                    plan,
+                    scratch,
+                    &tasks[ti_b],
+                    1e6,
+                    params[ti_b].in2_cost_mult as f64,
+                    4.0,
+                    static_fast,
+                );
+                stamp_route(grid, &new_b);
+                let b_ok = new_b.complete
+                    && new_b
+                        .stamped
+                        .iter()
+                        .all(|&li| !cell_has_real_conflict(grid, li, diff_pair_partners))
+                    && route_in2_mm(&new_b) <= old_b_in2
+                    && (new_a.vias.len() + new_b.vias.len()) < old_sum_vias;
+
+                if b_ok {
+                    routes[ti_a] = Some(new_a);
+                    routes[ti_b] = Some(new_b);
+                    p2_sweep += 1;
+                    break;
+                } else {
+                    rip_up_route(grid, &new_b);
+                    rip_up_route(grid, &new_a);
+                    stamp_route(grid, &old_a);
+                    stamp_route(grid, &old_b);
+                    routes[ti_a] = Some(old_a);
+                    routes[ti_b] = Some(old_b);
+                }
+            }
+        }
+        p2_acc += p2_sweep;
+        if p2_sweep == 0 {
+            break;
+        }
+    }
+
+    // Phase 3: Final 1-pass single-net polish
+    let p3_acc = viaopt_single_sweep(
+        board,
+        grid,
+        plan,
+        scratch,
+        tasks,
+        params,
+        routes,
+        locked_diff_nets,
+        diff_pair_partners,
+        static_fast,
+        5.0,
+        3.0,
+    );
+
+    for (li, h) in saved_hist {
+        grid.hist[li] = h;
+    }
+
+    let (after_vias, after_hops) = count_totals(routes);
+    let delta = before_vias as isize - after_vias as isize;
+    eprintln!(
+        "[rroute-viaopt] vias {} -> {} ({:+}), short_hops(<=3mm) {} -> {} (p1={}, p2={}, p3={}) in {:.1} ms",
+        before_vias,
+        after_vias,
+        -delta,
+        before_hops,
+        after_hops,
+        p1_acc,
+        p2_acc,
+        p3_acc,
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
+}
+
+fn try_pack_bundle_order(
+    board: &BoardModel,
+    grid: &mut RoutingGrid,
+    plan: &RoutingPlan,
+    scratch: &mut AstarScratch,
+    tasks: &[NetTask],
+    params: &[NetParams],
+    routes: &mut [Option<NetRoute>],
+    diff_pair_partners: &HashMap<usize, usize>,
+    static_fast: Option<&StaticFastTables>,
+    lay: usize,
+    bundle_order: &[usize],
+    saved_routes: &[(usize, NetRoute)],
+) -> bool {
+    let mut ok = true;
+    let mut new_indices: Vec<usize> = Vec::with_capacity(bundle_order.len());
+    for (idx, &ti) in bundle_order.iter().enumerate() {
+        let task = &tasks[ti];
+        let hug = if idx > 0 {
+            let prev_ti = bundle_order[idx - 1];
+            routes[prev_ti].as_ref().map(|prev_r| {
+                let w_prev = board.nets[tasks[prev_ti].net_id].outer_width;
+                let w_cur = board.nets[task.net_id].outer_width;
+                let pitch = ((w_prev * 0.5 + w_cur * 0.5 + 0.12) / RES).ceil() * RES;
+                parallel_hug_cells(prev_r, lay, pitch)
+            })
+        } else {
+            None
+        };
+        let r = route_single_task_guided(
+            board,
+            grid,
+            plan,
+            scratch,
+            task,
+            1e6,
+            params[ti].in2_cost_mult as f64,
+            hug.as_deref(),
+            None,
+            None,
+            static_fast,
+        );
+        let same_lay = r.complete
+            && r.vias.is_empty()
+            && !r.paths.is_empty()
+            && r.paths.iter().all(|p| p.layer == lay);
+        stamp_route(grid, &r);
+        let conflict_free = same_lay
+            && r.stamped
+                .iter()
+                .all(|&li| !cell_has_real_conflict(grid, li, diff_pair_partners));
+        routes[ti] = Some(r);
+        new_indices.push(ti);
+        if !conflict_free {
+            ok = false;
+            break;
+        }
+    }
+    if !ok {
+        for ti in new_indices {
+            if let Some(old) = routes[ti].take() {
+                rip_up_route(grid, &old);
+            }
+        }
+        for (ti, orig) in saved_routes {
+            stamp_route(grid, orig);
+            routes[*ti] = Some(orig.clone());
+        }
+    }
+    ok
+}
+
 /// Re-route discovered parallel bundles sequentially in zero-history zero-overlap mode so each
 /// outer trace tightly hugs its inner neighbor at uniform pitch instead of keeping PathFinder gaps.
 fn pack_parallel_bundles(
@@ -2437,57 +2960,52 @@ fn pack_parallel_bundles(
             }
         }
 
+        let names: Vec<&str> = bundle_tis
+            .iter()
+            .map(|&ti| board.net_name(tasks[ti].net_id))
+            .collect();
+
         for &(ti, _) in &saved_routes {
             if let Some(old) = routes[ti].take() {
                 rip_up_route(grid, &old);
             }
         }
 
-        let mut ok = true;
-        let mut new_indices: Vec<usize> = Vec::with_capacity(bundle_tis.len());
-        let mut names: Vec<&str> = Vec::with_capacity(bundle_tis.len());
-        for (idx, &ti) in bundle_tis.iter().enumerate() {
-            let task = &tasks[ti];
-            names.push(board.net_name(task.net_id));
-            let hug = if idx > 0 {
-                let prev_ti = bundle_tis[idx - 1];
-                routes[prev_ti].as_ref().map(|prev_r| {
-                    let w_prev = board.nets[tasks[prev_ti].net_id].outer_width;
-                    let w_cur = board.nets[task.net_id].outer_width;
-                    let pitch = ((w_prev * 0.5 + w_cur * 0.5 + 0.12) / RES).ceil() * RES;
-                    parallel_hug_cells(prev_r, lay, pitch)
-                })
-            } else {
-                None
-            };
-            let r = route_single_task_guided(
+        let mut ok = try_pack_bundle_order(
+            board,
+            grid,
+            plan,
+            scratch,
+            tasks,
+            params,
+            routes,
+            diff_pair_partners,
+            static_fast,
+            lay,
+            &bundle_tis,
+            &saved_routes,
+        );
+        if !ok {
+            let rev_tis: Vec<usize> = bundle_tis.iter().copied().rev().collect();
+            for &(ti, _) in &saved_routes {
+                if let Some(old) = routes[ti].take() {
+                    rip_up_route(grid, &old);
+                }
+            }
+            ok = try_pack_bundle_order(
                 board,
                 grid,
                 plan,
                 scratch,
-                task,
-                1e6,
-                params[ti].in2_cost_mult as f64,
-                hug.as_deref(),
-                None,
-                None,
+                tasks,
+                params,
+                routes,
+                diff_pair_partners,
                 static_fast,
+                lay,
+                &rev_tis,
+                &saved_routes,
             );
-            let same_lay = r.complete
-                && r.vias.is_empty()
-                && !r.paths.is_empty()
-                && r.paths.iter().all(|p| p.layer == lay);
-            stamp_route(grid, &r);
-            let conflict_free = same_lay
-                && r.stamped
-                    .iter()
-                    .all(|&li| !cell_has_real_conflict(grid, li, diff_pair_partners));
-            routes[ti] = Some(r);
-            new_indices.push(ti);
-            if !conflict_free {
-                ok = false;
-                break;
-            }
         }
 
         for (li, h) in saved_hist {
@@ -2502,15 +3020,6 @@ fn pack_parallel_bundles(
                 names
             );
         } else {
-            for ti in new_indices {
-                if let Some(old) = routes[ti].take() {
-                    rip_up_route(grid, &old);
-                }
-            }
-            for (ti, orig) in saved_routes {
-                stamp_route(grid, &orig);
-                routes[ti] = Some(orig);
-            }
             eprintln!(
                 "[rroute-buspack] rolled back {} lanes on {} ({:?})",
                 bundle_tis.len(),
@@ -3503,6 +4012,18 @@ pub fn solve_board(
     }
 
     if converged {
+        minimize_vias_post_converge(
+            board,
+            grid,
+            plan,
+            &mut scratch,
+            tasks,
+            &params,
+            &mut routes,
+            &locked_diff_nets,
+            &diff_pair_partners,
+            static_fast_ref,
+        );
         let t_bp = Instant::now();
         pack_parallel_bundles(
             board,
@@ -3564,4 +4085,22 @@ pub fn solve_board(
     };
 
     (routes.into_iter().flatten().collect(), stuck_report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::count_short_via_hops;
+
+    #[test]
+    fn test_count_short_via_hops() {
+        // RES = 0.05 mm: 20 cells = 1.00 mm, 61 cells = 3.05 mm
+        let vias = vec![(0, 0), (20, 0), (0, 61)];
+        assert_eq!(count_short_via_hops(&vias, 3.0), 1);
+        assert_eq!(count_short_via_hops(&vias, 1.0), 1);
+        assert_eq!(count_short_via_hops(&vias, 0.99), 0);
+        // 30-40-50 triangle: (0,0), (30,0)=1.5mm, (0,40)=2.0mm, hyp=2.5mm -> all 3 pairs <= 3.0mm
+        let tri = vec![(0, 0), (30, 0), (0, 40)];
+        assert_eq!(count_short_via_hops(&tri, 3.0), 3);
+        assert_eq!(count_short_via_hops(&tri, 2.0), 2);
+    }
 }

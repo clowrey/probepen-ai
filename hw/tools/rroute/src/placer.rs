@@ -18,7 +18,7 @@ use crate::json::{parse_json, Json};
 use crate::kicad_pcb::{
     apply_footprint_poses_and_swaps_to_board, parse_footprints_from_kicad_pcb, FootprintInfo,
 };
-use crate::model::{BoardModel, NetRole, Seg, LAYER_F, LAYER_IN1};
+use crate::model::{BoardModel, NetRole, Seg, LAYER_B, LAYER_F, LAYER_IN1};
 use crate::plan::RoutingPlan;
 use crate::polygons;
 use crate::rubberband;
@@ -488,7 +488,7 @@ impl PlacerContext {
     pub fn new(
         board: BoardModel,
         fps: Vec<FootprintInfo>,
-        cfg: PlaceConfig,
+        mut cfg: PlaceConfig,
         extra_fcu_segs: &[Seg],
         extra_fcu_arcs: &[crate::model::ArcSeg],
     ) -> Self {
@@ -885,7 +885,69 @@ impl PlacerContext {
             }
         }
 
-        // Auto-extract F.Cu barriers: no_tracks rule areas + locked large IC inner cores
+        // Auto power-rail / test-pad affinity for movable footprints with zero active signal nets
+        let existing_maxd_refs: HashSet<String> = cfg
+            .max_dist_constraints
+            .iter()
+            .map(|m| m.ref_name.clone())
+            .collect();
+        let locked_indices: Vec<usize> = (0..n_fps).filter(|&fi| !is_movable[fi]).collect();
+        let mut auto_maxd: Vec<MaxDistConstraint> = Vec::new();
+        for &fi in &movable_indices {
+            let fp = &fps[fi];
+            if !fp_nets[fi].is_empty() || existing_maxd_refs.contains(&fp.ref_name) {
+                continue;
+            }
+            let non_gnd_nets: Vec<&str> = fp
+                .pads
+                .iter()
+                .filter(|p| {
+                    !p.is_npth
+                        && !p.net_name.is_empty()
+                        && !p.net_name.starts_with("unconnected-")
+                        && !matches!(p.net_name.as_str(), "GND" | "AGND")
+                })
+                .map(|p| p.net_name.as_str())
+                .collect();
+            let mut best_anchor: Option<(usize, f64)> = None;
+            if !non_gnd_nets.is_empty() {
+                for &li in &locked_indices {
+                    let shares = fps[li]
+                        .pads
+                        .iter()
+                        .any(|p| non_gnd_nets.contains(&p.net_name.as_str()));
+                    if shares {
+                        let d = dist(fp.pos, fps[li].pos);
+                        if best_anchor.map_or(true, |(_, bd)| d < bd) {
+                            best_anchor = Some((li, d));
+                        }
+                    }
+                }
+            }
+            if best_anchor.is_none() {
+                for &li in &locked_indices {
+                    if fp_ground_domain[fi] != GroundDomain::Neutral
+                        && fp_ground_domain[li] != fp_ground_domain[fi]
+                    {
+                        continue;
+                    }
+                    let d = dist(fp.pos, fps[li].pos);
+                    if best_anchor.map_or(true, |(_, bd)| d < bd) {
+                        best_anchor = Some((li, d));
+                    }
+                }
+            }
+            if let Some((li, _)) = best_anchor {
+                auto_maxd.push(MaxDistConstraint {
+                    ref_name: fp.ref_name.clone(),
+                    anchor_ref: fps[li].ref_name.clone(),
+                    max_mm: 7.0,
+                    weight: 10.0,
+                });
+            }
+        }
+
+        // Auto-extract F.Cu barriers: no_tracks rule areas + locked large IC inner cores + dense B.Cu connectors
         let mut barriers = Vec::new();
         let mut area_exempt = Vec::new();
         for name in ["GND", "AGND", "+3V3_DIG", "+1V1_CORE"] {
@@ -923,11 +985,27 @@ impl PlacerContext {
                     y0: bb.y0 + sy,
                     x1: bb.x1 - sx,
                     y1: bb.y1 - sy,
-                    penalty: 12.0,
+                    penalty: 22.0,
+                    exempt_net_ids: Vec::new(),
+                });
+            }
+            if !is_movable[fi] && fp.side == LAYER_B && fp.pads.len() >= 10 {
+                let bb = fp.rotated_courtyard_bbox(fp.pos, fp.rot_deg);
+                let sx = (bb.x1 - bb.x0) * 0.10;
+                let sy = (bb.y1 - bb.y0) * 0.10;
+                barriers.push(BarrierRect {
+                    x0: bb.x0 + sx,
+                    y0: bb.y0 + sy,
+                    x1: bb.x1 - sx,
+                    y1: bb.y1 - sy,
+                    penalty: 10.0,
                     exempt_net_ids: Vec::new(),
                 });
             }
         }
+
+        drop((locked_set, explicit_mov, rail_map, reg_box_map));
+        cfg.max_dist_constraints.extend(auto_maxd);
 
         Self {
             board,
@@ -2440,6 +2518,37 @@ impl PlacerContext {
                 GroundDomain::NeedsAgnd => 1u8,
                 GroundDomain::NeedsGnd => 2u8,
             };
+            // Rank up to 4 movable same-side small-package neighbors sharing active nets
+            let mut adj_counts: HashMap<usize, usize> = HashMap::new();
+            if self.is_movable[fi] && self.rails[fi].is_none() {
+                for &ni in &self.fp_nets[fi] {
+                    for p in &self.active_nets[ni].pins {
+                        let fj = p.fp_idx;
+                        if fj != fi
+                            && self.is_movable[fj]
+                            && self.rails[fj].is_none()
+                            && self.fps[fj].side == fp.side
+                            && self.fps[fj].pads.len() <= 5
+                        {
+                            *adj_counts.entry(fj).or_insert(0) += 1;
+                        }
+                    }
+                }
+            }
+            let mut adj_ranked: Vec<(usize, f64, usize)> = adj_counts
+                .into_iter()
+                .map(|(fj, cnt)| (cnt, dist(fp.pos, self.fps[fj].pos), fj))
+                .collect();
+            adj_ranked.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| a.1.total_cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+            let mut adj_fp = [-1i16; 4];
+            for (k, &(_, _, fj)) in adj_ranked.iter().take(4).enumerate() {
+                adj_fp[k] = fj as i16;
+            }
+
             gpu_fps.push(GpuPlacerFp {
                 cr_x0: fp.courtyard_local.x0 as f32,
                 cr_y0: fp.courtyard_local.y0 as f32,
@@ -2470,6 +2579,7 @@ impl PlacerContext {
                 has_region_box: has_rb,
                 _p0: 0,
                 _p1: 0,
+                adj_fp,
             });
         }
 

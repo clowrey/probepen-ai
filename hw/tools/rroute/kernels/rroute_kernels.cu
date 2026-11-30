@@ -1708,6 +1708,7 @@ struct GpuPlacerFp {
     uint8_t has_region_box;
     uint8_t _p0;
     uint8_t _p1;
+    int16_t adj_fp[4];
 };
 
 struct GpuPlacerPad {
@@ -2030,7 +2031,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
 
                 if (pr.n_mov == 0u && pr.n_doms > 0u) {
                     sh_do_swap = 1u;
-                } else if (pr.n_doms > 0u && roll >= 0.40f && roll < 0.60f) {
+                } else if (pr.n_doms > 0u && roll >= 0.40f && roll < 0.55f) {
                     sh_do_swap = 1u;
                 }
 
@@ -2086,7 +2087,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                             sh_old_x[0] = sh_px[fi]; sh_old_y[0] = sh_py[fi]; sh_old_r[0] = sh_prot[fi];
                             sh_px[fi] = nx; sh_py[fi] = ny;
                         }
-                    } else if (roll < 0.78f) {
+                    } else if (roll < 0.73f) {
                         uint32_t mi = pt_rand_u(&rng, pr.n_mov);
                         uint32_t fi = mov_indices[mi];
                         const GpuPlacerFp& fp = fps[fi];
@@ -2110,7 +2111,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                             sh_old_x[0] = sh_px[fi]; sh_old_y[0] = sh_py[fi]; sh_old_r[0] = sh_prot[fi];
                             sh_px[fi] = nx; sh_py[fi] = ny; sh_prot[fi] = nr;
                         }
-                    } else if (roll < 0.90f && pr.n_mov >= 2u) {
+                    } else if (roll < 0.85f && pr.n_mov >= 2u) {
                         uint32_t ma = pt_rand_u(&rng, pr.n_mov);
                         uint32_t mb = pt_rand_u(&rng, pr.n_mov);
                         uint32_t ia = mov_indices[ma];
@@ -2129,18 +2130,35 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                     } else {
                         uint32_t mi = pt_rand_u(&rng, pr.n_mov);
                         uint32_t fi = mov_indices[mi];
-                        float dx = pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * 1.2f);
-                        float dy = pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * 1.2f);
+                        float cl_r = fminf(2.0f, fmaxf(0.4f, move_r));
+                        float dx = pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * cl_r);
+                        float dy = pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * cl_r);
                         if (fps[fi].rail_axis >= 0 || (fabsf(dx) < 1e-4f && fabsf(dy) < 1e-4f)) {
                             sh_skip_step = 1u;
                         } else {
                             uint32_t cnt = 1u;
                             sh_mv_fi[0] = fi;
-                            uint8_t nc = mov_cluster_cnt[mi];
-                            for (uint8_t k = 0u; k < nc && cnt < 4u; ++k) {
-                                int32_t nfi = mov_cluster_nb[mi * 4u + k];
-                                if (nfi >= 0 && fps[nfi].rail_axis < 0) {
+                            const uint8_t side0 = fps[fi].side;
+                            for (int k = 0; k < 4 && cnt < 4u; ++k) {
+                                int32_t nfi = (int32_t)fps[fi].adj_fp[k];
+                                if (nfi >= 0
+                                    && fps[nfi].is_movable
+                                    && fps[nfi].side == side0
+                                    && fps[nfi].rail_axis < 0
+                                    && hypotf(sh_px[nfi] - sh_px[fi], sh_py[nfi] - sh_py[fi]) <= 6.5f) {
                                     sh_mv_fi[cnt++] = (uint32_t)nfi;
+                                }
+                            }
+                            if (cnt == 1u) {
+                                uint8_t nc = mov_cluster_cnt[mi];
+                                for (uint8_t k = 0u; k < nc && cnt < 4u; ++k) {
+                                    int32_t nfi = mov_cluster_nb[mi * 4u + k];
+                                    if (nfi >= 0
+                                        && fps[nfi].side == side0
+                                        && fps[nfi].rail_axis < 0
+                                        && hypotf(sh_px[nfi] - sh_px[fi], sh_py[nfi] - sh_py[fi]) <= 6.5f) {
+                                        sh_mv_fi[cnt++] = (uint32_t)nfi;
+                                    }
                                 }
                             }
                             sh_mv_cnt = cnt;

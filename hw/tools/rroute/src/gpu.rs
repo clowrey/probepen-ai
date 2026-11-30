@@ -325,6 +325,7 @@ pub struct GpuPlacerFp {
     pub has_region_box: u8,
     pub _p0: u8,
     pub _p1: u8,
+    pub adj_fp: [i16; 4],
 }
 
 unsafe impl DeviceRepr for GpuPlacerFp {}

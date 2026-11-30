@@ -110,7 +110,12 @@
     { "ref": "R21",  "anchor_ref": "U1",  "max_mm": 8.0,  "weight": 14.0 },
     { "ref": "D6",   "anchor_ref": "R21", "max_mm": 6.0,  "weight": 14.0 },
     { "ref": "C41",  "anchor_ref": "R24", "max_mm": 5.0,  "weight": 16.0 },
-    { "ref": "C41B", "anchor_ref": "R24B","max_mm": 5.0,  "weight": 16.0 }
+    { "ref": "C41B", "anchor_ref": "R24B","max_mm": 5.0,  "weight": 16.0 },
+    { "ref": "TP_1V1",  "anchor_ref": "U1", "max_mm": 9.0, "weight": 18.0 },
+    { "ref": "TP_BOOT", "anchor_ref": "R21","max_mm": 6.0, "weight": 14.0 },
+    { "ref": "TP_3V3D", "anchor_ref": "U9", "max_mm": 7.5, "weight": 12.0 },
+    { "ref": "TP_5V",   "anchor_ref": "F1", "max_mm": 8.5, "weight": 12.0 },
+    { "ref": "TP_GND2", "anchor_ref": "U9", "max_mm": 8.0, "weight": 10.0 }
   ],
   "pin_swap_domains": [
     {
@@ -136,7 +141,7 @@
   "hole_margin_mm": 0.45,
   "diff_clearance_mm": 0.32,
   "num_starts": 256,
-  "sa_steps": 100000,
-  "route_top_k": 6,
-  "seed": 42
+  "sa_steps": 150000,
+  "route_top_k": 8,
+  "seed": 103
 }
