@@ -51,6 +51,7 @@ struct PairEnv<'a> {
     clear_env: ClearEnv<'a>,
     obs_segs: Vec<Option<Seg>>,
     obs_grid: [SpatialGrid; 4],
+    obs_circles: Vec<(usize, Pt, f64)>,
 }
 
 impl<'a> PairEnv<'a> {
@@ -73,7 +74,12 @@ impl<'a> PairEnv<'a> {
             clear_env,
             obs_segs,
             obs_grid,
+            obs_circles: Vec::new(),
         }
+    }
+
+    fn add_obs_circle(&mut self, net_id: usize, center: Pt, min_edge_dist: f64) {
+        self.obs_circles.push((net_id, center, min_edge_dist));
     }
 
     fn add_obs_seg(&mut self, s: &Seg) {
@@ -96,13 +102,18 @@ impl<'a> PairEnv<'a> {
     }
 
     fn seg_clear(&self, net_id: usize, a: Pt, b: Pt, w: f64) -> bool {
+        let hw = w * 0.5;
+        for &(cid_net, cpt, min_edge_dist) in &self.obs_circles {
+            if cid_net != net_id && seg_seg_dist(a, b, cpt, cpt) < min_edge_dist + hw {
+                return false;
+            }
+        }
         if !self
             .clear_env
             .seg_clear(net_id, LAYER_F, a, b, w, &self.obs_segs, &self.obs_grid)
         {
             return false;
         }
-        let hw = w * 0.5;
         let len = dist(a, b);
         let steps = (len / 0.04).ceil().max(1.0) as usize;
         for k in 0..=steps {
@@ -275,6 +286,10 @@ fn astar_coupled_centerline(
         ((dx as f64) * dir.0 + (dy as f64) * dir.1) >= 0.45 * dl * step_l
     };
 
+    if !(0..8).any(|d| dir_aligned(d, goal_dir) && cell_clear(tx, ty, d)) {
+        return None;
+    }
+
     let mut heap = BinaryHeap::new();
     for d in 0..8 {
         if dir_aligned(d, start_dir) && cell_clear(sx, sy, d) {
@@ -302,7 +317,7 @@ fn astar_coupled_centerline(
             break;
         }
         exp += 1;
-        if exp > 400_000 {
+        if exp > 60_000 {
             break;
         }
 
@@ -1217,11 +1232,29 @@ fn route_coupled_leg(
             };
             let tight_interior = tighten_coupled_centerline(env, dp_net, dm_net, &raw_cl, w, hp);
             let mut full_cl = vec![r4p(g)];
+            let first_next = tight_interior
+                .iter()
+                .find(|&&p| {
+                    let fg = (p.x - g.x) * gx_u + (p.y - g.y) * gy_u;
+                    let fs = (sp.x - p.x) * sx_u + (sp.y - p.y) * sy_u;
+                    fg >= 0.36 && fs >= 0.16
+                })
+                .copied();
+            let preserve_gather_tangent = if let Some(p1) = first_next {
+                let (ux, uy) = unit_dir(g, p1);
+                ux * gx_u + uy * gy_u < 0.965
+            } else {
+                false
+            };
+            if preserve_gather_tangent {
+                full_cl.push(g_pin);
+            }
+            let min_fg = if preserve_gather_tangent { 0.36 } else { 0.16 };
             for &p in &tight_interior {
                 // Keep points that advance strictly forward from g and stop strictly before sp
                 let fg = (p.x - g.x) * gx_u + (p.y - g.y) * gy_u;
                 let fs = (sp.x - p.x) * sx_u + (sp.y - p.y) * sy_u;
-                if fg >= 0.16 && fs >= 0.16 {
+                if fg >= min_fg && fs >= 0.16 {
                     full_cl.push(r4p(p));
                 }
             }
@@ -1745,11 +1778,16 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                 ]
             };
             let d1_y = 0.5 * (d1_1.center.y + d1_3.center.y);
-            let split_2a = [
-                Pt::new(d1_1.center.x - 1.66, d1_y),
-                Pt::new(d1_1.center.x - 1.86, d1_y),
-                Pt::new(d1_1.center.x - 1.46, d1_y),
-            ];
+            // Protect a GND via escape pocket directly left of D1.2 so USB_CONN_DP/DM
+            // splits early enough for D1.2 to drop a GND via on F.Cu cleanly.
+            if let Some(d1_2) = board.pads.iter().find(|p| p.ref_name == "D1" && p.pad_num == "2") {
+                env.add_obs_circle(d1_2.net_id, Pt::new(d1_2.center.x - 1.05, d1_2.center.y), 0.41);
+            }
+            let split_2a_candidates = [-2.50f64, -2.75, -3.00, -2.25, -2.00, -1.75];
+            let split_2a: Vec<Pt> = split_2a_candidates
+                .iter()
+                .map(|&dx| Pt::new(d1_1.center.x + dx, d1_y))
+                .collect();
             let leg2a_pad_dir = if r_vert2 { (0.0, -1.0) } else { (1.0, 0.0) };
             let leg2a_stem_dp = if r_vert2 {
                 Pt::new(r12_1.center.x, r12_1.center.y - 0.35)
@@ -1768,7 +1806,7 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                 &[(0.35, -0.94), (0.50, -0.866), (1.0, -0.6)]
             };
             let mut leg2a: Option<(Vec<Seg>, Vec<ArcSeg>, Vec<Seg>, Vec<ArcSeg>)> = None;
-            'leg2a_direct: for &sp_len in &[0.75f64, 0.55, 0.35] {
+            'leg2a_direct: for &sp_len in &[0.35f64, 0.55, 0.75, 1.00] {
                 for &gdir in gather_dirs_2a {
                     if let Some(res) = route_coupled_leg(
                         &mut env,
@@ -1933,10 +1971,11 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
             // eliminating any GND-via pocket, then coupled past H2 and G¹ S-curve bi-arcs into J1.B6/A7.
             let gx_2b = d1_1.center.x + 0.965;
             let gather_2b = [
+                Pt::new(gx_2b, d1_y + 1.55),
+                Pt::new(gx_2b, d1_y + 1.40),
                 Pt::new(gx_2b, d1_y + 1.75),
                 Pt::new(gx_2b, d1_y + 1.90),
                 Pt::new(gx_2b, d1_y + 2.05),
-                Pt::new(gx_2b, d1_y + 1.55),
                 Pt::new(gx_2b, d1_y + 2.20),
             ];
             let split_2b = [
@@ -1946,35 +1985,38 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                 Pt::new(j1_b6.center.x - 1.205, -0.50),
             ];
             let mut leg2b = None;
-            for &sp_len in &[0.75f64, 0.55, 0.22] {
-                if let Some(res) = route_coupled_leg(
-                    &mut env,
-                    cdp_id,
-                    cdm_id,
-                    w,
-                    hp,
-                    d1_1.center,
-                    d1_3.center,
-                    Some(Pt::new(d1_1.center.x + 0.49, d1_1.center.y)),
-                    None,
-                    (1.0, 0.0),
-                    &gather_2b,
-                    (0.0, 1.0),
-                    &split_2b,
-                    (1.0, 0.0),
-                    j1_b6.center,
-                    j1_a7.center,
-                    Some(Pt::new(j1_b6.center.x - 0.755, j1_b6.center.y)),
-                    Some(Pt::new(j1_a7.center.x - 0.755, j1_a7.center.y)),
-                    (1.0, 0.0),
-                    sp_len,
-                    true,
-                ) {
-                    leg2b = Some(res);
-                    break;
+            'leg2b_search: for &gdir_2b in &[(0.0f64, 1.0), (0.6, 0.8), (0.707, 0.707)] {
+                for &sp_len in &[0.75f64, 0.55, 0.22] {
+                    if let Some(res) = route_coupled_leg(
+                        &mut env,
+                        cdp_id,
+                        cdm_id,
+                        w,
+                        hp,
+                        d1_1.center,
+                        d1_3.center,
+                        Some(Pt::new(d1_1.center.x + 0.49, d1_1.center.y)),
+                        None,
+                        (1.0, 0.0),
+                        &gather_2b,
+                        gdir_2b,
+                        &split_2b,
+                        (1.0, 0.0),
+                        j1_b6.center,
+                        j1_a7.center,
+                        Some(Pt::new(j1_b6.center.x - 0.755, j1_b6.center.y)),
+                        Some(Pt::new(j1_a7.center.x - 0.755, j1_a7.center.y)),
+                        (1.0, 0.0),
+                        sp_len,
+                        true,
+                    ) {
+                        leg2b = Some(res);
+                        break 'leg2b_search;
+                    }
                 }
             }
 
+            let (ok_leg2a, ok_leg2b, ok_bridges) = (leg2a.is_some(), leg2b.is_some(), bridges.is_some());
             if let (
                 Some((mut s_dp, mut a_dp, mut s_dm, mut a_dm)),
                 Some((s2_dp, a2_dp, s2_dm, a2_dm)),
@@ -2009,7 +2051,10 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                 routes_by_net.insert(cdp_id, (s_dp, a_dp));
                 routes_by_net.insert(cdm_id, (s_dm, a_dm));
             } else {
-                eprintln!("[rroute-diff] WARN: USB_CONN_DP/DM coupled legs failed, fallback to standard solver");
+                eprintln!(
+                    "[rroute-diff] WARN: USB_CONN_DP/DM coupled legs failed (d1_y={:.2}, leg2a={}, leg2b={}, bridges={}), fallback to standard solver",
+                    d1_y, ok_leg2a, ok_leg2b, ok_bridges
+                );
             }
         }
     }
@@ -2041,5 +2086,72 @@ mod tests {
                 .map(|&id| board.net_name(id))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn test_usb_diff_pairs_d1_positions_and_gnd_escape() {
+        let pcb_path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../probepen_ai.kicad_pcb"));
+        let base = BoardModel::load_auto(pcb_path).expect("load kicad_pcb");
+        let grid = RoutingGrid::build(&base);
+        let base_d1_y = base
+            .pads
+            .iter()
+            .find(|p| p.ref_name == "D1" && p.pad_num == "2")
+            .expect("D1.2 pad")
+            .center
+            .y;
+        let cdp_id = *base.net_by_name.get("USB_CONN_DP").expect("USB_CONN_DP");
+        let cdm_id = *base.net_by_name.get("USB_CONN_DM").expect("USB_CONN_DM");
+
+        for &dy in &[0.0f64, 0.15, 0.30] {
+            let target_y = base_d1_y + dy;
+            let mut board = base.clone();
+            for p in &mut board.pads {
+                if p.ref_name == "D1" {
+                    p.center.y += dy;
+                    p.bbox.y0 += dy;
+                    p.bbox.y1 += dy;
+                }
+            }
+            board.pad_grid = [
+                SpatialGrid::new(1.0),
+                SpatialGrid::new(1.0),
+                SpatialGrid::new(1.0),
+                SpatialGrid::new(1.0),
+            ];
+            for (idx, p) in board.pads.iter().enumerate() {
+                if p.layer < 4 {
+                    board.pad_grid[p.layer].insert(idx, p.bbox);
+                }
+            }
+            let res = route_usb_diff_pairs(&board, &grid);
+            assert_eq!(
+                res.routes_by_net.len(),
+                4,
+                "failed pre-routing all 4 USB nets for D1 y={target_y}"
+            );
+            let d1_2 = board
+                .pads
+                .iter()
+                .find(|p| p.ref_name == "D1" && p.pad_num == "2")
+                .expect("D1.2");
+            let pocket = Pt::new(d1_2.center.x - 1.05, d1_2.center.y);
+            let mut min_d = f64::INFINITY;
+            for &nid in &[cdp_id, cdm_id] {
+                let (segs, arcs) = res.routes_by_net.get(&nid).expect("USB_CONN route");
+                for s in segs {
+                    min_d = min_d.min(seg_seg_dist(s.a, s.b, pocket, pocket));
+                }
+                for a in arcs {
+                    for cw in a.to_chords(0.06).windows(2) {
+                        min_d = min_d.min(seg_seg_dist(cw[0], cw[1], pocket, pocket));
+                    }
+                }
+            }
+            assert!(
+                min_d >= 0.50,
+                "D1 y={target_y}: GND escape pocket clearance min_d={min_d:.3}mm < 0.50mm"
+            );
+        }
     }
 }

@@ -299,6 +299,15 @@ pub struct GpuPlacerParams {
     pub pseg_y0: f32,
     pub pseg_x1: f32,
     pub pseg_y1: f32,
+    pub n_sym_pairs: u32,
+    pub n_axial: u32,
+    pub n_inline: u32,
+    pub n_dyn_corridors: u32,
+    pub edge_comfort_ic: f32,
+    pub edge_comfort_passive: f32,
+    pub edge_comfort_weight: f32,
+    pub hole_comfort: f32,
+    pub hole_comfort_weight: f32,
 }
 
 unsafe impl DeviceRepr for GpuPlacerParams {}
@@ -337,6 +346,9 @@ pub struct GpuPlacerFp {
     pub _p0: u8,
     pub _p1: u8,
     pub adj_fp: [i16; 4],
+    pub sym_axis_y: f32,
+    pub sym_partner: i32,
+    pub sym_rot_map: [u8; 4],
 }
 
 unsafe impl DeviceRepr for GpuPlacerFp {}
@@ -477,6 +489,72 @@ pub struct GpuPlacerMaxDist {
 unsafe impl DeviceRepr for GpuPlacerMaxDist {}
 unsafe impl ValidAsZeroBits for GpuPlacerMaxDist {}
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPlacerSymPair {
+    pub fp_a: u32,
+    pub fp_b: u32,
+    pub axis_y: f32,
+    pub weight: f32,
+    pub is_2pin_a: u32,
+}
+
+unsafe impl DeviceRepr for GpuPlacerSymPair {}
+unsafe impl ValidAsZeroBits for GpuPlacerSymPair {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPlacerAxial {
+    pub fp_passive: u32,
+    pub fp_ic: u32,
+    pub p_lx: f32,
+    pub p_ly: f32,
+    pub opp_lx: f32,
+    pub opp_ly: f32,
+    pub ic_lx: f32,
+    pub ic_ly: f32,
+    pub lnx: f32,
+    pub lny: f32,
+    pub max_range_mm: f32,
+    pub weight: f32,
+}
+
+unsafe impl DeviceRepr for GpuPlacerAxial {}
+unsafe impl ValidAsZeroBits for GpuPlacerAxial {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPlacerInline {
+    pub fp_res: u32,
+    pub fp_src: u32,
+    pub fp_dst: u32,
+    pub weight: f32,
+    pub src_lx: f32,
+    pub src_ly: f32,
+    pub dst_lx: f32,
+    pub dst_ly: f32,
+}
+
+unsafe impl DeviceRepr for GpuPlacerInline {}
+unsafe impl ValidAsZeroBits for GpuPlacerInline {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPlacerDynCorridor {
+    pub fp_mid: u32,
+    pub net_a: i32,
+    pub net_b: i32,
+    pub sx: f32,
+    pub sy: f32,
+    pub tx: f32,
+    pub ty: f32,
+    pub half_clear: f32,
+    pub weight: f32,
+}
+
+unsafe impl DeviceRepr for GpuPlacerDynCorridor {}
+unsafe impl ValidAsZeroBits for GpuPlacerDynCorridor {}
+
 pub struct GpuPlacerInput {
     pub params: GpuPlacerParams,
     pub fps: Vec<GpuPlacerFp>,
@@ -494,6 +572,10 @@ pub struct GpuPlacerInput {
     pub pre_segs: Vec<GpuPlacerPreSeg>,
     pub barriers: Vec<GpuPlacerBarrier>,
     pub max_dists: Vec<GpuPlacerMaxDist>,
+    pub sym_pairs: Vec<GpuPlacerSymPair>,
+    pub axial_rules: Vec<GpuPlacerAxial>,
+    pub inline_rules: Vec<GpuPlacerInline>,
+    pub dyn_corridors: Vec<GpuPlacerDynCorridor>,
     pub edge_sdf: Vec<f32>,
     pub agnd_sdf: Vec<f32>,
     pub keepout_mask: Vec<u8>,
@@ -2358,6 +2440,7 @@ impl GpuEngine {
     pub fn run_placer_pt_sa(
         &self,
         inp: &GpuPlacerInput,
+        mut on_snapshot: Option<&mut dyn FnMut(u32, u32, &[f32], &[f32], &[u8], f32)>,
     ) -> Result<(Vec<GpuPlacerReplicaOut>, usize, usize), String> {
         let s = &self.stream;
         let non_empty = |v: &[u32]| if v.is_empty() { vec![0u32] } else { v.to_vec() };
@@ -2385,6 +2468,10 @@ impl GpuEngine {
         let d_psegs = s.clone_htod(&non_empty_t(&inp.pre_segs)).map_err(|e| format!("{:?}", e))?;
         let d_barriers = s.clone_htod(&non_empty_t(&inp.barriers)).map_err(|e| format!("{:?}", e))?;
         let d_maxd = s.clone_htod(&non_empty_t(&inp.max_dists)).map_err(|e| format!("{:?}", e))?;
+        let d_sym = s.clone_htod(&non_empty_t(&inp.sym_pairs)).map_err(|e| format!("{:?}", e))?;
+        let d_axial = s.clone_htod(&non_empty_t(&inp.axial_rules)).map_err(|e| format!("{:?}", e))?;
+        let d_inline = s.clone_htod(&non_empty_t(&inp.inline_rules)).map_err(|e| format!("{:?}", e))?;
+        let d_dyn = s.clone_htod(&non_empty_t(&inp.dyn_corridors)).map_err(|e| format!("{:?}", e))?;
         let d_edge_sdf = s.clone_htod(&non_empty_f32(&inp.edge_sdf)).map_err(|e| format!("{:?}", e))?;
         let d_agnd_sdf = s.clone_htod(&non_empty_f32(&inp.agnd_sdf)).map_err(|e| format!("{:?}", e))?;
         let d_ko = s.clone_htod(&non_empty_u8(&inp.keepout_mask)).map_err(|e| format!("{:?}", e))?;
@@ -2445,7 +2532,13 @@ impl GpuEngine {
         };
 
         let n_epochs = inp.params.total_epochs.max(1);
+        let steps_per_epoch = inp.params.steps_per_epoch;
+        let n_fps_snap = inp.params.n_fps as usize;
+        let mut t_last_snap = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        let mut max_ep_ms = 0.0f64;
+        let mut warned_slow = false;
         for epoch in 0..n_epochs {
+            let t_ep = std::time::Instant::now();
             let mut pr = inp.params;
             pr.epoch_id = epoch;
             let soft_ep = pr.soft_epochs.min(n_epochs);
@@ -2479,6 +2572,10 @@ impl GpuEngine {
                     .arg(&d_psegs)
                     .arg(&d_barriers)
                     .arg(&d_maxd)
+                    .arg(&d_sym)
+                    .arg(&d_axial)
+                    .arg(&d_inline)
+                    .arg(&d_dyn)
                     .arg(&d_edge_sdf)
                     .arg(&d_agnd_sdf)
                     .arg(&d_ko)
@@ -2495,12 +2592,30 @@ impl GpuEngine {
                     .arg(&d_temps)
                     .arg(&mut d_rng)
                     .launch(cfg)
-                    .map_err(|e| format!("placer_pt_sa_epoch: {:?}", e))?;
+                    .map_err(|e| {
+                        let ms = t_ep.elapsed().as_secs_f64() * 1000.0;
+                        format!(
+                            "placer_pt_sa_epoch launch failed at epoch {epoch}/{n_epochs} (steps={steps_per_epoch}, {ms:.0}ms): {:?}",
+                            e
+                        )
+                    })?;
             }
 
             if epoch + 1 < n_epochs && n_rep >= 2 {
-                s.memcpy_dtoh(&d_cur_cost, &mut h_cur_cost).map_err(|e| format!("{:?}", e))?;
-                s.synchronize().map_err(|e| format!("{:?}", e))?;
+                s.memcpy_dtoh(&d_cur_cost, &mut h_cur_cost).map_err(|e| {
+                    let ms = t_ep.elapsed().as_secs_f64() * 1000.0;
+                    format!(
+                        "placer_pt_sa_epoch dtoh failed at epoch {epoch}/{n_epochs} (steps={steps_per_epoch}, {ms:.0}ms): {:?}",
+                        e
+                    )
+                })?;
+                s.synchronize().map_err(|e| {
+                    let ms = t_ep.elapsed().as_secs_f64() * 1000.0;
+                    format!(
+                        "placer_pt_sa_epoch sync failed at epoch {epoch}/{n_epochs} (steps={steps_per_epoch}, {ms:.0}ms): {:?}",
+                        e
+                    )
+                })?;
                 for isl in 0..n_islands {
                     let i0 = isl * island_sz;
                     let i1 = if isl + 1 == n_islands { n_rep } else { i0 + island_sz };
@@ -2523,9 +2638,56 @@ impl GpuEngine {
                         k += 2;
                     }
                 }
-                s.memcpy_htod(&rep_temps, &mut d_temps).map_err(|e| format!("{:?}", e))?;
+                s.memcpy_htod(&rep_temps, &mut d_temps).map_err(|e| {
+                    let ms = t_ep.elapsed().as_secs_f64() * 1000.0;
+                    format!(
+                        "placer_pt_sa_epoch htod failed at epoch {epoch}/{n_epochs} (steps={steps_per_epoch}, {ms:.0}ms): {:?}",
+                        e
+                    )
+                })?;
+                if let Some(cb) = on_snapshot.as_deref_mut() {
+                    if t_last_snap.elapsed() >= std::time::Duration::from_millis(500) {
+                        let (best_rid, best_c) = h_cur_cost
+                            .iter()
+                            .enumerate()
+                            .min_by(|a, b| a.1.total_cmp(b.1))
+                            .map(|(i, &c)| (i, c))
+                            .unwrap_or((0, 0.0));
+                        let f0 = best_rid * PT_MAX_FP;
+                        let f1 = f0 + n_fps_snap;
+                        if let (Ok(spx), Ok(spy), Ok(srot)) = (
+                            s.clone_dtoh(&d_rep_px.slice(f0..f1)),
+                            s.clone_dtoh(&d_rep_py.slice(f0..f1)),
+                            s.clone_dtoh(&d_rep_prot.slice(f0..f1)),
+                        ) {
+                            cb(epoch + 1, n_epochs, &spx, &spy, &srot, best_c);
+                        }
+                        t_last_snap = std::time::Instant::now();
+                    }
+                }
+            } else {
+                s.synchronize().map_err(|e| {
+                    let ms = t_ep.elapsed().as_secs_f64() * 1000.0;
+                    format!(
+                        "placer_pt_sa_epoch final sync failed at epoch {epoch}/{n_epochs} (steps={steps_per_epoch}, {ms:.0}ms): {:?}",
+                        e
+                    )
+                })?;
+            }
+            let ep_ms = t_ep.elapsed().as_secs_f64() * 1000.0;
+            if ep_ms > max_ep_ms {
+                max_ep_ms = ep_ms;
+            }
+            if !warned_slow && ep_ms > 800.0 {
+                eprintln!(
+                    "[rroute-gpu] warning: slow PT-SA epoch {epoch}/{n_epochs} took {ep_ms:.0}ms (steps={steps_per_epoch}, replicas={n_rep}); risking WDDM 2s TDR"
+                );
+                warned_slow = true;
             }
         }
+        eprintln!(
+            "[rroute-gpu] PT-SA completed {n_epochs} epochs ({steps_per_epoch} steps/ep, max_ep={max_ep_ms:.0}ms)"
+        );
 
         let mut out_px = vec![0.0f32; n_rep * PT_MAX_FP];
         let mut out_py = vec![0.0f32; n_rep * PT_MAX_FP];

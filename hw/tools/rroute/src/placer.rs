@@ -9,9 +9,10 @@ use crate::diffpair;
 use crate::drc;
 use crate::geom::{dist, in_poly, pt_poly_signed_dist, pt_seg_dist, seg_cross, seg_seg_dist, BBox, Pt};
 use crate::gpu::{
-    GpuEngine, GpuPlacerBarrier, GpuPlacerDomain, GpuPlacerFp, GpuPlacerHole, GpuPlacerInput,
-    GpuPlacerMaxDist, GpuPlacerNet, GpuPlacerPad, GpuPlacerParams, GpuPlacerPin, GpuPlacerPreSeg,
-    GpuPlacerSwapSlot, PT_MAX_FP, PT_MAX_NETS, PT_MAX_SWAPS,
+    GpuEngine, GpuPlacerAxial, GpuPlacerBarrier, GpuPlacerDomain, GpuPlacerDynCorridor, GpuPlacerFp,
+    GpuPlacerHole, GpuPlacerInline, GpuPlacerInput, GpuPlacerMaxDist, GpuPlacerNet, GpuPlacerPad,
+    GpuPlacerParams, GpuPlacerPin, GpuPlacerPreSeg, GpuPlacerSwapSlot, GpuPlacerSymPair, PT_MAX_FP,
+    PT_MAX_NETS, PT_MAX_SWAPS,
 };
 use crate::grid::RoutingGrid;
 use crate::json::{parse_json, Json};
@@ -66,6 +67,15 @@ pub struct RegionBoxConstraint {
     pub refs: Vec<String>,
     pub x_range: [f64; 2],
     pub y_range: [f64; 2],
+    pub allowed_rots: Vec<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SymmetryPair {
+    pub ref_a: String,
+    pub ref_b: String,
+    pub axis_y: f64,
+    pub weight: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -78,12 +88,24 @@ pub struct PlaceConfig {
     pub max_dist_constraints: Vec<MaxDistConstraint>,
     pub pin_swap_domains: Vec<PinSwapDomain>,
     pub region_boxes: Vec<RegionBoxConstraint>,
+    pub symmetry_pairs: Vec<SymmetryPair>,
     pub keepout_rects: Vec<[f64; 4]>,
     pub auto_ground_domain: bool,
+    pub auto_symmetry_pairs: bool,
+    pub auto_circuit_rules: bool,
     pub courtyard_margin_mm: f64,
     pub edge_margin_mm: f64,
     pub hole_margin_mm: f64,
     pub diff_clearance_mm: f64,
+    pub edge_comfort_ic_mm: f64,
+    pub edge_comfort_passive_mm: f64,
+    pub edge_comfort_weight: f64,
+    pub hole_comfort_mm: f64,
+    pub hole_comfort_weight: f64,
+    pub symmetry_weight: f64,
+    pub axial_align_weight: f64,
+    pub inline_weight: f64,
+    pub feedback_rounds: usize,
     pub num_starts: usize,
     pub sa_steps: usize,
     pub route_top_k: usize,
@@ -101,12 +123,24 @@ impl Default for PlaceConfig {
             max_dist_constraints: Vec::new(),
             pin_swap_domains: Vec::new(),
             region_boxes: Vec::new(),
+            symmetry_pairs: Vec::new(),
             keepout_rects: Vec::new(),
             auto_ground_domain: true,
+            auto_symmetry_pairs: false,
+            auto_circuit_rules: false,
             courtyard_margin_mm: 0.15,
             edge_margin_mm: 0.35,
             hole_margin_mm: 0.45,
             diff_clearance_mm: 0.30,
+            edge_comfort_ic_mm: 0.0,
+            edge_comfort_passive_mm: 0.0,
+            edge_comfort_weight: 18.0,
+            hole_comfort_mm: 0.0,
+            hole_comfort_weight: 16.0,
+            symmetry_weight: 10.0,
+            axial_align_weight: 8.0,
+            inline_weight: 6.0,
+            feedback_rounds: 1,
             num_starts: 32,
             sa_steps: 45_000,
             route_top_k: 4,
@@ -257,13 +291,37 @@ impl PlaceConfig {
                     .and_then(|v| v.as_arr())
                     .and_then(|a| parse_pair(a))
                     .unwrap_or([-20.0, 20.0]);
+                let allowed_rots: Vec<f64> = item
+                    .get("allowed_rots")
+                    .and_then(|v| v.as_arr())
+                    .map(|r| r.iter().filter_map(|x| x.as_f64()).collect())
+                    .unwrap_or_default();
                 if !refs.is_empty() {
                     cfg.region_boxes.push(RegionBoxConstraint {
                         refs,
                         x_range: xr,
                         y_range: yr,
+                        allowed_rots,
                     });
                 }
+            }
+        }
+        if let Some(a) = root.get("symmetry_pairs").and_then(|v| v.as_arr()) {
+            for item in a {
+                let Some(ref_a) = item.get("ref_a").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let Some(ref_b) = item.get("ref_b").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let axis_y = item.get("axis_y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let weight = item.get("weight").and_then(|v| v.as_f64()).unwrap_or(cfg.symmetry_weight);
+                cfg.symmetry_pairs.push(SymmetryPair {
+                    ref_a: ref_a.to_string(),
+                    ref_b: ref_b.to_string(),
+                    axis_y,
+                    weight,
+                });
             }
         }
         if let Some(a) = root.get("keepout_rects").and_then(|v| v.as_arr()) {
@@ -282,6 +340,12 @@ impl PlaceConfig {
         if let Some(v) = root.get("auto_ground_domain").and_then(|x| x.as_bool()) {
             cfg.auto_ground_domain = v;
         }
+        if let Some(v) = root.get("auto_symmetry_pairs").and_then(|x| x.as_bool()) {
+            cfg.auto_symmetry_pairs = v;
+        }
+        if let Some(v) = root.get("auto_circuit_rules").and_then(|x| x.as_bool()) {
+            cfg.auto_circuit_rules = v;
+        }
         if let Some(v) = root.get("courtyard_margin_mm").and_then(|x| x.as_f64()) {
             cfg.courtyard_margin_mm = v;
         }
@@ -293,6 +357,33 @@ impl PlaceConfig {
         }
         if let Some(v) = root.get("diff_clearance_mm").and_then(|x| x.as_f64()) {
             cfg.diff_clearance_mm = v;
+        }
+        if let Some(v) = root.get("edge_comfort_ic_mm").and_then(|x| x.as_f64()) {
+            cfg.edge_comfort_ic_mm = v;
+        }
+        if let Some(v) = root.get("edge_comfort_passive_mm").and_then(|x| x.as_f64()) {
+            cfg.edge_comfort_passive_mm = v;
+        }
+        if let Some(v) = root.get("edge_comfort_weight").and_then(|x| x.as_f64()) {
+            cfg.edge_comfort_weight = v;
+        }
+        if let Some(v) = root.get("hole_comfort_mm").and_then(|x| x.as_f64()) {
+            cfg.hole_comfort_mm = v;
+        }
+        if let Some(v) = root.get("hole_comfort_weight").and_then(|x| x.as_f64()) {
+            cfg.hole_comfort_weight = v;
+        }
+        if let Some(v) = root.get("symmetry_weight").and_then(|x| x.as_f64()) {
+            cfg.symmetry_weight = v;
+        }
+        if let Some(v) = root.get("axial_align_weight").and_then(|x| x.as_f64()) {
+            cfg.axial_align_weight = v;
+        }
+        if let Some(v) = root.get("inline_weight").and_then(|x| x.as_f64()) {
+            cfg.inline_weight = v;
+        }
+        if let Some(v) = root.get("feedback_rounds").and_then(|x| x.as_f64()) {
+            cfg.feedback_rounds = (v.round() as usize).max(1);
         }
         if let Some(v) = root.get("num_starts").and_then(|x| x.as_f64()) {
             cfg.num_starts = (v.round() as usize).max(1);
@@ -460,6 +551,11 @@ pub struct ScoreBreakdown {
     pub orient_hits: usize,
     pub congestion: f64,
     pub max_dist_pen: f64,
+    pub sym_pen: f64,
+    pub axial_pen: f64,
+    pub inline_pen: f64,
+    pub comfort_pen: f64,
+    pub dyn_corridor_pen: f64,
     #[allow(dead_code)]
     pub align_bonus: f64,
 }
@@ -473,6 +569,56 @@ struct ResolvedMaxDist {
     lx_b: f64,
     ly_b: f64,
     max_mm: f64,
+    weight: f64,
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedSymPair {
+    fp_a: usize,
+    fp_b: usize,
+    axis_y: f64,
+    weight: f64,
+    is_2pin_a: bool,
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedAxialAlign {
+    fp_passive: usize,
+    fp_ic: usize,
+    p_lx: f64,
+    p_ly: f64,
+    opp_lx: f64,
+    opp_ly: f64,
+    ic_lx: f64,
+    ic_ly: f64,
+    lnx: f64,
+    lny: f64,
+    max_range_mm: f64,
+    weight: f64,
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedInline {
+    fp_res: usize,
+    fp_src: usize,
+    fp_dst: usize,
+    src_lx: f64,
+    src_ly: f64,
+    dst_lx: f64,
+    dst_ly: f64,
+    weight: f64,
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedDynCorridor {
+    fp_mid: usize,
+    net_a: usize,
+    net_b: usize,
+    sx: f64,
+    sy: f64,
+    tx: f64,
+    ty: f64,
+    half_clear: f64,
     weight: f64,
 }
 
@@ -525,6 +671,13 @@ pub struct PlacerContext {
     cong_base_block: Vec<f64>,
     fp_inner_body_local: Vec<Option<BBox>>,
     resolved_maxd: Vec<ResolvedMaxDist>,
+    resolved_sym: Vec<ResolvedSymPair>,
+    resolved_axial: Vec<ResolvedAxialAlign>,
+    resolved_inline: Vec<ResolvedInline>,
+    resolved_dyn_corridors: Vec<ResolvedDynCorridor>,
+    sym_partner: Vec<Option<(usize, f64)>>,
+    seed_poses: Option<Vec<(Pt, f64)>>,
+    seed_swaps: Option<Vec<Vec<Option<usize>>>>,
 }
 
 impl PlacerContext {
@@ -542,6 +695,7 @@ impl PlacerContext {
             rail_map.insert(rc.ref_name.as_str(), rc);
         }
         let mut reg_box_map: HashMap<&str, BBox> = HashMap::new();
+        let mut reg_rot_map: HashMap<&str, Vec<f64>> = HashMap::new();
         for rb in &cfg.region_boxes {
             let bb = BBox {
                 x0: rb.x_range[0].min(rb.x_range[1]),
@@ -551,6 +705,12 @@ impl PlacerContext {
             };
             for r in &rb.refs {
                 reg_box_map.insert(r.as_str(), bb);
+                if !rb.allowed_rots.is_empty() {
+                    reg_rot_map.insert(
+                        r.as_str(),
+                        rb.allowed_rots.iter().map(|&ang| snap_rot90(ang)).collect(),
+                    );
+                }
             }
         }
 
@@ -620,6 +780,8 @@ impl PlacerContext {
                 if !rc.allowed_rots.is_empty() {
                     allowed_rots[i] = rc.allowed_rots.iter().map(|&r| snap_rot90(r)).collect();
                 }
+            } else if let Some(rots) = reg_rot_map.get(fp.ref_name.as_str()) {
+                allowed_rots[i] = rots.clone();
             } else if fp.side == 3 {
                 // Mirrored B.Cu pads keep their existing rotation by default
                 allowed_rots[i] = vec![rot_mod360(fp.rot_deg)];
@@ -764,9 +926,22 @@ impl PlacerContext {
             });
         }
 
-        // Fixed F.Cu obstacle segments (regulator_ck fixed segs + pre-routed diff pairs)
+        // Fixed F.Cu obstacle segments (regulator_ck fixed segs + static pre-routed diff pairs).
+        // Pre-routed extra segments on nets touched by movable parts (e.g., unlocked D1 on USB_CONN_DP/DM)
+        // are excluded so they become dynamic corridor obstacles instead of freezing the part at its start pose.
+        let mut movable_net_ids: HashSet<usize> = HashSet::new();
+        for &fi in &movable_indices {
+            for lp in &fps[fi].pads {
+                if lp.is_npth || lp.net_name.is_empty() || lp.net_name.starts_with("unconnected-") {
+                    continue;
+                }
+                if let Some(&nid) = board.net_by_name.get(&lp.net_name) {
+                    movable_net_ids.insert(nid);
+                }
+            }
+        }
         let mut fcu_pre_segs = Vec::new();
-        for s in board.fixed_segs.iter().chain(extra_fcu_segs.iter()) {
+        for s in &board.fixed_segs {
             if s.layer == LAYER_F && dist(s.a, s.b) > 1e-4 {
                 fcu_pre_segs.push(PreSegObs {
                     a: s.a,
@@ -776,8 +951,18 @@ impl PlacerContext {
                 });
             }
         }
+        for s in extra_fcu_segs {
+            if s.layer == LAYER_F && !movable_net_ids.contains(&s.net_id) && dist(s.a, s.b) > 1e-4 {
+                fcu_pre_segs.push(PreSegObs {
+                    a: s.a,
+                    b: s.b,
+                    half_w: s.width * 0.5,
+                    net_id: s.net_id,
+                });
+            }
+        }
         for a in extra_fcu_arcs {
-            if a.layer == LAYER_F {
+            if a.layer == LAYER_F && !movable_net_ids.contains(&a.net_id) {
                 let ch = a.to_chords(0.30);
                 for w in ch.windows(2) {
                     if dist(w[0], w[1]) > 1e-4 {
@@ -1118,7 +1303,7 @@ impl PlacerContext {
             }
         }
 
-        drop((locked_set, explicit_mov, rail_map, reg_box_map));
+        drop((locked_set, explicit_mov, rail_map, reg_box_map, reg_rot_map));
         cfg.max_dist_constraints.extend(auto_maxd);
 
         let mut ref_to_idx: HashMap<&str, usize> = HashMap::with_capacity(fps.len());
@@ -1145,6 +1330,375 @@ impl PlacerContext {
                 })
             })
             .collect();
+
+        // Explicit + auto-discovered mirror symmetry pairs across y = 0.0
+        let mut resolved_sym: Vec<ResolvedSymPair> = Vec::new();
+        let mut paired_fp: HashSet<usize> = HashSet::new();
+        for sp in &cfg.symmetry_pairs {
+            if let (Some(&fa), Some(&fb)) = (
+                ref_to_idx.get(sp.ref_a.as_str()),
+                ref_to_idx.get(sp.ref_b.as_str()),
+            ) {
+                if fa != fb && !paired_fp.contains(&fa) && !paired_fp.contains(&fb) {
+                    paired_fp.insert(fa);
+                    paired_fp.insert(fb);
+                    resolved_sym.push(ResolvedSymPair {
+                        fp_a: fa,
+                        fp_b: fb,
+                        axis_y: sp.axis_y,
+                        weight: sp.weight,
+                        is_2pin_a: fps[fa].pads.len() == 2 && fps[fb].pads.len() == 2,
+                    });
+                }
+            }
+        }
+        if cfg.auto_symmetry_pairs {
+            let sym_name_match = |a: &str, b: &str| -> bool {
+                if (a == "U8" && b == "U11") || (a == "U11" && b == "U8") {
+                    return true;
+                }
+                if a.len() >= 2
+                    && a.ends_with('A')
+                    && b.len() == a.len()
+                    && b.ends_with('B')
+                    && a[..a.len() - 1] == b[..b.len() - 1]
+                {
+                    return true;
+                }
+                if b.len() >= 2 && b.ends_with('B') && &b[..b.len() - 1] == a {
+                    return true;
+                }
+                false
+            };
+            let is_power_or_gnd_name = |n: &str| {
+                n.is_empty()
+                    || n.starts_with("unconnected-")
+                    || matches!(n, "GND" | "AGND")
+                    || n.starts_with('+')
+                    || n.starts_with("VBUS")
+            };
+            let anchor_centroid = |fi: usize| -> Option<Pt> {
+                let mut sx = 0.0;
+                let mut sy = 0.0;
+                let mut cnt = 0usize;
+                for lp in &fps[fi].pads {
+                    if is_power_or_gnd_name(&lp.net_name) {
+                        continue;
+                    }
+                    if let Some(&nid) = board.net_by_name.get(&lp.net_name) {
+                        for &pid in &board.nets[nid].pad_ids {
+                            let op = &board.pads[pid];
+                            if op.ref_name != fps[fi].ref_name {
+                                sx += op.center.x;
+                                sy += op.center.y;
+                                cnt += 1;
+                            }
+                        }
+                    }
+                }
+                if cnt > 0 {
+                    Some(Pt::new(sx / (cnt as f64), sy / (cnt as f64)))
+                } else {
+                    None
+                }
+            };
+            let eff_y = |fi: usize| -> f64 {
+                if fps[fi].pos.y.abs() > 0.5 {
+                    return fps[fi].pos.y;
+                }
+                anchor_centroid(fi).map(|p| p.y).unwrap_or(fps[fi].pos.y)
+            };
+            for ai in 0..movable_indices.len() {
+                let fa = movable_indices[ai];
+                if paired_fp.contains(&fa) {
+                    continue;
+                }
+                for bi in 0..movable_indices.len() {
+                    let fb = movable_indices[bi];
+                    if fa == fb || paired_fp.contains(&fb) || compat_group[fa] != compat_group[fb] {
+                        continue;
+                    }
+                    if !sym_name_match(&fps[fa].ref_name, &fps[fb].ref_name) {
+                        continue;
+                    }
+                    let ya = eff_y(fa);
+                    let yb = eff_y(fb);
+                    if (ya < -0.5 && yb > 0.5) || (yb < -0.5 && ya > 0.5) {
+                        let (pa, pb) = if ya <= yb { (fa, fb) } else { (fb, fa) };
+                        let sym_w = if let (Some(ca), Some(cb)) = (anchor_centroid(pa), anchor_centroid(pb)) {
+                            let anchor_asym = (ca.x - cb.x).abs() + (ca.y + cb.y).abs();
+                            if anchor_asym <= 0.5 {
+                                cfg.symmetry_weight * 1.5
+                            } else if anchor_asym <= 1.5 {
+                                cfg.symmetry_weight
+                            } else if anchor_asym <= 3.5 {
+                                cfg.symmetry_weight * 0.35
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            cfg.symmetry_weight
+                        };
+                        if sym_w <= 0.0 {
+                            continue;
+                        }
+                        paired_fp.insert(pa);
+                        paired_fp.insert(pb);
+                        resolved_sym.push(ResolvedSymPair {
+                            fp_a: pa,
+                            fp_b: pb,
+                            axis_y: 0.0,
+                            weight: sym_w,
+                            is_2pin_a: fps[pa].pads.len() == 2 && fps[pb].pads.len() == 2,
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+        let mut sym_partner = vec![None; n_fps];
+        for sp in &resolved_sym {
+            sym_partner[sp.fp_a] = Some((sp.fp_b, sp.axis_y));
+            sym_partner[sp.fp_b] = Some((sp.fp_a, sp.axis_y));
+        }
+
+        // Auto circuit rules: pin-axial alignment onto multi-pin IC pins & inline series resistors
+        let mut resolved_axial = Vec::new();
+        let mut resolved_inline = Vec::new();
+        if cfg.auto_circuit_rules {
+            let is_passive_cr = |r: &str| {
+                let mut cs = r.chars();
+                matches!(cs.next(), Some('C' | 'R')) && cs.next().map_or(false, |c| c.is_ascii_digit())
+            };
+            let is_res_r = |r: &str| {
+                let mut cs = r.chars();
+                matches!(cs.next(), Some('R')) && cs.next().map_or(false, |c| c.is_ascii_digit())
+            };
+            let is_gnd_or_rail = |n: &str| {
+                n.is_empty()
+                    || n.starts_with("unconnected-")
+                    || matches!(n, "GND" | "AGND")
+                    || n.starts_with('+')
+                    || n.starts_with("VBUS")
+                    || n.contains("VDD")
+            };
+
+            let mut axial_used: HashSet<usize> = HashSet::new();
+            // Prefer explicit pin-to-pin max_dist links targeting >=8-pin ICs first
+            for md in &resolved_maxd {
+                if is_movable[md.fp_a]
+                    && fps[md.fp_a].pads.len() == 2
+                    && is_passive_cr(&fps[md.fp_a].ref_name)
+                    && fps[md.fp_b].pads.len() >= 8
+                    && (md.lx_a != 0.0 || md.ly_a != 0.0)
+                    && (md.lx_b != 0.0 || md.ly_b != 0.0)
+                    && !axial_used.contains(&md.fp_a)
+                {
+                    let pas = &fps[md.fp_a];
+                    let opp = if dist(Pt::new(pas.pads[0].lx, pas.pads[0].ly), Pt::new(md.lx_a, md.ly_a))
+                        < dist(Pt::new(pas.pads[1].lx, pas.pads[1].ly), Pt::new(md.lx_a, md.ly_a))
+                    {
+                        &pas.pads[1]
+                    } else {
+                        &pas.pads[0]
+                    };
+                    let (lnx, lny) = if md.lx_b.abs() >= md.ly_b.abs() {
+                        (md.lx_b.signum(), 0.0)
+                    } else {
+                        (0.0, md.ly_b.signum())
+                    };
+                    if lnx != 0.0 || lny != 0.0 {
+                        axial_used.insert(md.fp_a);
+                        resolved_axial.push(ResolvedAxialAlign {
+                            fp_passive: md.fp_a,
+                            fp_ic: md.fp_b,
+                            p_lx: md.lx_a,
+                            p_ly: md.ly_a,
+                            opp_lx: opp.lx,
+                            opp_ly: opp.ly,
+                            ic_lx: md.lx_b,
+                            ic_ly: md.ly_b,
+                            lnx,
+                            lny,
+                            max_range_mm: 5.5,
+                            weight: cfg.axial_align_weight,
+                        });
+                    }
+                }
+            }
+
+            // Auto-discover remaining 2-pin passives directly tapping a >=16-pin IC signal pin
+            for &fi in &movable_indices {
+                let fp = &fps[fi];
+                if fp.pads.len() != 2 || !is_passive_cr(&fp.ref_name) {
+                    continue;
+                }
+                if !axial_used.contains(&fi) {
+                    let mut best: Option<(f64, usize, usize, usize)> = None;
+                    for (pi, lp) in fp.pads.iter().enumerate() {
+                        if lp.is_npth || is_gnd_or_rail(&lp.net_name) {
+                            continue;
+                        }
+                        for (oi, ofp) in fps.iter().enumerate() {
+                            if oi == fi || ofp.pads.len() < 16 {
+                                continue;
+                            }
+                            for (opi, opad) in ofp.pads.iter().enumerate() {
+                                if !opad.is_npth && opad.net_name == lp.net_name {
+                                    let d = dist(lp.orig_center, opad.orig_center);
+                                    if d <= 8.0 && best.map_or(true, |(bd, ..)| d < bd) {
+                                        best = Some((d, pi, oi, opi));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some((_, pi, oi, opi)) = best {
+                        let p_pas = &fp.pads[pi];
+                        let p_opp = &fp.pads[1 - pi];
+                        let p_ic = &fps[oi].pads[opi];
+                        let (lnx, lny) = if p_ic.lx.abs() >= p_ic.ly.abs() {
+                            (p_ic.lx.signum(), 0.0)
+                        } else {
+                            (0.0, p_ic.ly.signum())
+                        };
+                        if lnx != 0.0 || lny != 0.0 {
+                            axial_used.insert(fi);
+                            resolved_axial.push(ResolvedAxialAlign {
+                                fp_passive: fi,
+                                fp_ic: oi,
+                                p_lx: p_pas.lx,
+                                p_ly: p_pas.ly,
+                                opp_lx: p_opp.lx,
+                                opp_ly: p_opp.ly,
+                                ic_lx: p_ic.lx,
+                                ic_ly: p_ic.ly,
+                                lnx,
+                                lny,
+                                max_range_mm: 5.5,
+                                weight: cfg.axial_align_weight,
+                            });
+                        }
+                    }
+                }
+
+                // Inline series resistor: 2 distinct non-power/non-gnd nets, each with 2..=3 pads on board
+                if is_res_r(&fp.ref_name) {
+                    let p0 = &fp.pads[0];
+                    let p1 = &fp.pads[1];
+                    if !p0.is_npth
+                        && !p1.is_npth
+                        && p0.net_name != p1.net_name
+                        && !is_gnd_or_rail(&p0.net_name)
+                        && !is_gnd_or_rail(&p1.net_name)
+                    {
+                        if let (Some(_), Some(_)) = (
+                            board.net_by_name.get(&p0.net_name),
+                            board.net_by_name.get(&p1.net_name),
+                        ) {
+                            let count_net_pads = |net_name: &str| -> usize {
+                                fps.iter()
+                                    .flat_map(|ofp| ofp.pads.iter())
+                                    .filter(|op| !op.is_npth && op.net_name == net_name)
+                                    .count()
+                            };
+                            let c0 = count_net_pads(&p0.net_name);
+                            let c1 = count_net_pads(&p1.net_name);
+                            if (2..=3).contains(&c0) && (2..=3).contains(&c1) {
+                                let nearest_other = |net_name: &str, ref_pt: Pt| -> Option<(usize, f64, f64)> {
+                                    let mut best: Option<(f64, usize, f64, f64)> = None;
+                                    for (oi, ofp) in fps.iter().enumerate() {
+                                        if oi == fi {
+                                            continue;
+                                        }
+                                        for op in &ofp.pads {
+                                            if !op.is_npth && op.net_name == net_name {
+                                                let d = dist(ref_pt, op.orig_center);
+                                                if best.map_or(true, |(bd, ..)| d < bd) {
+                                                    best = Some((d, oi, op.lx, op.ly));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    best.map(|(_, oi, lx, ly)| (oi, lx, ly))
+                                };
+                                if let (Some((fp_src, slx, sly)), Some((fp_dst, dlx, dly))) = (
+                                    nearest_other(&p0.net_name, p0.orig_center),
+                                    nearest_other(&p1.net_name, p1.orig_center),
+                                ) {
+                                    if fp_src != fp_dst {
+                                        resolved_inline.push(ResolvedInline {
+                                            fp_res: fi,
+                                            fp_src,
+                                            fp_dst,
+                                            src_lx: slx,
+                                            src_ly: sly,
+                                            dst_lx: dlx,
+                                            dst_ly: dly,
+                                            weight: cfg.inline_weight,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Auto-detect movable inline diff-pair component (e.g., D1 on USB_CONN_DP/DM)
+        let mut resolved_dyn_corridors = Vec::new();
+        if let (Some(&cdp_id), Some(&cdm_id)) = (
+            board.net_by_name.get("USB_CONN_DP"),
+            board.net_by_name.get("USB_CONN_DM"),
+        ) {
+            for &fi in &movable_indices {
+                let touches_dp = fps[fi].pads.iter().any(|p| p.net_name == "USB_CONN_DP");
+                let touches_dm = fps[fi].pads.iter().any(|p| p.net_name == "USB_CONN_DM");
+                if !(touches_dp && touches_dm) {
+                    continue;
+                }
+                let mid_x = fps[fi].pos.x;
+                let mut sx = 0.0;
+                let mut sy = 0.0;
+                let mut sc = 0usize;
+                let mut tx = 0.0;
+                let mut ty = 0.0;
+                let mut tc = 0usize;
+                for (oi, ofp) in fps.iter().enumerate() {
+                    if oi == fi || is_movable[oi] {
+                        continue;
+                    }
+                    for lp in &ofp.pads {
+                        if lp.is_npth || (lp.net_name != "USB_CONN_DP" && lp.net_name != "USB_CONN_DM") {
+                            continue;
+                        }
+                        if lp.orig_center.x < mid_x - 2.0 {
+                            sx += lp.orig_center.x;
+                            sy += lp.orig_center.y;
+                            sc += 1;
+                        } else if lp.orig_center.x > mid_x + 2.0 {
+                            tx += lp.orig_center.x;
+                            ty += lp.orig_center.y;
+                            tc += 1;
+                        }
+                    }
+                }
+                if sc > 0 && tc > 0 {
+                    resolved_dyn_corridors.push(ResolvedDynCorridor {
+                        fp_mid: fi,
+                        net_a: cdp_id,
+                        net_b: cdm_id,
+                        sx: sx / (sc as f64),
+                        sy: sy / (sc as f64),
+                        tx: tx / (tc as f64),
+                        ty: ty / (tc as f64),
+                        half_clear: cfg.diff_clearance_mm + 0.42,
+                        weight: 22.0,
+                    });
+                }
+            }
+        }
         drop(ref_to_idx);
 
         Self {
@@ -1175,6 +1729,13 @@ impl PlacerContext {
             cong_base_block,
             fp_inner_body_local,
             resolved_maxd,
+            resolved_sym,
+            resolved_axial,
+            resolved_inline,
+            resolved_dyn_corridors,
+            sym_partner,
+            seed_poses: None,
+            seed_swaps: None,
         }
     }
 
@@ -1183,12 +1744,55 @@ impl PlacerContext {
         self
     }
 
+    pub fn with_seed_state(
+        mut self,
+        poses: Option<Vec<(Pt, f64)>>,
+        swaps: Option<Vec<Vec<Option<usize>>>>,
+    ) -> Self {
+        self.seed_poses = poses;
+        self.seed_swaps = swaps;
+        self
+    }
+
+    pub fn with_net_weight_mult(mut self, mults: &HashMap<usize, f64>) -> Self {
+        for net in &mut self.active_nets {
+            if let Some(&m) = mults.get(&net.net_id) {
+                net.weight *= m;
+            }
+        }
+        self
+    }
+
     pub fn initial_poses(&self) -> Vec<(Pt, f64)> {
-        self.fps.iter().map(|f| (f.pos, f.rot_deg)).collect()
+        self.seed_poses
+            .clone()
+            .unwrap_or_else(|| self.fps.iter().map(|f| (f.pos, f.rot_deg)).collect())
     }
 
     pub fn initial_swap_state(&self) -> Vec<Vec<Option<usize>>> {
-        self.domains.iter().map(|d| d.init_state.clone()).collect()
+        self.seed_swaps
+            .clone()
+            .unwrap_or_else(|| self.domains.iter().map(|d| d.init_state.clone()).collect())
+    }
+
+    #[inline]
+    fn mirror_rot_for(&self, src_fi: usize, src_rot: f64, dst_fj: usize) -> f64 {
+        let r = rot_mod360(src_rot);
+        let target = if self.fps[src_fi].pads.len() == 2 && ((r - 0.0).abs() < 1.0 || (r - 180.0).abs() < 1.0) {
+            r
+        } else {
+            rot_mod360(360.0 - r)
+        };
+        let mut best_r = self.allowed_rots[dst_fj][0];
+        let mut best_d = f64::INFINITY;
+        for &cand in &self.allowed_rots[dst_fj] {
+            let diff = rot_mod360(cand - target).min(360.0 - rot_mod360(cand - target));
+            if diff < best_d {
+                best_d = diff;
+                best_r = cand;
+            }
+        }
+        best_r
     }
 
     pub fn swap_state_to_map(&self, swap_state: &[Vec<Option<usize>>]) -> HashMap<(String, String), String> {
@@ -1960,6 +2564,187 @@ impl PlacerContext {
         }
         let align_bonus = -0.06 * (aligned as f64);
 
+        // Mirror symmetry penalties
+        let mut sym_pen = 0.0;
+        for sp in &self.resolved_sym {
+            let (pa, ra) = poses[sp.fp_a];
+            let (pb, rb) = poses[sp.fp_b];
+            let dx = (pa.x - pb.x).abs();
+            let dy_asym = ((pa.y - sp.axis_y) + (pb.y - sp.axis_y)).abs();
+            let dx_c = dx.min(1.5);
+            let dy_c = dy_asym.min(1.5);
+            let rot_bad = if sp.is_2pin_a {
+                ((ra.round() as i32).rem_euclid(180)) != ((rb.round() as i32).rem_euclid(180))
+            } else {
+                ((ra + rb).round() as i32).rem_euclid(360) != 0
+            };
+            sym_pen += sp.weight * (dx_c * dx_c + dy_c * dy_c + 0.45 * (dx + dy_asym) + if rot_bad { 0.35 } else { 0.0 });
+        }
+
+        // Pin-axial alignment onto >=16-pin / explicit IC pins
+        let mut axial_pen = 0.0;
+        for ax in &self.resolved_axial {
+            let (pp, rp) = poses[ax.fp_passive];
+            let (p_sn, p_cs) = rp.to_radians().sin_cos();
+            let wp = Pt::new(pp.x + ax.p_lx * p_cs + ax.p_ly * p_sn, pp.y - ax.p_lx * p_sn + ax.p_ly * p_cs);
+            let wopp = Pt::new(
+                pp.x + ax.opp_lx * p_cs + ax.opp_ly * p_sn,
+                pp.y - ax.opp_lx * p_sn + ax.opp_ly * p_cs,
+            );
+            let (pq, rq) = poses[ax.fp_ic];
+            let (q_sn, q_cs) = rq.to_radians().sin_cos();
+            let wq = Pt::new(pq.x + ax.ic_lx * q_cs + ax.ic_ly * q_sn, pq.y - ax.ic_lx * q_sn + ax.ic_ly * q_cs);
+            let vx = wp.x - wq.x;
+            let vy = wp.y - wq.y;
+            let d = (vx * vx + vy * vy).sqrt();
+            if d <= ax.max_range_mm {
+                let wnx = ax.lnx * q_cs + ax.lny * q_sn;
+                let wny = -ax.lnx * q_sn + ax.lny * q_cs;
+                let along = vx * wnx + vy * wny;
+                let perp = (-vx * wny + vy * wnx).abs();
+                let pc = perp.min(1.5);
+                axial_pen += ax.weight * (pc * pc + 0.30 * perp);
+                if along < 0.3 {
+                    let b = (0.3 - along).min(1.5);
+                    axial_pen += ax.weight * b * b;
+                }
+                let d_opp = dist(wopp, wq);
+                if d_opp + 0.05 < d && perp >= 0.35 {
+                    axial_pen += 0.6 * ax.weight;
+                }
+            }
+        }
+
+        // Series-resistor inline penalty
+        let mut inline_pen = 0.0;
+        for inl in &self.resolved_inline {
+            let (ps, rs) = poses[inl.fp_src];
+            let (s_sn, s_cs) = rs.to_radians().sin_cos();
+            let ws = Pt::new(
+                ps.x + inl.src_lx * s_cs + inl.src_ly * s_sn,
+                ps.y - inl.src_lx * s_sn + inl.src_ly * s_cs,
+            );
+            let (pd, rd) = poses[inl.fp_dst];
+            let (d_sn, d_cs) = rd.to_radians().sin_cos();
+            let wd = Pt::new(
+                pd.x + inl.dst_lx * d_cs + inl.dst_ly * d_sn,
+                pd.y - inl.dst_lx * d_sn + inl.dst_ly * d_cs,
+            );
+            let pr = poses[inl.fp_res].0;
+            let detour = (dist(pr, ws) + dist(pr, wd) - dist(ws, wd)).max(0.0);
+            let dc = detour.min(2.0);
+            inline_pen += inl.weight * (0.65 * detour + 0.10 * dc * dc);
+        }
+
+        // Dynamic diff-pair corridor keepout & straightness
+        let mut dyn_corridor_pen = 0.0;
+        for dc in &self.resolved_dyn_corridors {
+            let s_pt = Pt::new(dc.sx, dc.sy);
+            let t_pt = Pt::new(dc.tx, dc.ty);
+            let pm = poses[dc.fp_mid].0;
+            let detour = (dist(s_pt, pm) + dist(pm, t_pt) - dist(s_pt, t_pt)).max(0.0);
+            dyn_corridor_pen += 3.5 * detour;
+            for &fi in &self.movable_indices {
+                if fi == dc.fp_mid || self.fps[fi].side != LAYER_F {
+                    continue;
+                }
+                let (pos, rot) = poses[fi];
+                let (sn, cs) = rot.to_radians().sin_cos();
+                for lp in &self.fps[fi].pads {
+                    if lp.is_npth || !lp.layers.contains(&LAYER_F) {
+                        continue;
+                    }
+                    let nid = self.board.net_by_name.get(&lp.net_name).copied().unwrap_or(usize::MAX);
+                    if nid == dc.net_a || nid == dc.net_b {
+                        continue;
+                    }
+                    let pw = Pt::new(pos.x + lp.lx * cs + lp.ly * sn, pos.y - lp.lx * sn + lp.ly * cs);
+                    let d = pt_seg_dist(pw, s_pt, pm).min(pt_seg_dist(pw, pm, t_pt));
+                    let req = 0.5 * lp.w.max(lp.h) + dc.half_clear;
+                    if d < req {
+                        let ex = req - d;
+                        dyn_corridor_pen += dc.weight * (ex + 0.2) * (ex + 0.2);
+                    }
+                }
+            }
+        }
+
+        // Soft board-edge & mounting-hole comfort penalties
+        let mut comfort_pen = 0.0;
+        if self.cfg.edge_comfort_ic_mm > 0.0
+            || self.cfg.edge_comfort_passive_mm > 0.0
+            || self.cfg.hole_comfort_mm > 0.0
+        {
+            for (idx_m, &fi) in self.movable_indices.iter().enumerate() {
+                if self.rails[fi].is_some() {
+                    continue;
+                }
+                let cbb = BBox {
+                    x0: m_bbs[idx_m].x0 + hm_ov,
+                    y0: m_bbs[idx_m].y0 + hm_ov,
+                    x1: m_bbs[idx_m].x1 - hm_ov,
+                    y1: m_bbs[idx_m].y1 - hm_ov,
+                };
+                let req_edge = if self.fps[fi].pads.len() >= 3 {
+                    self.cfg.edge_comfort_ic_mm
+                } else {
+                    self.cfg.edge_comfort_passive_mm
+                };
+                if req_edge > 0.0 && !self.board.edge.is_empty() {
+                    let mut min_ed = f64::INFINITY;
+                    for pt in [
+                        Pt::new(cbb.x0, cbb.y0),
+                        Pt::new(cbb.x1, cbb.y0),
+                        Pt::new(cbb.x1, cbb.y1),
+                        Pt::new(cbb.x0, cbb.y1),
+                    ] {
+                        let ed = self
+                            .board
+                            .edge
+                            .iter()
+                            .map(|ep| pt_poly_signed_dist(pt, ep))
+                            .fold(-100.0f64, f64::max);
+                        min_ed = min_ed.min(ed);
+                    }
+                    if min_ed < req_edge {
+                        let ex = req_edge - min_ed;
+                        comfort_pen += self.cfg.edge_comfort_weight * (ex * ex + 0.35 * ex);
+                    }
+                }
+                if self.cfg.hole_comfort_mm > 0.0 {
+                    for h in &self.holes {
+                        if h.owner_fp == Some(fi) || h.r < 0.75 {
+                            continue;
+                        }
+                        let req_h = h.r + self.cfg.hole_comfort_mm;
+                        let hbb = BBox::from_pts(&[h.a, h.b]).expanded(req_h);
+                        if !hbb.overlaps(&cbb) {
+                            continue;
+                        }
+                        let dh = if (h.a.x >= cbb.x0 && h.a.x <= cbb.x1 && h.a.y >= cbb.y0 && h.a.y <= cbb.y1)
+                            || (h.b.x >= cbb.x0 && h.b.x <= cbb.x1 && h.b.y >= cbb.y0 && h.b.y <= cbb.y1)
+                        {
+                            0.0
+                        } else {
+                            let corners = [
+                                Pt::new(cbb.x0, cbb.y0),
+                                Pt::new(cbb.x1, cbb.y0),
+                                Pt::new(cbb.x1, cbb.y1),
+                                Pt::new(cbb.x0, cbb.y1),
+                            ];
+                            (0..4)
+                                .map(|k| seg_seg_dist(h.a, h.b, corners[k], corners[(k + 1) % 4]))
+                                .fold(f64::INFINITY, f64::min)
+                        };
+                        if dh < req_h {
+                            let ex = req_h - dh;
+                            comfort_pen += self.cfg.hole_comfort_weight * (ex * ex + 0.35 * ex);
+                        }
+                    }
+                }
+            }
+        }
+
         let total = weighted_mst
             + 8.5 * (crossings as f64)
             + 4.5 * (bcu_crossings as f64)
@@ -1969,6 +2754,11 @@ impl PlacerContext {
             + 0.35 * congestion
             + halo_pen
             + max_dist_pen
+            + sym_pen
+            + axial_pen
+            + inline_pen
+            + comfort_pen
+            + dyn_corridor_pen
             + align_bonus;
 
         ScoreBreakdown {
@@ -1980,6 +2770,11 @@ impl PlacerContext {
             orient_hits,
             congestion,
             max_dist_pen,
+            sym_pen,
+            axial_pen,
+            inline_pen,
+            comfort_pen,
+            dyn_corridor_pen,
             align_bonus,
         }
     }
@@ -2346,6 +3141,18 @@ impl PlacerContext {
                 }
                 let old = poses[fi];
                 poses[fi].0 = np;
+                let mirror_info = self
+                    .sym_partner[fi]
+                    .filter(|&(fj, _)| fj != fi && self.is_movable[fj] && self.rails[fj].is_none() && rng.f64() < 0.50);
+                let mut old_m = None;
+                if let Some((fj, axis_y)) = mirror_info {
+                    let m_pos = Pt::new(np.x, snap05(2.0 * axis_y - np.y));
+                    let m_rot = self.mirror_rot_for(fi, poses[fi].1, fj);
+                    if self.is_legal_at(&poses, fj, m_pos, m_rot) {
+                        old_m = Some((fj, poses[fj]));
+                        poses[fj] = (m_pos, m_rot);
+                    }
+                }
                 let ns = self.eval_cost_joint_scratch(&poses, &swap_state, &mut cong_grid, &mut domain_pins);
                 let dc = ns.total - cur_cost;
                 if dc <= 0.0 || rng.f64() < (-dc / temp).exp() {
@@ -2358,6 +3165,9 @@ impl PlacerContext {
                     }
                 } else {
                     poses[fi] = old;
+                    if let Some((fj, om)) = old_m {
+                        poses[fj] = om;
+                    }
                 }
             } else if roll < 0.72 {
                 // Move 2: centroid jump or rotate
@@ -2401,6 +3211,18 @@ impl PlacerContext {
                 }
                 let old = poses[fi];
                 poses[fi] = (np, nr);
+                let mirror_info = self
+                    .sym_partner[fi]
+                    .filter(|&(fj, _)| fj != fi && self.is_movable[fj] && self.rails[fj].is_none() && rng.f64() < 0.50);
+                let mut old_m = None;
+                if let Some((fj, axis_y)) = mirror_info {
+                    let m_pos = Pt::new(np.x, snap05(2.0 * axis_y - np.y));
+                    let m_rot = self.mirror_rot_for(fi, nr, fj);
+                    if self.is_legal_at(&poses, fj, m_pos, m_rot) {
+                        old_m = Some((fj, poses[fj]));
+                        poses[fj] = (m_pos, m_rot);
+                    }
+                }
                 let ns = self.eval_cost_joint_scratch(&poses, &swap_state, &mut cong_grid, &mut domain_pins);
                 let dc = ns.total - cur_cost;
                 if dc <= 0.0 || rng.f64() < (-dc / temp).exp() {
@@ -2413,6 +3235,9 @@ impl PlacerContext {
                     }
                 } else {
                     poses[fi] = old;
+                    if let Some((fj, om)) = old_m {
+                        poses[fj] = om;
+                    }
                 }
             } else if roll < 0.86 {
                 // Move 3: pairwise swap of two compatible movable parts
@@ -2669,6 +3494,7 @@ impl PlacerContext {
         eng: &GpuEngine,
         n_replicas: usize,
         total_steps: usize,
+        live_info: Option<(&Path, usize, usize)>,
     ) -> Result<(Vec<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)>, usize, usize), String> {
         if !self.can_use_gpu_placer() {
             return Err("board exceeds GPU PT-SA static limits".to_string());
@@ -2860,6 +3686,10 @@ impl PlacerContext {
                 adj_fp[k] = fj as i16;
             }
 
+            let (sym_axis_y, sym_partner_id) = match self.sym_partner[fi] {
+                Some((fj, ay)) => (ay as f32, fj as i32),
+                None => (0.0f32, -1i32),
+            };
             gpu_fps.push(GpuPlacerFp {
                 cr_x0: fp.courtyard_local.x0 as f32,
                 cr_y0: fp.courtyard_local.y0 as f32,
@@ -2891,7 +3721,28 @@ impl PlacerContext {
                 _p0: 0,
                 _p1: 0,
                 adj_fp,
+                sym_axis_y,
+                sym_partner: sym_partner_id,
+                sym_rot_map: [0; 4],
             });
+        }
+
+        // Fill mirror rotation index mapping per footprint rotation slot once all fp_rots exist
+        for (fi, gfp) in gpu_fps.iter_mut().enumerate() {
+            if let Some((fj, _)) = self.sym_partner[fi] {
+                for rk in 0..4 {
+                    let target_deg = self.mirror_rot_for(fi, fp_rots[fi][rk], fj);
+                    let ri_dst = fp_rots[fj]
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, &cand)| {
+                            ((rot_mod360(cand - target_deg)).min(360.0 - rot_mod360(cand - target_deg)) * 100.0) as i32
+                        })
+                        .map(|(idx, _)| idx as u8)
+                        .unwrap_or(0);
+                    gfp.sym_rot_map[rk] = ri_dst;
+                }
+            }
         }
 
         let mov_indices: Vec<u32> = self.movable_indices.iter().map(|&i| i as u32).collect();
@@ -3015,7 +3866,7 @@ impl PlacerContext {
             });
         }
 
-        let gpu_holes: Vec<GpuPlacerHole> = self
+        let mut gpu_holes: Vec<GpuPlacerHole> = self
             .holes
             .iter()
             .map(|h| GpuPlacerHole {
@@ -3027,6 +3878,7 @@ impl PlacerContext {
                 owner_fp: h.owner_fp.map(|i| i as i32).unwrap_or(-1),
             })
             .collect();
+        gpu_holes.sort_by(|a, b| b.r.total_cmp(&a.r));
 
         let gpu_psegs: Vec<GpuPlacerPreSeg> = self
             .fcu_pre_segs
@@ -3074,6 +3926,68 @@ impl PlacerContext {
                 ly_b: md.ly_b as f32,
                 max_mm: md.max_mm as f32,
                 weight: md.weight as f32,
+            })
+            .collect();
+
+        let gpu_sym: Vec<GpuPlacerSymPair> = self
+            .resolved_sym
+            .iter()
+            .map(|sp| GpuPlacerSymPair {
+                fp_a: sp.fp_a as u32,
+                fp_b: sp.fp_b as u32,
+                axis_y: sp.axis_y as f32,
+                weight: sp.weight as f32,
+                is_2pin_a: if sp.is_2pin_a { 1 } else { 0 },
+            })
+            .collect();
+
+        let gpu_axial: Vec<GpuPlacerAxial> = self
+            .resolved_axial
+            .iter()
+            .map(|ax| GpuPlacerAxial {
+                fp_passive: ax.fp_passive as u32,
+                fp_ic: ax.fp_ic as u32,
+                p_lx: ax.p_lx as f32,
+                p_ly: ax.p_ly as f32,
+                opp_lx: ax.opp_lx as f32,
+                opp_ly: ax.opp_ly as f32,
+                ic_lx: ax.ic_lx as f32,
+                ic_ly: ax.ic_ly as f32,
+                lnx: ax.lnx as f32,
+                lny: ax.lny as f32,
+                max_range_mm: ax.max_range_mm as f32,
+                weight: ax.weight as f32,
+            })
+            .collect();
+
+        let gpu_inline: Vec<GpuPlacerInline> = self
+            .resolved_inline
+            .iter()
+            .map(|inl| GpuPlacerInline {
+                fp_res: inl.fp_res as u32,
+                fp_src: inl.fp_src as u32,
+                fp_dst: inl.fp_dst as u32,
+                weight: inl.weight as f32,
+                src_lx: inl.src_lx as f32,
+                src_ly: inl.src_ly as f32,
+                dst_lx: inl.dst_lx as f32,
+                dst_ly: inl.dst_ly as f32,
+            })
+            .collect();
+
+        let gpu_dyn: Vec<GpuPlacerDynCorridor> = self
+            .resolved_dyn_corridors
+            .iter()
+            .map(|dc| GpuPlacerDynCorridor {
+                fp_mid: dc.fp_mid as u32,
+                net_a: dc.net_a as i32,
+                net_b: dc.net_b as i32,
+                sx: dc.sx as f32,
+                sy: dc.sy as f32,
+                tx: dc.tx as f32,
+                ty: dc.ty as f32,
+                half_clear: dc.half_clear as f32,
+                weight: dc.weight as f32,
             })
             .collect();
 
@@ -3178,9 +4092,11 @@ impl PlacerContext {
             }
             (x0 - 2.5, y0 - 2.5, x1 + 2.5, y1 + 2.5)
         };
-        let total_epochs = if total_steps >= 2000 { 24u32 } else { 12u32 };
-        let soft_epochs = if total_steps >= 2000 { 11u32 } else { 6u32 };
-        let steps_per_epoch = ((total_steps as u32) / total_epochs).max(200);
+        let max_steps_per_epoch = (96_000u32 / (n_rep as u32).max(1)).clamp(150, 600);
+        let min_epochs = if total_steps >= 2000 { 24u32 } else { 12u32 };
+        let total_epochs = (((total_steps as u32) + max_steps_per_epoch - 1) / max_steps_per_epoch).max(min_epochs);
+        let soft_epochs = ((total_epochs * 45) / 100).max(6).min(total_epochs);
+        let steps_per_epoch = ((total_steps as u32) / total_epochs).max(100);
         let params = GpuPlacerParams {
             n_fps: n_fps as u32,
             n_mov: n_mov as u32,
@@ -3221,6 +4137,15 @@ impl PlacerContext {
             pseg_y0,
             pseg_x1,
             pseg_y1,
+            n_sym_pairs: gpu_sym.len() as u32,
+            n_axial: gpu_axial.len() as u32,
+            n_inline: gpu_inline.len() as u32,
+            n_dyn_corridors: gpu_dyn.len() as u32,
+            edge_comfort_ic: self.cfg.edge_comfort_ic_mm as f32,
+            edge_comfort_passive: self.cfg.edge_comfort_passive_mm as f32,
+            edge_comfort_weight: self.cfg.edge_comfort_weight as f32,
+            hole_comfort: self.cfg.hole_comfort_mm as f32,
+            hole_comfort_weight: self.cfg.hole_comfort_weight as f32,
         };
 
         let gpu_inp = GpuPlacerInput {
@@ -3240,6 +4165,10 @@ impl PlacerContext {
             pre_segs: gpu_psegs,
             barriers: gpu_barriers,
             max_dists: gpu_maxd,
+            sym_pairs: gpu_sym,
+            axial_rules: gpu_axial,
+            inline_rules: gpu_inline,
+            dyn_corridors: gpu_dyn,
             edge_sdf,
             agnd_sdf,
             keepout_mask,
@@ -3250,7 +4179,28 @@ impl PlacerContext {
             init_rng,
         };
 
-        let (gpu_outs, sw_acc, sw_att) = eng.run_placer_pt_sa(&gpu_inp)?;
+        let empty_swaps_snap: HashMap<(String, String), String> = HashMap::new();
+        let live_sa = live_info.map(|(lj, _, _)| drc::LiveEmitter::new(&self.board, lj.to_path_buf()));
+        let (gpu_outs, sw_acc, sw_att) = if let (Some(live), Some((_, r_idx, r_tot))) = (&live_sa, live_info) {
+            let mut snap_cb = |ep: u32, n_ep: u32, spx: &[f32], spy: &[f32], sprot: &[u8], cost: f32| {
+                let mut poses = Vec::with_capacity(n_fps);
+                for fi in 0..n_fps {
+                    let ri = (sprot[fi] as usize) & 3usize;
+                    poses.push((Pt::new(snap05(spx[fi] as f64), snap05(spy[fi] as f64)), fp_rots[fi][ri]));
+                }
+                let board_snap = apply_footprint_poses_and_swaps_to_board(&self.board, &self.fps, &poses, &empty_swaps_snap);
+                live.emit_board_snapshot(
+                    &board_snap,
+                    format!("place R{r_idx}/{r_tot} GPU PT-SA ep {ep}/{n_ep} | cost {cost:.1}"),
+                    false,
+                );
+            };
+            let res = eng.run_placer_pt_sa(&gpu_inp, Some(&mut snap_cb))?;
+            live.finish();
+            res
+        } else {
+            eng.run_placer_pt_sa(&gpu_inp, None)?
+        };
 
         // Per-island diverse selection: preserve best and distinct pin-swap replicas from every PT island
         let n_islands = (n_rep / 64).max(1);
@@ -3351,6 +4301,300 @@ impl PlacerContext {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct AuditFilterCap {
+    pub ref_name: String,
+    pub anchor_ref: String,
+    pub dist_mm: f64,
+    pub max_mm: f64,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AuditAxial {
+    pub ref_name: String,
+    pub ic_ref: String,
+    pub perp_mm: f64,
+    pub along_mm: f64,
+    pub in_range: bool,
+    pub flipped_back: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AuditInline {
+    pub ref_name: String,
+    pub detour_mm: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct AuditSymPair {
+    pub ref_a: String,
+    pub ref_b: String,
+    pub dx_mm: f64,
+    pub dy_asym_mm: f64,
+    pub rot_ok: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PlacementAudit {
+    pub filter_caps: Vec<AuditFilterCap>,
+    pub worst_cap_excess_mm: f64,
+    pub worst_cap_desc: String,
+    pub axial_alignments: Vec<AuditAxial>,
+    pub inline_resistors: Vec<AuditInline>,
+    pub symmetry_pairs: Vec<AuditSymPair>,
+    pub mean_sym_err_mm: f64,
+    pub min_ic_edge_mm: f64,
+    pub min_passive_edge_mm: f64,
+    pub min_hole_mm: f64,
+    pub close_edge_ics: Vec<(String, f64)>,
+    pub circuit_pen: f64,
+}
+
+impl PlacerContext {
+    pub fn audit_placement(&self, poses: &[(Pt, f64)]) -> PlacementAudit {
+        let sc = self.eval_cost_joint(poses, &self.initial_swap_state());
+
+        let mut filter_caps = Vec::with_capacity(self.resolved_maxd.len());
+        let mut worst_cap_excess_mm = 0.0f64;
+        let mut worst_cap_desc = String::new();
+        for md in &self.resolved_maxd {
+            let (pa, ra) = poses[md.fp_a];
+            let (sa, ca) = ra.to_radians().sin_cos();
+            let wa = Pt::new(pa.x + md.lx_a * ca + md.ly_a * sa, pa.y - md.lx_a * sa + md.ly_a * ca);
+            let (pb, rb) = poses[md.fp_b];
+            let (sb, cb) = rb.to_radians().sin_cos();
+            let wb = Pt::new(pb.x + md.lx_b * cb + md.ly_b * sb, pb.y - md.lx_b * sb + md.ly_b * cb);
+            let d = dist(wa, wb);
+            let ex = (d - md.max_mm).max(0.0);
+            if ex > worst_cap_excess_mm {
+                worst_cap_excess_mm = ex;
+                worst_cap_desc = format!(
+                    "{}->{} ({:.2}mm > {:.2}mm)",
+                    self.fps[md.fp_a].ref_name, self.fps[md.fp_b].ref_name, d, md.max_mm
+                );
+            }
+            filter_caps.push(AuditFilterCap {
+                ref_name: self.fps[md.fp_a].ref_name.clone(),
+                anchor_ref: self.fps[md.fp_b].ref_name.clone(),
+                dist_mm: round2(d),
+                max_mm: round2(md.max_mm),
+                ok: d <= md.max_mm + 0.05,
+            });
+        }
+
+        let mut axial_alignments = Vec::with_capacity(self.resolved_axial.len());
+        for ax in &self.resolved_axial {
+            let (pp, rp) = poses[ax.fp_passive];
+            let (p_sn, p_cs) = rp.to_radians().sin_cos();
+            let wp = Pt::new(pp.x + ax.p_lx * p_cs + ax.p_ly * p_sn, pp.y - ax.p_lx * p_sn + ax.p_ly * p_cs);
+            let wopp = Pt::new(
+                pp.x + ax.opp_lx * p_cs + ax.opp_ly * p_sn,
+                pp.y - ax.opp_lx * p_sn + ax.opp_ly * p_cs,
+            );
+            let (pq, rq) = poses[ax.fp_ic];
+            let (q_sn, q_cs) = rq.to_radians().sin_cos();
+            let wq = Pt::new(pq.x + ax.ic_lx * q_cs + ax.ic_ly * q_sn, pq.y - ax.ic_lx * q_sn + ax.ic_ly * q_cs);
+            let vx = wp.x - wq.x;
+            let vy = wp.y - wq.y;
+            let d = (vx * vx + vy * vy).sqrt();
+            let wnx = ax.lnx * q_cs + ax.lny * q_sn;
+            let wny = -ax.lnx * q_sn + ax.lny * q_cs;
+            let along = vx * wnx + vy * wny;
+            let perp = (-vx * wny + vy * wnx).abs();
+            let flipped_back = d <= ax.max_range_mm && dist(wopp, wq) + 0.05 < d && perp >= 0.35;
+            axial_alignments.push(AuditAxial {
+                ref_name: self.fps[ax.fp_passive].ref_name.clone(),
+                ic_ref: self.fps[ax.fp_ic].ref_name.clone(),
+                perp_mm: round2(perp),
+                along_mm: round2(along),
+                in_range: d <= ax.max_range_mm,
+                flipped_back,
+            });
+        }
+
+        let mut inline_resistors = Vec::with_capacity(self.resolved_inline.len());
+        for inl in &self.resolved_inline {
+            let (ps, rs) = poses[inl.fp_src];
+            let (s_sn, s_cs) = rs.to_radians().sin_cos();
+            let ws = Pt::new(
+                ps.x + inl.src_lx * s_cs + inl.src_ly * s_sn,
+                ps.y - inl.src_lx * s_sn + inl.src_ly * s_cs,
+            );
+            let (pd, rd) = poses[inl.fp_dst];
+            let (d_sn, d_cs) = rd.to_radians().sin_cos();
+            let wd = Pt::new(
+                pd.x + inl.dst_lx * d_cs + inl.dst_ly * d_sn,
+                pd.y - inl.dst_lx * d_sn + inl.dst_ly * d_cs,
+            );
+            let pr = poses[inl.fp_res].0;
+            let detour = (dist(pr, ws) + dist(pr, wd) - dist(ws, wd)).max(0.0);
+            inline_resistors.push(AuditInline {
+                ref_name: self.fps[inl.fp_res].ref_name.clone(),
+                detour_mm: round2(detour),
+            });
+        }
+
+        let mut symmetry_pairs = Vec::with_capacity(self.resolved_sym.len());
+        let mut sym_sum = 0.0;
+        for sp in &self.resolved_sym {
+            let (pa, ra) = poses[sp.fp_a];
+            let (pb, rb) = poses[sp.fp_b];
+            let dx = (pa.x - pb.x).abs();
+            let dy_asym = ((pa.y - sp.axis_y) + (pb.y - sp.axis_y)).abs();
+            let rot_ok = if sp.is_2pin_a {
+                ((ra.round() as i32).rem_euclid(180)) == ((rb.round() as i32).rem_euclid(180))
+            } else {
+                ((ra + rb).round() as i32).rem_euclid(360) == 0
+            };
+            sym_sum += dx + dy_asym;
+            symmetry_pairs.push(AuditSymPair {
+                ref_a: self.fps[sp.fp_a].ref_name.clone(),
+                ref_b: self.fps[sp.fp_b].ref_name.clone(),
+                dx_mm: round2(dx),
+                dy_asym_mm: round2(dy_asym),
+                rot_ok,
+            });
+        }
+        let mean_sym_err_mm = if symmetry_pairs.is_empty() {
+            0.0
+        } else {
+            round2(sym_sum / (symmetry_pairs.len() as f64))
+        };
+
+        let mut min_ic_edge_mm = f64::INFINITY;
+        let mut min_passive_edge_mm = f64::INFINITY;
+        let mut min_hole_mm = f64::INFINITY;
+        let mut close_edge_ics = Vec::new();
+        for &fi in &self.movable_indices {
+            if self.rails[fi].is_some() {
+                continue;
+            }
+            let cbb = self.fps[fi].rotated_courtyard_bbox(poses[fi].0, poses[fi].1);
+            if !self.board.edge.is_empty() {
+                let mut med = f64::INFINITY;
+                for pt in [
+                    Pt::new(cbb.x0, cbb.y0),
+                    Pt::new(cbb.x1, cbb.y0),
+                    Pt::new(cbb.x1, cbb.y1),
+                    Pt::new(cbb.x0, cbb.y1),
+                ] {
+                    let ed = self
+                        .board
+                        .edge
+                        .iter()
+                        .map(|ep| pt_poly_signed_dist(pt, ep))
+                        .fold(-100.0f64, f64::max);
+                    med = med.min(ed);
+                }
+                if self.fps[fi].pads.len() >= 3 {
+                    min_ic_edge_mm = min_ic_edge_mm.min(med);
+                    if self.cfg.edge_comfort_ic_mm > 0.0 && med < self.cfg.edge_comfort_ic_mm - 0.05 {
+                        close_edge_ics.push((self.fps[fi].ref_name.clone(), round2(med)));
+                    }
+                } else {
+                    min_passive_edge_mm = min_passive_edge_mm.min(med);
+                }
+            }
+            for h in &self.holes {
+                if h.owner_fp == Some(fi) || h.r < 0.75 {
+                    continue;
+                }
+                let dh = if (h.a.x >= cbb.x0 && h.a.x <= cbb.x1 && h.a.y >= cbb.y0 && h.a.y <= cbb.y1)
+                    || (h.b.x >= cbb.x0 && h.b.x <= cbb.x1 && h.b.y >= cbb.y0 && h.b.y <= cbb.y1)
+                {
+                    0.0
+                } else {
+                    let corners = [
+                        Pt::new(cbb.x0, cbb.y0),
+                        Pt::new(cbb.x1, cbb.y0),
+                        Pt::new(cbb.x1, cbb.y1),
+                        Pt::new(cbb.x0, cbb.y1),
+                    ];
+                    (0..4)
+                        .map(|k| seg_seg_dist(h.a, h.b, corners[k], corners[(k + 1) % 4]))
+                        .fold(f64::INFINITY, f64::min)
+                };
+                min_hole_mm = min_hole_mm.min((dh - h.r).max(0.0));
+            }
+        }
+
+        let circuit_pen = sc.max_dist_pen + sc.sym_pen + sc.axial_pen + sc.inline_pen + sc.comfort_pen;
+        PlacementAudit {
+            filter_caps,
+            worst_cap_excess_mm: round2(worst_cap_excess_mm),
+            worst_cap_desc,
+            axial_alignments,
+            inline_resistors,
+            symmetry_pairs,
+            mean_sym_err_mm,
+            min_ic_edge_mm: if min_ic_edge_mm.is_finite() { round2(min_ic_edge_mm) } else { 0.0 },
+            min_passive_edge_mm: if min_passive_edge_mm.is_finite() { round2(min_passive_edge_mm) } else { 0.0 },
+            min_hole_mm: if min_hole_mm.is_finite() { round2(min_hole_mm) } else { 0.0 },
+            close_edge_ics,
+            circuit_pen: round2(circuit_pen),
+        }
+    }
+
+    pub fn format_audit_json(&self, audit: &PlacementAudit) -> String {
+        let caps_json: Vec<String> = audit
+            .filter_caps
+            .iter()
+            .map(|c| {
+                format!(
+                    "    {{\"ref\": \"{}\", \"anchor\": \"{}\", \"dist_mm\": {:.2}, \"max_mm\": {:.2}, \"ok\": {}}}",
+                    c.ref_name, c.anchor_ref, c.dist_mm, c.max_mm, c.ok
+                )
+            })
+            .collect();
+        let axial_json: Vec<String> = audit
+            .axial_alignments
+            .iter()
+            .map(|a| {
+                format!(
+                    "    {{\"ref\": \"{}\", \"ic\": \"{}\", \"perp_mm\": {:.2}, \"along_mm\": {:.2}, \"in_range\": {}, \"flipped_back\": {}}}",
+                    a.ref_name, a.ic_ref, a.perp_mm, a.along_mm, a.in_range, a.flipped_back
+                )
+            })
+            .collect();
+        let inl_json: Vec<String> = audit
+            .inline_resistors
+            .iter()
+            .map(|r| format!("    {{\"ref\": \"{}\", \"detour_mm\": {:.2}}}", r.ref_name, r.detour_mm))
+            .collect();
+        let sym_json: Vec<String> = audit
+            .symmetry_pairs
+            .iter()
+            .map(|s| {
+                format!(
+                    "    {{\"ref_a\": \"{}\", \"ref_b\": \"{}\", \"dx_mm\": {:.2}, \"dy_asym_mm\": {:.2}, \"rot_ok\": {}}}",
+                    s.ref_a, s.ref_b, s.dx_mm, s.dy_asym_mm, s.rot_ok
+                )
+            })
+            .collect();
+        let close_json: Vec<String> = audit
+            .close_edge_ics
+            .iter()
+            .map(|(r, d)| format!("    {{\"ref\": \"{}\", \"edge_mm\": {:.2}}}", r, d))
+            .collect();
+        format!(
+            "{{\n  \"circuit_pen\": {:.2},\n  \"mean_sym_err_mm\": {:.2},\n  \"worst_cap_excess_mm\": {:.2},\n  \"worst_cap_desc\": \"{}\",\n  \"min_ic_edge_mm\": {:.2},\n  \"min_passive_edge_mm\": {:.2},\n  \"min_hole_mm\": {:.2},\n  \"close_edge_ics\": [\n{}\n  ],\n  \"filter_caps\": [\n{}\n  ],\n  \"axial_alignments\": [\n{}\n  ],\n  \"inline_resistors\": [\n{}\n  ],\n  \"symmetry_pairs\": [\n{}\n  ]\n}}\n",
+            audit.circuit_pen,
+            audit.mean_sym_err_mm,
+            audit.worst_cap_excess_mm,
+            audit.worst_cap_desc.replace('"', "'"),
+            audit.min_ic_edge_mm,
+            audit.min_passive_edge_mm,
+            audit.min_hole_mm,
+            close_json.join(",\n"),
+            caps_json.join(",\n"),
+            axial_json.join(",\n"),
+            inl_json.join(",\n"),
+            sym_json.join(",\n"),
+        )
+    }
+}
+
 pub struct RouteEvalResult {
     #[allow(dead_code)]
     pub cand_id: usize,
@@ -3359,10 +4603,16 @@ pub struct RouteEvalResult {
     pub poses: Vec<(Pt, f64)>,
     pub swap_state: Vec<Vec<Option<usize>>>,
     pub converged: bool,
+    pub diff_ok: bool,
     pub total_vias: usize,
     pub total_sig_vias: usize,
     pub region_vias: usize,
     pub region_sig_vias: usize,
+    pub short_3mm: usize,
+    pub short_2mm: usize,
+    pub short_1_5mm: usize,
+    pub sig_vias_by_net: HashMap<usize, usize>,
+    pub short_hop_nets: HashSet<usize>,
     pub drc_viols: usize,
     pub unconn: usize,
 }
@@ -3387,9 +4637,13 @@ fn eval_candidate_with_router(
     sa_score: &ScoreBreakdown,
     plan: Option<&Path>,
     rules: Option<&drc::DruRules>,
+    live_json: Option<&Path>,
+    stage_prefix: &str,
 ) -> RouteEvalResult {
     let pin_swaps = ctx.swap_state_to_map(swap_state);
     let board_c = apply_footprint_poses_and_swaps_to_board(&ctx.board, &ctx.fps, poses, &pin_swaps);
+    let live_emitter = live_json
+        .map(|lj| std::sync::Arc::new(drc::LiveEmitter::new(&board_c, lj.to_path_buf()).with_stage_prefix(stage_prefix)));
     let rplan = match plan {
         Some(p) => RoutingPlan::load_file(p, &board_c).unwrap_or_else(|_| RoutingPlan::empty(board_c.nets.len())),
         None => RoutingPlan::empty(board_c.nets.len()),
@@ -3402,6 +4656,7 @@ fn eval_candidate_with_router(
     limits.max_secs = 48.0;
     limits.stuck_dir = None;
     limits.fail_on_stall = false;
+    limits.live = live_emitter.clone();
 
     let (routes, stuck) = solver::solve_board(&board_c, &mut grid, &tasks, &rplan, &limits);
     let incomplete = routes.iter().filter(|r| !r.complete).count();
@@ -3417,6 +4672,33 @@ fn eval_candidate_with_router(
     tidy::tie_dangling_fixed_stubs(&board_c, &mut segs, &arcs, &vias);
 
     let (rep, _filled) = drc::run_full_drc_with_pour(&board_c, &segs, &arcs, &vias, &power_polys, rules);
+    if let Some(live) = &live_emitter {
+        let total_sig_vias_live = vias.iter().filter(|v| is_signal_via(&board_c, v)).count();
+        let drc_msgs: Vec<String> = rep.violations.iter().take(20).map(|v| v.format_line()).collect();
+        live.emit_geometry(
+            &board_c,
+            &segs,
+            &arcs,
+            &vias,
+            &power_polys,
+            &routes,
+            &drc_msgs,
+            drc::LiveMeta {
+                stage: format!("done (drc={} unconn={})", rep.violations.len(), rep.unconnected.len()),
+                trial: cand_id + 1,
+                total_trials: 1,
+                iter: 0,
+                shared_cells: 0,
+                pres: 0.0,
+                sig_vias: total_sig_vias_live,
+                total_vias: vias.len(),
+                elapsed_ms: live.elapsed_ms(),
+                done: false,
+            },
+            false,
+        );
+        live.finish();
+    }
     if !rep.violations.is_empty() || !rep.unconnected.is_empty() {
         eprintln!(
             "[rroute-place]   {} diagnostics: drc={} unconn={}",
@@ -3442,6 +4724,37 @@ fn eval_candidate_with_router(
         .filter(|v| v.xy.x >= x_cut && v.xy.x <= ctx.reg_bbox.x1 + 2.0 && is_signal_via(&board_c, v))
         .count();
 
+    let diff_ok = diffpair::route_usb_diff_pairs(&board_c, &grid).routes_by_net.len() == 4;
+    let mut sig_vias_by_net_map: HashMap<usize, Vec<Pt>> = HashMap::new();
+    for v in &vias {
+        if is_signal_via(&board_c, v) {
+            sig_vias_by_net_map.entry(v.net_id).or_default().push(v.xy);
+        }
+    }
+    let mut sig_vias_by_net: HashMap<usize, usize> = HashMap::new();
+    let mut short_hop_nets: HashSet<usize> = HashSet::new();
+    let mut short_3mm = 0usize;
+    let mut short_2mm = 0usize;
+    let mut short_1_5mm = 0usize;
+    for (nid, pts) in sig_vias_by_net_map {
+        sig_vias_by_net.insert(nid, pts.len());
+        for a in 0..pts.len() {
+            for b in (a + 1)..pts.len() {
+                let d = dist(pts[a], pts[b]);
+                if d <= 3.0 + 1e-9 {
+                    short_3mm += 1;
+                    short_hop_nets.insert(nid);
+                }
+                if d <= 2.0 + 1e-9 {
+                    short_2mm += 1;
+                }
+                if d <= 1.5 + 1e-9 {
+                    short_1_5mm += 1;
+                }
+            }
+        }
+    }
+
     RouteEvalResult {
         cand_id,
         label: label.to_string(),
@@ -3449,10 +4762,16 @@ fn eval_candidate_with_router(
         poses: poses.to_vec(),
         swap_state: swap_state.to_vec(),
         converged,
+        diff_ok,
         total_vias: vias.len(),
         total_sig_vias,
         region_vias,
         region_sig_vias,
+        short_3mm,
+        short_2mm,
+        short_1_5mm,
+        sig_vias_by_net,
+        short_hop_nets,
         drc_viols: rep.violations.len(),
         unconn: rep.unconnected.len(),
     }
@@ -3513,7 +4832,7 @@ pub fn parse_corridor_barriers(plan_path: &Path, board: &BoardModel) -> Vec<Barr
 pub fn run_place_cli(args: &[String]) {
     if args.len() < 3 {
         eprintln!(
-            "Usage: rroute --place <board.kicad_pcb> [--place-config <place.json>] [--plan <routing_plan.json>] [--dru <rules.kicad_dru>] [--out-place <out.json>] [--place-route-top <K>] [--focus-box x0,y0,x1,y1] [--focus-keep-swaps] [--no-gpu]"
+            "Usage: rroute --place <board.kicad_pcb> [--place-config <place.json>] [--plan <routing_plan.json>] [--dru <rules.kicad_dru>] [--out-place <out.json>] [--audit-out <audit.json>] [--live-json <live.json>] [--place-route-top <K>] [--feedback-rounds <N>] [--focus-box x0,y0,x1,y1] [--focus-keep-swaps] [--no-gpu]"
         );
         std::process::exit(2);
     }
@@ -3522,7 +4841,10 @@ pub fn run_place_cli(args: &[String]) {
     let mut plan_path: Option<PathBuf> = None;
     let mut dru_path: Option<PathBuf> = None;
     let mut out_place: Option<PathBuf> = None;
+    let mut audit_out: Option<PathBuf> = None;
+    let mut live_json: Option<PathBuf> = None;
     let mut override_top_k: Option<usize> = None;
+    let mut override_feedback_rounds: Option<usize> = None;
     let mut focus_box: Option<(f64, f64, f64, f64)> = None;
     let mut focus_keep_swaps = false;
     let mut i = 3;
@@ -3539,8 +4861,17 @@ pub fn run_place_cli(args: &[String]) {
         } else if args[i] == "--out-place" && i + 1 < args.len() {
             out_place = Some(PathBuf::from(&args[i + 1]));
             i += 2;
+        } else if args[i] == "--audit-out" && i + 1 < args.len() {
+            audit_out = Some(PathBuf::from(&args[i + 1]));
+            i += 2;
+        } else if args[i] == "--live-json" && i + 1 < args.len() {
+            live_json = Some(PathBuf::from(&args[i + 1]));
+            i += 2;
         } else if args[i] == "--place-route-top" && i + 1 < args.len() {
             override_top_k = Some(args[i + 1].parse().expect("parse --place-route-top"));
+            i += 2;
+        } else if args[i] == "--feedback-rounds" && i + 1 < args.len() {
+            override_feedback_rounds = Some(args[i + 1].parse::<usize>().expect("parse --feedback-rounds").max(1));
             i += 2;
         } else if args[i] == "--focus-box" && i + 1 < args.len() {
             let parts: Vec<f64> = args[i + 1]
@@ -3580,6 +4911,9 @@ pub fn run_place_cli(args: &[String]) {
     };
     if let Some(k) = override_top_k {
         cfg.route_top_k = k;
+    }
+    if let Some(fr) = override_feedback_rounds {
+        cfg.feedback_rounds = fr;
     }
 
     if let Some((fx0, fy0, fx1, fy1)) = focus_box {
@@ -3680,90 +5014,124 @@ pub fn run_place_cli(args: &[String]) {
         .as_deref()
         .map(|p| parse_corridor_barriers(p, &board))
         .unwrap_or_default();
-    let ctx = PlacerContext::new(board, fps, cfg, &extra_segs, &extra_arcs)
-        .with_corridor_barriers(corridor_barriers);
-    let base_poses = ctx.initial_poses();
-    let base_swaps = ctx.initial_swap_state();
-    let base_score = ctx.eval_cost_joint(&base_poses, &base_swaps);
-    let swappable_pins: usize = ctx.domains.iter().map(|d| d.slots.len()).sum();
-    let illegal_refs: Vec<String> = ctx
-        .movable_indices
-        .iter()
-        .filter(|&&fi| !ctx.is_legal_at(&base_poses, fi, base_poses[fi].0, base_poses[fi].1))
-        .map(|&fi| ctx.fps[fi].ref_name.clone())
-        .collect();
-    eprintln!(
-        "[rroute-place] {} total footprints, {} movable, {} swap domains ({} pins), {} active nets, {} F.Cu pre-seg obstacles",
-        ctx.fps.len(),
-        ctx.movable_indices.len(),
-        ctx.domains.len(),
-        swappable_pins,
-        ctx.active_nets.len(),
-        ctx.fcu_pre_segs.len()
-    );
-    eprintln!(
-        "[rroute-place] baseline: total={:.2} mst={:.2}mm cross={} (fixed={}, barrier={}) orient={} cong={:.2} maxd={:.2} legal={} (illegal={:?})",
-        base_score.total,
-        base_score.mst_mm,
-        base_score.crossings,
-        base_score.fixed_crossings,
-        base_score.barrier_crossings,
-        base_score.orient_hits,
-        base_score.congestion,
-        base_score.max_dist_pen,
-        illegal_refs.is_empty(),
-        illegal_refs
-    );
+    let rules = dru_path
+        .as_deref()
+        .and_then(|p| drc::DruRules::from_file(p).ok());
 
-    let t_sa = Instant::now();
-    let mut used_gpu = false;
-    let mut pt_swaps = (0usize, 0usize);
-    let mut chains: Vec<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> =
-        if ctx.can_use_gpu_placer() {
-            if let Some(eng) = crate::gpu::global() {
-                let n_rep = ctx.cfg.num_starts.max(32);
-                match ctx.run_pt_sa_gpu(&eng, n_rep, ctx.cfg.sa_steps) {
-                    Ok((res, sa_acc, sa_att)) => {
-                        used_gpu = true;
-                        pt_swaps = (sa_acc, sa_att);
-                        res
+    let n_rounds = if cfg.route_top_k > 0 { cfg.feedback_rounds.max(1) } else { 1 };
+    let base_seed = cfg.seed;
+    let mut net_weight_mult: HashMap<usize, f64> = HashMap::new();
+    let mut seed_poses: Option<Vec<(Pt, f64)>> = None;
+    let mut seed_swaps: Option<Vec<Vec<Option<usize>>>> = None;
+    let mut all_round_results: Vec<RouteEvalResult> = Vec::new();
+    let mut sa_only_fallback: Option<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> = None;
+
+    for fb_round in 0..n_rounds {
+        let mut r_cfg = cfg.clone();
+        r_cfg.seed = base_seed.wrapping_add((fb_round as u64) * 1000);
+        let ctx = PlacerContext::new(board.clone(), fps.clone(), r_cfg, &extra_segs, &extra_arcs)
+            .with_corridor_barriers(corridor_barriers.clone())
+            .with_seed_state(seed_poses.clone(), seed_swaps.clone())
+            .with_net_weight_mult(&net_weight_mult);
+        let base_poses = ctx.initial_poses();
+        let base_swaps = ctx.initial_swap_state();
+        let base_score = ctx.eval_cost_joint(&base_poses, &base_swaps);
+        let swappable_pins: usize = ctx.domains.iter().map(|d| d.slots.len()).sum();
+        let illegal_refs: Vec<String> = ctx
+            .movable_indices
+            .iter()
+            .filter(|&&fi| !ctx.is_legal_at(&base_poses, fi, base_poses[fi].0, base_poses[fi].1))
+            .map(|&fi| ctx.fps[fi].ref_name.clone())
+            .collect();
+        eprintln!(
+            "[rroute-place] [round {}/{}] {} total fps, {} movable, {} swap domains ({} pins), {} active nets, {} F.Cu pre-segs (sym={}, ax={}, inl={}, dyn={})",
+            fb_round + 1,
+            n_rounds,
+            ctx.fps.len(),
+            ctx.movable_indices.len(),
+            ctx.domains.len(),
+            swappable_pins,
+            ctx.active_nets.len(),
+            ctx.fcu_pre_segs.len(),
+            ctx.resolved_sym.len(),
+            ctx.resolved_axial.len(),
+            ctx.resolved_inline.len(),
+            ctx.resolved_dyn_corridors.len(),
+        );
+        eprintln!(
+            "[rroute-place] baseline: total={:.2} mst={:.2}mm cross={} (fixed={}, barrier={}) orient={} cong={:.2} maxd={:.2} sym={:.2} ax={:.2} inl={:.2} cmf={:.2} dyn={:.2} legal={} (illegal={:?})",
+            base_score.total,
+            base_score.mst_mm,
+            base_score.crossings,
+            base_score.fixed_crossings,
+            base_score.barrier_crossings,
+            base_score.orient_hits,
+            base_score.congestion,
+            base_score.max_dist_pen,
+            base_score.sym_pen,
+            base_score.axial_pen,
+            base_score.inline_pen,
+            base_score.comfort_pen,
+            base_score.dyn_corridor_pen,
+            illegal_refs.is_empty(),
+            illegal_refs
+        );
+
+        let t_sa = Instant::now();
+        let mut used_gpu = false;
+        let mut pt_swaps = (0usize, 0usize);
+        let mut chains: Vec<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> =
+            if ctx.can_use_gpu_placer() {
+                if let Some(eng) = crate::gpu::global() {
+                    let n_rep = ctx.cfg.num_starts.max(32);
+                    let live_info = live_json.as_deref().map(|p| (p, fb_round + 1, n_rounds));
+                    match ctx.run_pt_sa_gpu(&eng, n_rep, ctx.cfg.sa_steps, live_info) {
+                        Ok((res, sa_acc, sa_att)) => {
+                            used_gpu = true;
+                            pt_swaps = (sa_acc, sa_att);
+                            res
+                        }
+                        Err(e) => {
+                            eprintln!("[rroute-place] FATAL: GPU PT-SA failed: {e}");
+                            eprintln!("[rroute-place] Aborting instead of silently falling back to CPU (pass --no-gpu to run on CPU).");
+                            std::process::exit(1);
+                        }
                     }
-                    Err(e) => {
-                        eprintln!("[rroute-place] GPU PT-SA fallback to CPU ({e})");
-                        Vec::new()
-                    }
+                } else {
+                    Vec::new()
                 }
             } else {
                 Vec::new()
-            }
-        } else {
-            Vec::new()
-        };
-    if !used_gpu {
-        chains = (0..ctx.cfg.num_starts)
-            .into_par_iter()
-            .map(|s| ctx.run_sa_chain(s))
-            .collect();
-        chains.sort_by(|a, b| a.0.total.total_cmp(&b.0.total));
-    }
-    eprintln!(
-        "[rroute-place] Stage 2 ({} {} starts x {} steps{}) in {:.2}s; best SA: total={:.2} mst={:.2}mm cross={} (fixed={}, barrier={}) orient={}",
-        ctx.cfg.num_starts.max(if used_gpu { 32 } else { 1 }),
-        if used_gpu { "GPU PT-SA" } else { "CPU parallel SA" },
-        ctx.cfg.sa_steps,
-        if used_gpu {
-            format!(", PT exchanges {}/{}", pt_swaps.0, pt_swaps.1)
-        } else {
-            String::new()
-        },
-        t_sa.elapsed().as_secs_f64(),
-        chains[0].0.total,
-        chains[0].0.mst_mm,
-        chains[0].0.crossings,
-        chains[0].0.fixed_crossings,
-        chains[0].0.barrier_crossings,
-        chains[0].0.orient_hits,
-    );
+            };
+        if !used_gpu {
+            chains = (0..ctx.cfg.num_starts)
+                .into_par_iter()
+                .map(|s| ctx.run_sa_chain(s))
+                .collect();
+            chains.sort_by(|a, b| a.0.total.total_cmp(&b.0.total));
+        }
+        eprintln!(
+            "[rroute-place] Stage 2 ({} {} starts x {} steps{}) in {:.2}s; best SA: total={:.2} mst={:.2}mm cross={} (fixed={}, barrier={}) orient={} sym={:.2} ax={:.2} inl={:.2} cmf={:.2}",
+            ctx.cfg.num_starts.max(if used_gpu { 32 } else { 1 }),
+            if used_gpu { "GPU PT-SA" } else { "CPU parallel SA" },
+            ctx.cfg.sa_steps,
+            if used_gpu {
+                format!(", PT exchanges {}/{}", pt_swaps.0, pt_swaps.1)
+            } else {
+                String::new()
+            },
+            t_sa.elapsed().as_secs_f64(),
+            chains[0].0.total,
+            chains[0].0.mst_mm,
+            chains[0].0.crossings,
+            chains[0].0.fixed_crossings,
+            chains[0].0.barrier_crossings,
+            chains[0].0.orient_hits,
+            chains[0].0.sym_pen,
+            chains[0].0.axial_pen,
+            chains[0].0.inline_pen,
+            chains[0].0.comfort_pen,
+        );
 
     // Pick Pareto-diverse top-K SA candidates for Stage 3 router-in-the-loop verification
     let target_k = ctx.cfg.route_top_k.max(1);
@@ -3914,84 +5282,170 @@ pub fn run_place_cli(args: &[String]) {
         n_b_planar
     );
 
-    let rules = dru_path
-        .as_deref()
-        .and_then(|p| drc::DruRules::from_file(p).ok());
+        if ctx.cfg.route_top_k > 0 {
+            let mut round_results = Vec::new();
+            if fb_round == 0 {
+                let sp = format!("place R{}/{} baseline", fb_round + 1, n_rounds);
+                round_results.push(eval_candidate_with_router(
+                    0,
+                    "baseline",
+                    &ctx,
+                    &base_poses,
+                    &base_swaps,
+                    &base_score,
+                    plan_path.as_deref(),
+                    rules.as_ref(),
+                    live_json.as_deref(),
+                    &sp,
+                ));
+            }
+            let total_cands = diverse.len();
+            for (idx, (sc, ps, sw)) in diverse.iter().enumerate() {
+                let lbl = if fb_round == 0 {
+                    format!("sa_cand_{}", idx + 1)
+                } else {
+                    format!("r{}_cand_{}", fb_round + 1, idx + 1)
+                };
+                let sp = format!("place R{}/{} cand {}/{}", fb_round + 1, n_rounds, idx + 1, total_cands);
+                round_results.push(eval_candidate_with_router(
+                    all_round_results.len() + round_results.len(),
+                    &lbl,
+                    &ctx,
+                    ps,
+                    sw,
+                    sc,
+                    plan_path.as_deref(),
+                    rules.as_ref(),
+                    live_json.as_deref(),
+                    &sp,
+                ));
+            }
+            eprintln!("[rroute-place] Stage 3 router-in-the-loop ranking (round {}):", fb_round + 1);
+            for r in &round_results {
+                let via_score = 3 * r.total_sig_vias + r.total_vias;
+                eprintln!(
+                    "  {:12} sa={:6.2} mst={:6.2}mm cross={:2} diff={} | conv={} total_vias={:3} sig_vias={:3} score={:3} sh(3/2/1.5)={}/{}/{} drc={} unconn={}",
+                    r.label,
+                    r.sa_score.total,
+                    r.sa_score.mst_mm,
+                    r.sa_score.crossings + r.sa_score.fixed_crossings,
+                    r.diff_ok,
+                    r.converged,
+                    r.total_vias,
+                    r.total_sig_vias,
+                    via_score,
+                    r.short_3mm,
+                    r.short_2mm,
+                    r.short_1_5mm,
+                    r.drc_viols,
+                    r.unconn,
+                );
+            }
+            all_round_results.extend(round_results);
 
+            let cmp_res = |a: &RouteEvalResult, b: &RouteEvalResult| {
+                let a_clean = a.converged && a.drc_viols == 0 && a.unconn == 0;
+                let b_clean = b.converged && b.drc_viols == 0 && b.unconn == 0;
+                let a_comp = 3 * a.total_sig_vias + a.total_vias + 12 * a.short_1_5mm + 4 * a.short_2mm;
+                let b_comp = 3 * b.total_sig_vias + b.total_vias + 12 * b.short_1_5mm + 4 * b.short_2mm;
+                let a_cpen = a.sa_score.max_dist_pen + a.sa_score.sym_pen + a.sa_score.axial_pen + a.sa_score.inline_pen + a.sa_score.comfort_pen;
+                let b_cpen = b.sa_score.max_dist_pen + b.sa_score.sym_pen + b.sa_score.axial_pen + b.sa_score.inline_pen + b.sa_score.comfort_pen;
+                b_clean
+                    .cmp(&a_clean)
+                    .then_with(|| (a.drc_viols + a.unconn).cmp(&(b.drc_viols + b.unconn)))
+                    .then_with(|| b.diff_ok.cmp(&a.diff_ok))
+                    .then_with(|| a_comp.cmp(&b_comp))
+                    .then_with(|| a.total_sig_vias.cmp(&b.total_sig_vias))
+                    .then_with(|| a.total_vias.cmp(&b.total_vias))
+                    .then_with(|| a_cpen.total_cmp(&b_cpen))
+                    .then_with(|| a.sa_score.total.total_cmp(&b.sa_score.total))
+            };
+            let mut ranked_idx: Vec<usize> = (0..all_round_results.len()).collect();
+            ranked_idx.sort_by(|&i, &j| cmp_res(&all_round_results[i], &all_round_results[j]));
+            let best_so_far = &all_round_results[ranked_idx[0]];
+
+            if fb_round + 1 < n_rounds {
+                seed_poses = Some(best_so_far.poses.clone());
+                seed_swaps = Some(best_so_far.swap_state.clone());
+                net_weight_mult.clear();
+                let mut hotspots: Vec<(f64, String, usize)> = Vec::new();
+                for (&nid, &vc) in &best_so_far.sig_vias_by_net {
+                    let is_short = best_so_far.short_hop_nets.contains(&nid);
+                    if vc >= 2 || is_short {
+                        let base_m = if vc >= 2 {
+                            (1.0 + 0.45 * ((vc - 1) as f64)).min(3.5)
+                        } else {
+                            1.0
+                        };
+                        let mult = (if is_short { base_m * 1.5 } else { base_m }).min(4.0);
+                        net_weight_mult.insert(nid, mult);
+                        hotspots.push((mult, board.nets[nid].name.clone(), vc));
+                    }
+                }
+                hotspots.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.2.cmp(&a.2)));
+                let desc: Vec<String> = hotspots
+                    .iter()
+                    .take(8)
+                    .map(|(m, n, v)| format!("{n}({v}v*{m:.2})"))
+                    .collect();
+                eprintln!(
+                    "[rroute-place] feedback round {} -> boosting {} hotspot nets from winner '{}': [{}]",
+                    fb_round + 1,
+                    net_weight_mult.len(),
+                    best_so_far.label,
+                    desc.join(", ")
+                );
+            }
+        } else {
+            sa_only_fallback = Some(
+                diverse
+                    .into_iter()
+                    .next()
+                    .unwrap_or((base_score, base_poses, base_swaps.clone())),
+            );
+        }
+    }
+
+    let ctx = PlacerContext::new(board, fps, cfg, &extra_segs, &extra_arcs)
+        .with_corridor_barriers(corridor_barriers);
     let (best_poses, best_swaps, best_label, best_eval_summary, ranked_top_cands): (
         Vec<(Pt, f64)>,
         Vec<Vec<Option<usize>>>,
         String,
         String,
         Vec<(String, usize, usize, usize, usize, usize, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)>,
-    ) = if ctx.cfg.route_top_k > 0 {
-        let mut results = Vec::new();
-        results.push(eval_candidate_with_router(
-            0,
-            "baseline",
-            &ctx,
-            &base_poses,
-            &base_swaps,
-            &base_score,
-            plan_path.as_deref(),
-            rules.as_ref(),
-        ));
-        for (idx, (sc, ps, sw)) in diverse.iter().enumerate() {
-            results.push(eval_candidate_with_router(
-                idx + 1,
-                &format!("sa_cand_{}", idx + 1),
-                &ctx,
-                ps,
-                sw,
-                sc,
-                plan_path.as_deref(),
-                rules.as_ref(),
-            ));
-        }
-        eprintln!("[rroute-place] Stage 3 router-in-the-loop ranking:");
-        for r in &results {
-            let via_score = 3 * r.total_sig_vias + r.total_vias;
-            eprintln!(
-                "  {:10} sa={:6.2} mst={:6.2}mm cross={:2} orient={:2} | conv={} total_vias={:3} sig_vias={:3} score={:3} reg_vias={:2} reg_sig={:2} drc={} unconn={}",
-                r.label,
-                r.sa_score.total,
-                r.sa_score.mst_mm,
-                r.sa_score.crossings + r.sa_score.fixed_crossings,
-                r.sa_score.orient_hits,
-                r.converged,
-                r.total_vias,
-                r.total_sig_vias,
-                via_score,
-                r.region_vias,
-                r.region_sig_vias,
-                r.drc_viols,
-                r.unconn,
-            );
-        }
+    ) = if !all_round_results.is_empty() {
         let cmp_res = |a: &RouteEvalResult, b: &RouteEvalResult| {
             let a_clean = a.converged && a.drc_viols == 0 && a.unconn == 0;
             let b_clean = b.converged && b.drc_viols == 0 && b.unconn == 0;
-            let a_via_score = 3 * a.total_sig_vias + a.total_vias;
-            let b_via_score = 3 * b.total_sig_vias + b.total_vias;
+            let a_comp = 3 * a.total_sig_vias + a.total_vias + 12 * a.short_1_5mm + 4 * a.short_2mm;
+            let b_comp = 3 * b.total_sig_vias + b.total_vias + 12 * b.short_1_5mm + 4 * b.short_2mm;
+            let a_cpen = a.sa_score.max_dist_pen + a.sa_score.sym_pen + a.sa_score.axial_pen + a.sa_score.inline_pen + a.sa_score.comfort_pen;
+            let b_cpen = b.sa_score.max_dist_pen + b.sa_score.sym_pen + b.sa_score.axial_pen + b.sa_score.inline_pen + b.sa_score.comfort_pen;
             b_clean
                 .cmp(&a_clean)
                 .then_with(|| (a.drc_viols + a.unconn).cmp(&(b.drc_viols + b.unconn)))
-                .then_with(|| a_via_score.cmp(&b_via_score))
+                .then_with(|| b.diff_ok.cmp(&a.diff_ok))
+                .then_with(|| a_comp.cmp(&b_comp))
                 .then_with(|| a.total_sig_vias.cmp(&b.total_sig_vias))
                 .then_with(|| a.total_vias.cmp(&b.total_vias))
-                .then_with(|| a.region_sig_vias.cmp(&b.region_sig_vias))
+                .then_with(|| a_cpen.total_cmp(&b_cpen))
                 .then_with(|| a.sa_score.total.total_cmp(&b.sa_score.total))
         };
-        let mut ranked_idx: Vec<usize> = (0..results.len()).collect();
-        ranked_idx.sort_by(|&i, &j| cmp_res(&results[i], &results[j]));
-        let best = &results[ranked_idx[0]];
+        let mut ranked_idx: Vec<usize> = (0..all_round_results.len()).collect();
+        ranked_idx.sort_by(|&i, &j| cmp_res(&all_round_results[i], &all_round_results[j]));
+        let best = &all_round_results[ranked_idx[0]];
         let best_score = 3 * best.total_sig_vias + best.total_vias;
         let summary = format!(
-            "winner={} total_sig_vias={} total_vias={} via_score={} region_sig_vias={} region_vias={} mst_mm={:.2} cross={} orient={} drc={} unconn={}",
+            "winner={} total_sig_vias={} total_vias={} via_score={} short_hops(3/2/1.5)={}/{}/{} diff_ok={} region_sig_vias={} region_vias={} mst_mm={:.2} cross={} orient={} drc={} unconn={}",
             best.label,
             best.total_sig_vias,
             best.total_vias,
             best_score,
+            best.short_3mm,
+            best.short_2mm,
+            best.short_1_5mm,
+            best.diff_ok,
             best.region_sig_vias,
             best.region_vias,
             best.sa_score.mst_mm,
@@ -4004,7 +5458,7 @@ pub fn run_place_cli(args: &[String]) {
             .iter()
             .take(3)
             .map(|&ri| {
-                let r = &results[ri];
+                let r = &all_round_results[ri];
                 (
                     r.label.clone(),
                     r.total_sig_vias,
@@ -4019,7 +5473,7 @@ pub fn run_place_cli(args: &[String]) {
             .collect();
         (best.poses.clone(), best.swap_state.clone(), best.label.clone(), summary, top_cands)
     } else {
-        let (sc, ps, sw) = diverse.into_iter().next().unwrap_or((base_score, base_poses, base_swaps.clone()));
+        let (sc, ps, sw) = sa_only_fallback.expect("sa_only fallback");
         let summary = format!(
             "winner=sa_only mst_mm={:.2} cross={} orient={} total={:.2}",
             sc.mst_mm,
@@ -4030,10 +5484,32 @@ pub fn run_place_cli(args: &[String]) {
         (ps, sw, "sa_only".to_string(), summary, Vec::new())
     };
 
+    let audit = ctx.audit_placement(&best_poses);
+    eprintln!(
+        "[rroute-audit] circuit_pen={:.2} mean_sym_err={:.2}mm worst_cap_excess={:.2}mm ({}) min_ic_edge={:.2}mm min_hole={:.2}mm close_edge_ics={:?}",
+        audit.circuit_pen,
+        audit.mean_sym_err_mm,
+        audit.worst_cap_excess_mm,
+        if audit.worst_cap_desc.is_empty() { "none" } else { audit.worst_cap_desc.as_str() },
+        audit.min_ic_edge_mm,
+        audit.min_hole_mm,
+        audit.close_edge_ics,
+    );
+    if let Some(ap) = &audit_out {
+        fs::write(ap, ctx.format_audit_json(&audit)).expect("write audit json");
+        eprintln!("[rroute-audit] wrote {}", ap.display());
+    }
+
     eprintln!(
         "[rroute-place] done in {:.2}s -> {best_label}: {best_eval_summary}",
         t0.elapsed().as_secs_f64()
     );
+    if let Some(lj) = &live_json {
+        let pin_swaps = ctx.swap_state_to_map(&best_swaps);
+        let board_done = apply_footprint_poses_and_swaps_to_board(&ctx.board, &ctx.fps, &best_poses, &pin_swaps);
+        let live_done = drc::LiveEmitter::new(&board_done, lj.clone());
+        live_done.emit_board_snapshot(&board_done, format!("place done -> {best_eval_summary}"), true);
+    }
 
     if let Some(out_p) = &out_place {
         let format_placements = |poses: &[(Pt, f64)], indent: &str| -> String {
@@ -4523,7 +5999,7 @@ mod tests {
         cfg.route_top_k = 0;
 
         let ctx = PlacerContext::new(board, fps, cfg, &[], &[]);
-        let (res, _acc, _att) = ctx.run_pt_sa_gpu(&eng, 64, 15_000).expect("gpu pt-sa");
+        let (res, _acc, _att) = ctx.run_pt_sa_gpu(&eng, 64, 15_000, None).expect("gpu pt-sa");
         let (sc, ps, sw) = &res[0];
         assert_eq!(sc.crossings, 0, "expected 0 crossings after GPU PT-SA");
         assert_eq!(sc.orient_hits, 0, "expected 0 orient hits after GPU PT-SA");
@@ -4639,7 +6115,7 @@ mod tests {
 
         let ctx = PlacerContext::new(board, fps, cfg, &[], &[]);
         let base_sc = ctx.eval_cost_joint(&ctx.initial_poses(), &ctx.initial_swap_state());
-        let (res, _acc, _att) = ctx.run_pt_sa_gpu(&eng, 64, 24_000).expect("gpu soft pt-sa");
+        let (res, _acc, _att) = ctx.run_pt_sa_gpu(&eng, 64, 24_000, None).expect("gpu soft pt-sa");
         let (sc, ps, _sw) = &res[0];
         assert!(ctx.all_legal(ps), "expected legal placement after soft-overlap GPU PT-SA");
         let macro_rot = rot_mod360(ps[0].1);
@@ -4741,6 +6217,332 @@ mod tests {
             pin_gap <= 3.0 && sc.max_dist_pen == 0.0,
             "expected C99.1 within 3.0mm of R1.2 and 0 penalty, got gap={pin_gap:.2}mm, pen={:.2}",
             sc.max_dist_pen
+        );
+    }
+
+    #[test]
+    fn test_v5_auto_symmetry_and_axial_alignment() {
+        let nets = [
+            "GND", "VA", "VB", "CLKA_IN", "CLKA_OUT", "CLKB_IN", "CLKB_OUT",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, n)| make_synth_net(i, n))
+        .collect();
+        let make_pad = |num: &str, lx: f64, ly: f64, pos: Pt, net: &str| LocalPad {
+            pad_num: num.to_string(),
+            lx,
+            ly,
+            orig_center: Pt::new(pos.x + lx, pos.y + ly),
+            w: 0.45,
+            h: 0.45,
+            pad_rot_local: 0.0,
+            shape: "rect".to_string(),
+            rratio: 0.0,
+            layers: vec![0],
+            is_pth: false,
+            is_npth: false,
+            drill_dims: None,
+            drill_offset: (0.0, 0.0),
+            net_name: net.to_string(),
+        };
+        let ic_pos = Pt::new(15.0, 0.0);
+        let fp_ic = FootprintInfo {
+            ref_name: "U2".to_string(),
+            fp_id: "QFN8_SYN".to_string(),
+            pos: ic_pos,
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -2.2, y0: -3.2, x1: 2.2, y1: 3.2 },
+            pads: vec![
+                make_pad("1", -1.5, -3.0, ic_pos, "CLKA_IN"),
+                make_pad("2", -0.5, -3.0, ic_pos, "VA"),
+                make_pad("3", 0.5, -3.0, ic_pos, "GND"),
+                make_pad("4", 1.5, -3.0, ic_pos, "GND"),
+                make_pad("5", -1.5, 3.0, ic_pos, "CLKB_IN"),
+                make_pad("6", -0.5, 3.0, ic_pos, "VB"),
+                make_pad("7", 0.5, 3.0, ic_pos, "GND"),
+                make_pad("8", 1.5, 3.0, ic_pos, "GND"),
+                make_pad("9", -2.0, -2.0, ic_pos, "GND"),
+                make_pad("10", -2.0, -1.0, ic_pos, "GND"),
+                make_pad("11", -2.0, 1.0, ic_pos, "GND"),
+                make_pad("12", -2.0, 2.0, ic_pos, "GND"),
+                make_pad("13", 2.0, -2.0, ic_pos, "GND"),
+                make_pad("14", 2.0, -1.0, ic_pos, "GND"),
+                make_pad("15", 2.0, 1.0, ic_pos, "GND"),
+                make_pad("16", 2.0, 2.0, ic_pos, "GND"),
+            ],
+        };
+        let fp_anchor = |ref_name: &str, x: f64, y: f64, net: &str| FootprintInfo {
+            ref_name: ref_name.to_string(),
+            fp_id: "Anchor".to_string(),
+            pos: Pt::new(x, y),
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.4, y0: -0.4, x1: 0.4, y1: 0.4 },
+            pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
+        };
+        let fp_cap = |ref_name: &str, x: f64, y: f64, net: &str| FootprintInfo {
+            ref_name: ref_name.to_string(),
+            fp_id: "C_0402".to_string(),
+            pos: Pt::new(x, y),
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.9, y0: -0.45, x1: 0.9, y1: 0.45 },
+            pads: vec![
+                make_pad("1", -0.48, 0.0, Pt::new(x, y), net),
+                make_pad("2", 0.48, 0.0, Pt::new(x, y), "GND"),
+            ],
+        };
+        let fp_res = |ref_name: &str, x: f64, y: f64, n1: &str, n2: &str| FootprintInfo {
+            ref_name: ref_name.to_string(),
+            fp_id: "R_0402".to_string(),
+            pos: Pt::new(x, y),
+            rot_deg: 180.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.9, y0: -0.45, x1: 0.9, y1: 0.45 },
+            pads: vec![
+                make_pad("1", -0.5, 0.0, Pt::new(x, y), n1),
+                make_pad("2", 0.5, 0.0, Pt::new(x, y), n2),
+            ],
+        };
+        let fps = vec![
+            fp_ic,
+            fp_anchor("ANC_A", 13.5, -8.5, "CLKA_OUT"),
+            fp_anchor("ANC_B", 13.5, 8.5, "CLKB_OUT"),
+            // Intentionally staggered & asymmetric start poses
+            fp_cap("C52A", 16.5, -4.8, "VA"),
+            fp_cap("C52B", 12.2, 6.2, "VB"),
+            fp_res("R36A", 11.5, -6.5, "CLKA_IN", "CLKA_OUT"),
+            fp_res("R36B", 17.5, 5.4, "CLKB_IN", "CLKB_OUT"),
+        ];
+        let board = make_synth_board(nets);
+        let mut cfg = PlaceConfig::default();
+        cfg.movable_refs = vec!["C52A".into(), "C52B".into(), "R36A".into(), "R36B".into()];
+        cfg.locked_refs = vec!["U2".into(), "ANC_A".into(), "ANC_B".into()];
+        cfg.movable_region_x = Some([8.0, 22.0]);
+        cfg.movable_region_y = Some([-9.0, 9.0]);
+        cfg.auto_symmetry_pairs = true;
+        cfg.auto_circuit_rules = true;
+        cfg.symmetry_weight = 12.0;
+        cfg.axial_align_weight = 8.0;
+        cfg.num_starts = 8;
+        cfg.sa_steps = 20_000;
+        cfg.route_top_k = 0;
+
+        let ctx = PlacerContext::new(board, fps, cfg, &[], &[]);
+        assert_eq!(ctx.resolved_sym.len(), 2, "expected C52A/B and R36A/B auto-paired");
+        assert!(ctx.resolved_axial.len() >= 4, "expected all 4 passives axially bound to U2");
+
+        let mut best: Option<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> = None;
+        for s in 0..ctx.cfg.num_starts {
+            let res = ctx.run_sa_chain(s);
+            if best.as_ref().map(|b| res.0.total < b.0.total).unwrap_or(true) {
+                best = Some(res);
+            }
+        }
+        let (_sc, ps, _sw) = best.unwrap();
+        assert!(ctx.all_legal(&ps));
+        let audit = ctx.audit_placement(&ps);
+        assert!(
+            audit.mean_sym_err_mm < 0.45,
+            "expected symmetric convergence (mean_sym_err={:.2}mm, pairs={:?})",
+            audit.mean_sym_err_mm,
+            audit.symmetry_pairs
+        );
+        for (i, j, name) in [(3usize, 4usize, "C52"), (5usize, 6usize, "R36")] {
+            let dx = (ps[i].0.x - ps[j].0.x).abs();
+            let dy_sum = (ps[i].0.y + ps[j].0.y).abs();
+            assert!(
+                dx < 0.35 && dy_sum < 0.35,
+                "{name}A/B not symmetric: {:?} vs {:?}",
+                ps[i],
+                ps[j]
+            );
+        }
+        if let Some(eng) = crate::gpu::global() {
+            let (gres, _, _) = ctx.run_pt_sa_gpu(&eng, 64, 15_000, None).expect("gpu v5 sym");
+            let gaudit = ctx.audit_placement(&gres[0].1);
+            assert!(
+                gaudit.mean_sym_err_mm < 0.45,
+                "GPU mean_sym_err={:.2}mm >= 0.45",
+                gaudit.mean_sym_err_mm
+            );
+        }
+    }
+
+    #[test]
+    fn test_v5_edge_comfort_moves_ic_off_edge() {
+        let nets = ["N1", "N2"].iter().enumerate().map(|(i, n)| make_synth_net(i, n)).collect();
+        let make_pad = |num: &str, lx: f64, ly: f64, pos: Pt, net: &str| LocalPad {
+            pad_num: num.to_string(),
+            lx,
+            ly,
+            orig_center: Pt::new(pos.x + lx, pos.y + ly),
+            w: 1.2,
+            h: 0.6,
+            pad_rot_local: 0.0,
+            shape: "rect".to_string(),
+            rratio: 0.0,
+            layers: vec![0],
+            is_pth: false,
+            is_npth: false,
+            drill_dims: None,
+            drill_offset: (0.0, 0.0),
+            net_name: net.to_string(),
+        };
+        let d_pos = Pt::new(15.0, -7.0); // top courtyard = -7.0 - 1.3 = -8.3 on -8.8 edge -> 0.5mm
+        let fp_ic = FootprintInfo {
+            ref_name: "D1".to_string(),
+            fp_id: "SOT23_6".to_string(),
+            pos: d_pos,
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -2.0, y0: -1.3, x1: 2.0, y1: 1.3 },
+            pads: vec![
+                make_pad("1", -1.1, -0.95, d_pos, "N1"),
+                make_pad("2", -1.1, 0.0, d_pos, ""),
+                make_pad("3", -1.1, 0.95, d_pos, "N2"),
+                make_pad("4", 1.1, 0.95, d_pos, ""),
+                make_pad("5", 1.1, 0.0, d_pos, ""),
+                make_pad("6", 1.1, -0.95, d_pos, ""),
+            ],
+        };
+        let fp_anchor = |ref_name: &str, x: f64, y: f64, net: &str| FootprintInfo {
+            ref_name: ref_name.to_string(),
+            fp_id: "Anchor".to_string(),
+            pos: Pt::new(x, y),
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.4, y0: -0.4, x1: 0.4, y1: 0.4 },
+            pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
+        };
+        let fps = vec![
+            fp_ic,
+            fp_anchor("SRC", 5.0, -4.5, "N1"),
+            fp_anchor("DST", 25.0, -4.5, "N2"),
+        ];
+        let mut board = make_synth_board(nets);
+        board.width = 17.6;
+        board.edge = vec![vec![
+            Pt::new(0.0, -8.8),
+            Pt::new(30.0, -8.8),
+            Pt::new(30.0, 8.8),
+            Pt::new(0.0, 8.8),
+        ]];
+        board.holes.push(crate::model::Hole {
+            net_id: None,
+            net_name: String::new(),
+            xy: Pt::new(15.0, 0.0),
+            a: Pt::new(15.0, 0.0),
+            b: Pt::new(15.0, 0.0),
+            r: 1.1,
+            npth: true,
+            ref_name: "H2".to_string(),
+        });
+        let mut cfg = PlaceConfig::default();
+        cfg.movable_refs = vec!["D1".into()];
+        cfg.locked_refs = vec!["SRC".into(), "DST".into()];
+        cfg.movable_region_x = Some([10.0, 20.0]);
+        cfg.movable_region_y = Some([-8.3, -2.0]);
+        cfg.edge_comfort_ic_mm = 1.35;
+        cfg.edge_comfort_weight = 18.0;
+        cfg.hole_comfort_mm = 1.20;
+        cfg.hole_comfort_weight = 16.0;
+        cfg.num_starts = 6;
+        cfg.sa_steps = 8000;
+        cfg.route_top_k = 0;
+
+        let ctx = PlacerContext::new(board, fps, cfg, &[], &[]);
+        let mut best: Option<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> = None;
+        for s in 0..ctx.cfg.num_starts {
+            let res = ctx.run_sa_chain(s);
+            if best.as_ref().map(|b| res.0.total < b.0.total).unwrap_or(true) {
+                best = Some(res);
+            }
+        }
+        let (_sc, ps, _sw) = best.unwrap();
+        assert!(ctx.all_legal(&ps));
+        let audit = ctx.audit_placement(&ps);
+        assert!(
+            audit.min_ic_edge_mm >= 1.10 && ps[0].0.y > -6.3,
+            "expected D1 moved off top edge (y={:.2}, min_ic_edge={:.2}mm)",
+            ps[0].0.y,
+            audit.min_ic_edge_mm
+        );
+    }
+
+    #[test]
+    fn test_v5_inline_series_resistor_reduces_detour() {
+        let nets = ["SIG_SRC", "SIG_DST"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| make_synth_net(i, n))
+            .collect();
+        let make_pad = |num: &str, lx: f64, ly: f64, pos: Pt, net: &str| LocalPad {
+            pad_num: num.to_string(),
+            lx,
+            ly,
+            orig_center: Pt::new(pos.x + lx, pos.y + ly),
+            w: 0.5,
+            h: 0.6,
+            pad_rot_local: 0.0,
+            shape: "rect".to_string(),
+            rratio: 0.0,
+            layers: vec![0],
+            is_pth: false,
+            is_npth: false,
+            drill_dims: None,
+            drill_offset: (0.0, 0.0),
+            net_name: net.to_string(),
+        };
+        let r_pos = Pt::new(15.0, 6.5); // far off the direct (6,0)->(24,0) axis
+        let fp_res = FootprintInfo {
+            ref_name: "R99".to_string(),
+            fp_id: "R_0402".to_string(),
+            pos: r_pos,
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.9, y0: -0.45, x1: 0.9, y1: 0.45 },
+            pads: vec![
+                make_pad("1", -0.5, 0.0, r_pos, "SIG_SRC"),
+                make_pad("2", 0.5, 0.0, r_pos, "SIG_DST"),
+            ],
+        };
+        let fp_anchor = |ref_name: &str, x: f64, y: f64, net: &str| FootprintInfo {
+            ref_name: ref_name.to_string(),
+            fp_id: "Anchor".to_string(),
+            pos: Pt::new(x, y),
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.4, y0: -0.4, x1: 0.4, y1: 0.4 },
+            pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
+        };
+        let fps = vec![
+            fp_res,
+            fp_anchor("U_SRC", 6.0, 0.0, "SIG_SRC"),
+            fp_anchor("U_DST", 24.0, 0.0, "SIG_DST"),
+        ];
+        let board = make_synth_board(nets);
+        let mut cfg = PlaceConfig::default();
+        cfg.movable_refs = vec!["R99".into()];
+        cfg.locked_refs = vec!["U_SRC".into(), "U_DST".into()];
+        cfg.movable_region_x = Some([8.0, 22.0]);
+        cfg.movable_region_y = Some([-8.0, 8.0]);
+        cfg.auto_circuit_rules = true;
+        cfg.inline_weight = 6.0;
+        cfg.num_starts = 4;
+        cfg.sa_steps = 8000;
+        cfg.route_top_k = 0;
+
+        let ctx = PlacerContext::new(board, fps, cfg, &[], &[]);
+        assert_eq!(ctx.resolved_inline.len(), 1, "expected R_SER inline rule discovered");
+        let (_, ps, _) = ctx.run_sa_chain(0);
+        let audit = ctx.audit_placement(&ps);
+        assert!(
+            audit.inline_resistors[0].detour_mm < 0.80,
+            "expected R_SER inline detour < 0.80mm, got {:.2}mm",
+            audit.inline_resistors[0].detour_mm
         );
     }
 }

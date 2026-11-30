@@ -1497,6 +1497,7 @@ impl Default for LiveMeta {
 
 struct LiveFrame {
     seq: u64,
+    static_prefix_override: Option<String>,
     segs: Vec<Seg>,
     arcs: Vec<ArcSeg>,
     vias: Vec<Via>,
@@ -1692,6 +1693,7 @@ fn write_live_atomic(dst: &Path, json: &str) -> Result<(), String> {
 /// Non-blocking single-slot background writer for real-time viewer snapshots.
 pub struct LiveEmitter {
     start: Instant,
+    stage_prefix: String,
     gate: Mutex<(Instant, u64)>,
     mailbox: Arc<(Mutex<LiveMailbox>, Condvar)>,
     writer: Mutex<Option<JoinHandle<()>>>,
@@ -1699,7 +1701,7 @@ pub struct LiveEmitter {
 
 impl LiveEmitter {
     pub fn new(board: &BoardModel, dst: PathBuf) -> Self {
-        let static_prefix = build_live_static_prefix(board);
+        let mut cur_static_prefix = build_live_static_prefix(board);
         let net_names: Vec<String> = board.nets.iter().map(|n| n.name.clone()).collect();
         let mailbox = Arc::new((Mutex::new(LiveMailbox::default()), Condvar::new()));
         let mb_bg = Arc::clone(&mailbox);
@@ -1726,24 +1728,46 @@ impl LiveEmitter {
                             st.pending.take()
                         }
                     };
-                    let Some(frame) = frame_opt else {
+                    let Some(mut frame) = frame_opt else {
                         break;
                     };
-                    let doc = build_live_json_doc(&static_prefix, &net_names, &frame);
+                    if let Some(new_prefix) = frame.static_prefix_override.take() {
+                        cur_static_prefix = new_prefix;
+                    }
+                    let doc = build_live_json_doc(&cur_static_prefix, &net_names, &frame);
                     let _ = write_live_atomic(&dst_bg, &doc);
                 }
             })
             .expect("spawn rroute-live-writer");
         Self {
             start: Instant::now(),
+            stage_prefix: String::new(),
             gate: Mutex::new((Instant::now() - Duration::from_secs(10), 0)),
             mailbox,
             writer: Mutex::new(Some(handle)),
         }
     }
 
+    pub fn with_stage_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.stage_prefix = prefix.into();
+        self
+    }
+
     pub fn elapsed_ms(&self) -> u64 {
         self.start.elapsed().as_millis() as u64
+    }
+
+    pub fn finish(&self) {
+        let (lock, cvar) = &*self.mailbox;
+        if let Ok(mut st) = lock.lock() {
+            st.shutdown = true;
+            cvar.notify_one();
+        }
+        if let Ok(mut w) = self.writer.lock() {
+            if let Some(h) = w.take() {
+                let _ = h.join();
+            }
+        }
     }
 
     fn push_frame(&self, mut frame: LiveFrame, force: bool, shutdown: bool) -> bool {
@@ -1760,6 +1784,9 @@ impl LiveEmitter {
             g.1
         };
         frame.seq = seq;
+        if !self.stage_prefix.is_empty() {
+            frame.meta.stage = format!("{} | {}", self.stage_prefix, frame.meta.stage);
+        }
         if frame.meta.elapsed_ms == 0 {
             frame.meta.elapsed_ms = self.elapsed_ms();
         }
@@ -1772,6 +1799,32 @@ impl LiveEmitter {
             cvar.notify_one();
         }
         true
+    }
+
+    pub fn emit_board_snapshot(&self, board: &BoardModel, stage: String, done: bool) {
+        let prefix = build_live_static_prefix(board);
+        self.push_frame(
+            LiveFrame {
+                seq: 0,
+                static_prefix_override: Some(prefix),
+                segs: Vec::new(),
+                arcs: Vec::new(),
+                vias: Vec::new(),
+                power_polys: Vec::new(),
+                incomplete: Vec::new(),
+                drc_errs: Vec::new(),
+                meta: LiveMeta {
+                    stage,
+                    done,
+                    ..Default::default()
+                },
+            },
+            true,
+            done,
+        );
+        if done {
+            self.finish();
+        }
     }
 
     pub fn emit_routes(
@@ -1813,6 +1866,7 @@ impl LiveEmitter {
         self.push_frame(
             LiveFrame {
                 seq: 0,
+                static_prefix_override: None,
                 segs,
                 arcs,
                 vias,
@@ -1847,6 +1901,7 @@ impl LiveEmitter {
         self.push_frame(
             LiveFrame {
                 seq: 0,
+                static_prefix_override: None,
                 segs: segs.to_vec(),
                 arcs: arcs.to_vec(),
                 vias: vias.to_vec(),
@@ -1859,12 +1914,14 @@ impl LiveEmitter {
             done,
         );
         if done {
-            if let Ok(mut w) = self.writer.lock() {
-                if let Some(h) = w.take() {
-                    let _ = h.join();
-                }
-            }
+            self.finish();
         }
+    }
+}
+
+impl Drop for LiveEmitter {
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 
@@ -1886,6 +1943,7 @@ pub fn write_live_json(
         .collect();
     let frame = LiveFrame {
         seq: 1,
+        static_prefix_override: None,
         segs: segs.to_vec(),
         arcs: Vec::new(),
         vias: vias.to_vec(),
@@ -1987,6 +2045,86 @@ mod tests {
         assert!(txt.contains("\"stage\":\"done\""));
         assert!(txt.contains("\"segments\": [[\"SIG\",\"F\",0.120,1.0000,0.0000,10.0000,0.0000,false]]"));
         assert!(!dst.with_file_name(".live_test.json.tmp").exists());
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_live_emitter_stage_prefix_and_board_snapshot() {
+        let mut net_by_name = HashMap::new();
+        net_by_name.insert("SIG".to_string(), 0usize);
+        let mk_board = |pad_x: f64| BoardModel {
+            length: 40.0,
+            width: 15.0,
+            ux: 20.0,
+            uy: 0.0,
+            ad9288_xy: Pt::new(10.0, 0.0),
+            afe_cutout_x: (0.0, 0.0),
+            afe_cutout_y: (0.0, 0.0),
+            edge: vec![vec![
+                Pt::new(0.0, -7.5),
+                Pt::new(40.0, -7.5),
+                Pt::new(40.0, 7.5),
+                Pt::new(0.0, 7.5),
+            ]],
+            pads: vec![crate::model::Pad {
+                id: 0,
+                ref_name: "R1".into(),
+                pad_num: "1".into(),
+                net_id: 0,
+                net_name: "SIG".into(),
+                layer: 0,
+                center: Pt::new(pad_x, 0.0),
+                bbox: BBox {
+                    x0: pad_x - 0.25,
+                    y0: -0.25,
+                    x1: pad_x + 0.25,
+                    y1: 0.25,
+                },
+                poly: vec![
+                    Pt::new(pad_x - 0.25, -0.25),
+                    Pt::new(pad_x + 0.25, -0.25),
+                    Pt::new(pad_x + 0.25, 0.25),
+                    Pt::new(pad_x - 0.25, 0.25),
+                ],
+                clr: 0.125,
+                pth: false,
+                is_thermal_ep: false,
+            }],
+            holes: Vec::new(),
+            areas: Vec::new(),
+            zones: Vec::new(),
+            fixed_segs: Vec::new(),
+            fixed_vias: Vec::new(),
+            nets: vec![NetInfo {
+                id: 0,
+                name: "SIG".into(),
+                netclass: "Default".into(),
+                role: NetRole::DigitalSlow,
+                is_analog: false,
+                is_hv: false,
+                is_nose_ok: true,
+                is_supply_plane: false,
+                outer_width: 0.12,
+                in2_width: 0.12,
+                pad_ids: vec![0],
+            }],
+            net_by_name: net_by_name.clone(),
+            pad_grid: std::array::from_fn(|_| SpatialGrid::new(2.0)),
+            fixed_seg_grid: std::array::from_fn(|_| SpatialGrid::new(2.0)),
+        };
+        let b0 = mk_board(5.0);
+        let b1 = mk_board(12.5);
+        let tmp_dir = std::env::temp_dir().join("rroute_live_snap_test");
+        let dst = tmp_dir.join("snap_test.json");
+        let _ = fs::remove_file(&dst);
+
+        let emitter = LiveEmitter::new(&b0, dst.clone()).with_stage_prefix("cand 2/12");
+        emitter.emit_board_snapshot(&b1, "GPU PT-SA ep 10/20".to_string(), true);
+
+        let txt = fs::read_to_string(&dst).expect("read snapshot json");
+        assert!(txt.contains("\"stage\":\"cand 2/12 | GPU PT-SA ep 10/20\""));
+        assert!(txt.contains("[12.250,-0.250,12.750,0.250]"), "updated pad bbox missing: {txt}");
+        assert!(txt.contains("\"done\":true"));
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

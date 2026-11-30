@@ -96,7 +96,12 @@
     "TP_3V3D",
     "TP_1V1",
     "TP_BOOT",
-    "TP_GND2"
+    "TP_GND2",
+    "C52A",
+    "C52B",
+    "R36A",
+    "R36B",
+    "D1"
   ],
   "locked_refs": [
     "J5",
@@ -128,12 +133,8 @@
     "SW4",
     "U3",
     "U2",
-    "R36A",
-    "R36B",
     "C46",
     "C47",
-    "C52A",
-    "C52B",
     "C49",
     "C52C",
     "NT1",
@@ -161,7 +162,6 @@
     "R13",
     "J3",
     "H2",
-    "D1",
     "J1"
   ],
   "region_boxes": [
@@ -297,6 +297,50 @@
         -8.3,
         8.3
       ]
+    },
+    {
+      "refs": [
+        "C52A",
+        "R36A"
+      ],
+      "x": [
+        66.0,
+        70.6
+      ],
+      "y": [
+        -8.3,
+        -4.9
+      ]
+    },
+    {
+      "refs": [
+        "C52B",
+        "R36B"
+      ],
+      "x": [
+        66.0,
+        70.6
+      ],
+      "y": [
+        4.9,
+        8.3
+      ]
+    },
+    {
+      "refs": [
+        "D1"
+      ],
+      "x": [
+        110.5,
+        118.5
+      ],
+      "y": [
+        -7.5,
+        -4.6
+      ],
+      "allowed_rots": [
+        0
+      ]
     }
   ],
   "keepout_rects": [
@@ -307,13 +351,13 @@
       8.8
     ],
     [
-      69.5,
+      70.8,
       -8.8,
       86.2,
       -4.8
     ],
     [
-      69.5,
+      70.8,
       4.3,
       89.2,
       8.8
@@ -730,6 +774,36 @@
       "anchor_ref": "U9",
       "max_mm": 8.0,
       "weight": 10.0
+    },
+    {
+      "ref": "C52A",
+      "pin": "1",
+      "anchor_ref": "U2",
+      "anchor_pin": "46",
+      "max_mm": 2.8,
+      "weight": 65.0
+    },
+    {
+      "ref": "C52B",
+      "pin": "1",
+      "anchor_ref": "U2",
+      "anchor_pin": "15",
+      "max_mm": 2.8,
+      "weight": 65.0
+    },
+    {
+      "ref": "R36A",
+      "anchor_ref": "U2",
+      "anchor_pin": "47",
+      "max_mm": 4.2,
+      "weight": 45.0
+    },
+    {
+      "ref": "R36B",
+      "anchor_ref": "U2",
+      "anchor_pin": "14",
+      "max_mm": 4.2,
+      "weight": 45.0
     }
   ],
   "pin_swap_domains": [
@@ -788,12 +862,23 @@
       "net_subsets": []
     }
   ],
+  "auto_symmetry_pairs": true,
+  "auto_circuit_rules": true,
   "courtyard_margin_mm": 0.16,
   "edge_margin_mm": 0.35,
   "hole_margin_mm": 0.45,
   "diff_clearance_mm": 0.32,
+  "edge_comfort_ic_mm": 1.35,
+  "edge_comfort_passive_mm": 0.55,
+  "edge_comfort_weight": 14.0,
+  "hole_comfort_mm": 1.20,
+  "hole_comfort_weight": 12.0,
+  "symmetry_weight": 4.0,
+  "axial_align_weight": 3.5,
+  "inline_weight": 2.0,
+  "feedback_rounds": 2,
   "num_starts": 256,
-  "sa_steps": 300000,
+  "sa_steps": 180000,
   "route_top_k": 12,
   "seed": 1301
 }
