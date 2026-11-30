@@ -214,11 +214,11 @@ PLACE: dict[str, tuple] = {
     "C42B": (63.65, 3.70, 180),
     "U2":   (*DATUM["ad9288_xy"], 0),
     "C46": (66.90, -5.6, 180),
-    "R36A": (67.70, -7.95, 180),   # MCU side east: ADC_CLK leaves along the edge, outside the A bus
+    "R36A": (69.25, -7.85, 180),   # MCU side east: ADC_CLK leaves along the edge, outside the A bus
     "C47": (66.90, 5.6, 180),
-    "R36B": (67.70, 7.95, 180),
-    "C52A": (69.10, -6.2, 0),
-    "C52B": (69.10, 6.2, 0),
+    "R36B": (69.25, 7.85, 180),
+    "C52A": (69.75, -6.00, 0),
+    "C52B": (69.75, 6.00, 0),
     "C49": (77.65, -0.25, 90),
     "C52C": (77.65, 1.95, 90),
     "NT1": (65.35, -6.85, 0),    # THT star-ground net tie straddling AGND/GND seam north of ADC & FPC
@@ -266,7 +266,7 @@ PLACE: dict[str, tuple] = {
     "U9":   (103.95, 3.95, 180),
     "C2":   (104.10, 7.55, 180),
     "H2":   (*DATUM["mount_hole_rear_xy"], 0),
-    "D1":   (114.60, -6.90, 0),
+    "D1":   (114.60, -5.00, 0),
     "F1":   (119.80, -6.55, 0),
     "C1":   (116.40, 3.55, 270),
     "R10":  (114.65, 3.20, 180),

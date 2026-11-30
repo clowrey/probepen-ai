@@ -15,6 +15,7 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, sans-serif; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
   header { padding: 7px 12px; background: var(--bar); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12.5px; border-bottom: 1px solid var(--border); }
+  #file-banner { display: none; padding: 6px 14px; background: #2c1e12; color: #fcd34d; border-bottom: 1px solid #78350f; font-size: 12px; align-items: center; gap: 10px; }
   label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; user-select: none; }
   canvas { flex: 1; display: block; width: 100%; height: 100%; cursor: grab; }
   canvas:active { cursor: grabbing; }
@@ -43,11 +44,15 @@
   <label><input type="checkbox" id="lay-Polys" checked> <span style="color:#a3e635">Polys</span></label>
   <label><input type="checkbox" id="live-chk" checked> Live</label>
   <button id="fit-btn" type="button">Fit</button>
+  <button id="watch-btn" type="button" title="Continuously watch hw/out/rroute_live.json across runs (useful on file://)">Watch File</button>
   <span id="stage" class="pill">waiting for hw/out/rroute_live.json</span>
   <span id="stats" class="pill">--</span>
   <span id="hover" class="pill">hover: -</span>
   <input type="file" id="picker" accept=".json">
 </header>
+<div id="file-banner">
+  <span>Opened via <code>file://</code> — browsers block automatic <code>fetch()</code> here. Use <strong>http://127.0.0.1:8765/hw/tools/rroute/viewer.html</strong> for zero-click live streaming, or click <strong>Watch File</strong> above and pick <code>hw/out/rroute_live.json</code> once to auto-poll across runs.</span>
+</div>
 <canvas id="c"></canvas>
 <script>
 const COLORS = { F: "#f56565", In1: "#ecc94b", In2: "#48bb78", B: "#4299e1" };
@@ -60,7 +65,13 @@ const POLY_COLORS = {
 };
 const c = document.getElementById("c"), ctx = c.getContext("2d");
 let data = null, zoom = 9, ox = 20, oy = 160, fitted = false;
-let dragging = false, lx = 0, ly = 0, lastSeq = -1, lastKey = "", pollTimer = null, inFlight = false;
+let dragging = false, lx = 0, ly = 0;
+let lastSeq = -1, lastTs = -1, lastKey = "", inFlight = false;
+let watchedHandle = null, lastFileMod = -1;
+
+if (window.location.protocol === "file:") {
+  document.getElementById("file-banner").style.display = "flex";
+}
 
 function resizeCanvas() {
   const dpr = window.devicePixelRatio || 1;
@@ -100,13 +111,11 @@ function strokeArc3pt(x1, y1, xm, ym, x2, y2) {
     ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(xm, ym); ctx.lineTo(x2, y2); ctx.stroke();
     return;
   }
-  let a1 = Math.atan2(y1 - cy, x1 - cx);
-  let am = Math.atan2(ym - cy, xm - cx);
-  let a3 = Math.atan2(y2 - cy, x2 - cx);
+  const a1 = Math.atan2(y1 - cy, x1 - cx);
+  const am = Math.atan2(ym - cy, xm - cx);
+  const a3 = Math.atan2(y2 - cy, x2 - cx);
   const norm = a => ((a % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-  const ccwSweep = norm(a3 - a1);
-  const midSweep = norm(am - a1);
-  const anticlockwise = midSweep > ccwSweep;
+  const anticlockwise = norm(am - a1) > norm(a3 - a1);
   ctx.beginPath();
   ctx.arc(cx, cy, r, a1, a3, anticlockwise);
   ctx.stroke();
@@ -225,10 +234,15 @@ function updateHud(d) {
 }
 
 function loadObj(d) {
-  const key = `${d.seq || 0}:${d.ts_ms || 0}:${(d.segments || []).length}:${(d.vias || []).length}:${(d.meta && d.meta.stage) || ""}`;
-  if (key === lastKey && data) return;
+  const seq = d.seq || 0;
+  const ts = d.ts_ms || 0;
+  const key = `${seq}:${ts}:${(d.segments || []).length}:${(d.vias || []).length}:${(d.meta && d.meta.stage) || ""}:${!!(d.meta && d.meta.done)}`;
+  // Handle new rroute run starting even if seq resets to 1
+  const newRun = seq > 0 && lastSeq > 0 && seq < lastSeq;
+  if (!newRun && key === lastKey && ts === lastTs && data) return;
   lastKey = key;
-  lastSeq = d.seq || 0;
+  lastSeq = seq;
+  lastTs = ts;
   data = d;
   updateHud(d);
   if (!fitted) fit();
@@ -239,25 +253,67 @@ async function pollLive() {
   if (!document.getElementById("live-chk").checked || inFlight) return;
   inFlight = true;
   try {
-    const r = await fetch(`../../out/rroute_live.json?t=${Date.now()}`, { cache: "no-store" });
-    if (r.ok) {
-      const txt = await r.text();
-      if (txt && txt.charCodeAt(0) === 123) {
-        loadObj(JSON.parse(txt));
+    if (watchedHandle) {
+      const f = await watchedHandle.getFile();
+      if (f.lastModified !== lastFileMod || !data) {
+        const txt = await f.text();
+        if (txt && txt.charCodeAt(0) === 123) {
+          loadObj(JSON.parse(txt));
+          lastFileMod = f.lastModified;
+        }
       }
+      return;
+    }
+    if (window.location.protocol === "file:") return;
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 1500);
+    try {
+      const r = await fetch(`../../out/rroute_live.json?t=${Date.now()}`, {
+        cache: "no-store",
+        signal: ctrl.signal,
+      });
+      if (r.ok) {
+        const txt = await r.text();
+        if (txt && txt.charCodeAt(0) === 123) {
+          loadObj(JSON.parse(txt));
+        }
+      }
+    } finally {
+      clearTimeout(tid);
     }
   } catch (_) {
-    // Ignore transient partial/offline state cleanly
+    // Ignore transient abort or file replacement race
   } finally {
     inFlight = false;
   }
 }
 
+document.getElementById("watch-btn").onclick = async () => {
+  if (!window.showOpenFilePicker) {
+    document.getElementById("picker").click();
+    return;
+  }
+  try {
+    const [h] = await window.showOpenFilePicker({
+      types: [{ description: "rroute live JSON", accept: { "application/json": [".json"] } }],
+    });
+    watchedHandle = h;
+    lastFileMod = -1;
+    fitted = false;
+    document.getElementById("live-chk").checked = true;
+    document.getElementById("file-banner").style.display = "none";
+    pollLive();
+  } catch (_) {}
+};
+
 document.getElementById("picker").onchange = e => {
   const f = e.target.files[0];
   if (f) {
-    document.getElementById("live-chk").checked = false;
-    f.text().then(t => { fitted = false; loadObj(JSON.parse(t)); });
+    watchedHandle = null;
+    f.text().then(t => {
+      fitted = false;
+      loadObj(JSON.parse(t));
+    });
   }
 };
 document.getElementById("live-chk").onchange = () => {
@@ -310,7 +366,7 @@ window.onmousemove = e => {
 };
 
 pollLive();
-pollTimer = setInterval(pollLive, 250);
+setInterval(pollLive, 250);
 </script>
 </body>
 </html>

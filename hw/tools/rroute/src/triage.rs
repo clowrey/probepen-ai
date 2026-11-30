@@ -1228,6 +1228,14 @@ mod tests {
             return;
         }
         let mut board = crate::kicad_pcb::parse_kicad_pcb(&pcb).expect("parse probepen_ai.kicad_pcb");
+        let enca_id = *board.net_by_name.get("ADC_ENCA").expect("ADC_ENCA net");
+        let r36a_pad = board
+            .pads
+            .iter()
+            .filter(|p| p.net_id == enca_id)
+            .min_by(|a, b| a.center.y.total_cmp(&b.center.y))
+            .expect("ADC_ENCA pad");
+        let (cx, cy) = (r36a_pad.center.x, r36a_pad.center.y);
         board.areas.push(crate::model::RuleArea {
             name: "test_synthetic_trap".to_string(),
             layers: [true, true, true, true],
@@ -1235,10 +1243,10 @@ mod tests {
             no_vias: true,
             no_pour: false,
             polys: vec![vec![
-                Pt::new(66.6, -8.4),
-                Pt::new(67.7, -8.4),
-                Pt::new(67.7, -7.5),
-                Pt::new(66.6, -7.5),
+                Pt::new(cx - 0.55, cy - 0.45),
+                Pt::new(cx + 0.55, cy - 0.45),
+                Pt::new(cx + 0.55, cy + 0.45),
+                Pt::new(cx - 0.55, cy + 0.45),
             ]],
         });
         let mut grid = RoutingGrid::build(&board);

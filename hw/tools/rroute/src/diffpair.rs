@@ -1744,10 +1744,11 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                     Pt::new(r12_1.center.x + 1.55, 0.05),
                 ]
             };
+            let d1_y = 0.5 * (d1_1.center.y + d1_3.center.y);
             let split_2a = [
-                Pt::new(d1_1.center.x - 1.66, -6.90),
-                Pt::new(d1_1.center.x - 1.86, -6.90),
-                Pt::new(d1_1.center.x - 1.46, -6.90),
+                Pt::new(d1_1.center.x - 1.66, d1_y),
+                Pt::new(d1_1.center.x - 1.86, d1_y),
+                Pt::new(d1_1.center.x - 1.46, d1_y),
             ];
             let leg2a_pad_dir = if r_vert2 { (0.0, -1.0) } else { (1.0, 0.0) };
             let leg2a_stem_dp = if r_vert2 {
@@ -1767,18 +1768,9 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                 &[(0.35, -0.94), (0.50, -0.866), (1.0, -0.6)]
             };
             let mut leg2a: Option<(Vec<Seg>, Vec<ArcSeg>, Vec<Seg>, Vec<ArcSeg>)> = None;
-            'leg2a_outer: for &(dx_s, dx_e, split_f) in &[
-                (-2.61, -1.71, 0.55),
-                (-2.66, -1.71, 0.60),
-                (-2.61, -1.71, 0.60),
-                (-2.55, -1.71, 0.55),
-                (-2.61, -1.66, 0.55),
-            ] {
-                let x_s = d1_1.center.x + dx_s;
-                let x_e = d1_1.center.x + dx_e;
-                let sp_horiz = Pt::new(x_s, -5.90);
+            'leg2a_direct: for &sp_len in &[0.75f64, 0.55, 0.35] {
                 for &gdir in gather_dirs_2a {
-                    let Some((mut t_dps, mut t_dpa, mut t_dms, mut t_dma)) = route_coupled_leg(
+                    if let Some(res) = route_coupled_leg(
                         &mut env,
                         cdp_id,
                         cdm_id,
@@ -1791,71 +1783,113 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                         leg2a_pad_dir,
                         &gather_2a,
                         gdir,
-                        &[sp_horiz],
-                        (1.0, 0.0),
-                        Pt::new(x_s, -5.90 - hp),
-                        Pt::new(x_s, -5.90 + hp),
-                        None,
-                        None,
-                        (1.0, 0.0),
-                        0.22,
-                        false,
-                    ) else {
-                        continue;
-                    };
-                    let Some((sc_dpa, sc_dma, sc_dp_e, sc_dm_e)) =
-                        coupled_s_curve_biarc_split(cdp_id, cdm_id, sp_horiz, Pt::new(x_e, -6.90), hp, w, split_f)
-                    else {
-                        continue;
-                    };
-                    if !sc_dpa.iter().all(|a| env.arc_clear(a))
-                        || !sc_dma.iter().all(|a| env.arc_clear(a))
-                    {
-                        continue;
-                    }
-                    let Some((f_dps, f_dpa)) = emit_biarc_fan(
-                        &env,
-                        cdp_id,
-                        sc_dp_e,
-                        Some(Pt::new(d1_1.center.x - 0.50, d1_1.center.y)),
+                        &split_2a,
                         (1.0, 0.0),
                         d1_1.center,
-                        (1.0, 0.0),
-                        w,
-                        true,
-                    ) else {
-                        continue;
-                    };
-                    let Some((f_dms, f_dma)) = emit_biarc_fan(
-                        &env,
-                        cdm_id,
-                        sc_dm_e,
+                        d1_3.center,
+                        Some(Pt::new(d1_1.center.x - 0.50, d1_1.center.y)),
                         Some(Pt::new(d1_3.center.x - 0.50, d1_3.center.y)),
                         (1.0, 0.0),
-                        d1_3.center,
-                        (1.0, 0.0),
-                        w,
+                        sp_len,
                         true,
-                    ) else {
-                        continue;
-                    };
-                    t_dps.extend(f_dps);
-                    t_dpa.extend(sc_dpa);
-                    t_dpa.extend(f_dpa);
-                    t_dms.extend(f_dms);
-                    t_dma.extend(sc_dma);
-                    t_dma.extend(f_dma);
-                    if !route_has_intra_pair_clearance(&t_dps, &t_dpa, &t_dms, &t_dma, w + 0.105) {
-                        continue;
+                    ) {
+                        leg2a = Some(res);
+                        break 'leg2a_direct;
                     }
-                    for s in t_dps.iter().chain(t_dms.iter()) {
-                        env.add_obs_seg(s);
+                }
+            }
+            if leg2a.is_none() {
+                'leg2a_outer: for &(dx_s, dx_e, split_f) in &[
+                    (-2.61, -1.71, 0.55),
+                    (-2.66, -1.71, 0.60),
+                    (-2.61, -1.71, 0.60),
+                    (-2.55, -1.71, 0.55),
+                    (-2.61, -1.66, 0.55),
+                ] {
+                    let x_s = d1_1.center.x + dx_s;
+                    let x_e = d1_1.center.x + dx_e;
+                    let sp_y = d1_y + 0.70;
+                    let sp_horiz = Pt::new(x_s, sp_y);
+                    for &gdir in gather_dirs_2a {
+                        let Some((mut t_dps, mut t_dpa, mut t_dms, mut t_dma)) = route_coupled_leg(
+                            &mut env,
+                            cdp_id,
+                            cdm_id,
+                            w,
+                            hp,
+                            r12_1.center,
+                            r13_1.center,
+                            Some(leg2a_stem_dp),
+                            Some(leg2a_stem_dm),
+                            leg2a_pad_dir,
+                            &gather_2a,
+                            gdir,
+                            &[sp_horiz],
+                            (1.0, 0.0),
+                            Pt::new(x_s, sp_y - hp),
+                            Pt::new(x_s, sp_y + hp),
+                            None,
+                            None,
+                            (1.0, 0.0),
+                            0.65,
+                            false,
+                        ) else {
+                            continue;
+                        };
+                        let Some((sc_dpa, sc_dma, sc_dp_e, sc_dm_e)) =
+                            coupled_s_curve_biarc_split(cdp_id, cdm_id, sp_horiz, Pt::new(x_e, d1_y), hp, w, split_f)
+                        else {
+                            continue;
+                        };
+                        if !sc_dpa.iter().all(|a| env.arc_clear(a))
+                            || !sc_dma.iter().all(|a| env.arc_clear(a))
+                        {
+                            continue;
+                        }
+                        let Some((f_dps, f_dpa)) = emit_biarc_fan(
+                            &env,
+                            cdp_id,
+                            sc_dp_e,
+                            Some(Pt::new(d1_1.center.x - 0.50, d1_1.center.y)),
+                            (1.0, 0.0),
+                            d1_1.center,
+                            (1.0, 0.0),
+                            w,
+                            true,
+                        ) else {
+                            continue;
+                        };
+                        let Some((f_dms, f_dma)) = emit_biarc_fan(
+                            &env,
+                            cdm_id,
+                            sc_dm_e,
+                            Some(Pt::new(d1_3.center.x - 0.50, d1_3.center.y)),
+                            (1.0, 0.0),
+                            d1_3.center,
+                            (1.0, 0.0),
+                            w,
+                            true,
+                        ) else {
+                            continue;
+                        };
+                        t_dps.extend(f_dps);
+                        t_dpa.extend(sc_dpa);
+                        t_dpa.extend(f_dpa);
+                        t_dms.extend(f_dms);
+                        t_dma.extend(sc_dma);
+                        t_dma.extend(f_dma);
+                        if !route_has_intra_pair_clearance(&t_dps, &t_dpa, &t_dms, &t_dma, w + 0.105) {
+                            continue;
+                        }
+                        for s in t_dps.iter().chain(t_dms.iter()) {
+                            env.add_obs_seg(s);
+                        }
+                        for a in t_dpa.iter().chain(t_dma.iter()) {
+                            env.add_obs_arc(a);
+                        }
+                        leg2a = Some((t_dps, t_dpa, t_dms, t_dma));
+                        break 'leg2a_outer;
                     }
-                    for a in t_dpa.iter().chain(t_dma.iter()) {
-                        env.add_obs_arc(a);
-                    }
-                    leg2a = Some((t_dps, t_dpa, t_dms, t_dma));
-                    break 'leg2a_outer;
                 }
             }
             if leg2a.is_none() {
@@ -1879,7 +1913,7 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
                     Some(Pt::new(d1_1.center.x - 0.50, d1_1.center.y)),
                     Some(Pt::new(d1_3.center.x - 0.50, d1_3.center.y)),
                     (1.0, 0.0),
-                    0.22,
+                    0.55,
                     true,
                 );
             }
@@ -1899,9 +1933,11 @@ pub fn route_usb_diff_pairs(board: &BoardModel, grid: &crate::grid::RoutingGrid)
             // eliminating any GND-via pocket, then coupled past H2 and G¹ S-curve bi-arcs into J1.B6/A7.
             let gx_2b = d1_1.center.x + 0.965;
             let gather_2b = [
-                Pt::new(gx_2b, -5.15),
-                Pt::new(gx_2b, -5.00),
-                Pt::new(gx_2b, -4.85),
+                Pt::new(gx_2b, d1_y + 1.75),
+                Pt::new(gx_2b, d1_y + 1.90),
+                Pt::new(gx_2b, d1_y + 2.05),
+                Pt::new(gx_2b, d1_y + 1.55),
+                Pt::new(gx_2b, d1_y + 2.20),
             ];
             let split_2b = [
                 Pt::new(j1_b6.center.x - 1.305, -0.50),
