@@ -12,7 +12,7 @@ use crate::grid::{
     FLG_B_3V3_CORE, FLG_MCU_COLLAR, FLG_VALID_AGND_VIA, FLG_VALID_GND_VIA, GH, GW, NCELLS, RES,
     TOTAL_CELLS, RoutingGrid,
 };
-use crate::model::{BoardModel, NetRole, LAYER_B, LAYER_F, LAYER_IN2};
+use crate::model::{BoardModel, NetRole, LAYERS, LAYER_B, LAYER_F, LAYER_IN2};
 use crate::plan::RoutingPlan;
 use crate::triage::{diagnose_stuck, SolverLimits, StuckReport};
 
@@ -1951,17 +1951,18 @@ fn reroute_dirty_ground_taps(
     }
 }
 
-fn usb_hug_cells(route: &NetRoute) -> Vec<usize> {
+fn ring_hug_cells(route: &NetRoute, layer: usize, min_mm: f64, max_mm: f64) -> Vec<usize> {
     let mut set = HashSet::new();
-    let r_min = 0.28 / RES;
-    let r_max = 0.44 / RES;
+    let r_min = (min_mm / RES).max(1.0);
+    let r_max = max_mm / RES;
+    let rad = r_max.ceil() as isize;
     for p in &route.paths {
-        if p.layer != LAYER_F {
+        if p.layer != layer {
             continue;
         }
         for &(ix, iy) in &p.cells {
-            for dy in -9isize..=9 {
-                for dx in -9isize..=9 {
+            for dy in -rad..=rad {
+                for dx in -rad..=rad {
                     let d = ((dx * dx + dy * dy) as f64).sqrt();
                     if d >= r_min && d <= r_max {
                         let nx = ix as isize + dx;
@@ -1975,6 +1976,286 @@ fn usb_hug_cells(route: &NetRoute) -> Vec<usize> {
         }
     }
     set.into_iter().collect()
+}
+
+fn usb_hug_cells(route: &NetRoute) -> Vec<usize> {
+    ring_hug_cells(route, LAYER_F, 0.28, 0.44)
+}
+
+fn parallel_hug_cells(route: &NetRoute, layer: usize, pitch_mm: f64) -> Vec<usize> {
+    ring_hug_cells(
+        route,
+        layer,
+        (pitch_mm - 0.025).max(RES),
+        pitch_mm + 0.055,
+    )
+}
+
+/// Automatically discover contiguous parallel bundles of 2-pin single-layer signals by pure pin-row
+/// and direction geometry (no hardcoded net names), ordered innermost-to-outermost.
+fn discover_parallel_bundles(
+    board: &BoardModel,
+    tasks: &[NetTask],
+    routes: &[Option<NetRoute>],
+    locked_diff_nets: &HashSet<usize>,
+) -> Vec<(usize, Vec<usize>)> {
+    #[derive(Clone, Copy)]
+    struct DirectedPin {
+        ti: usize,
+        src: Pt,
+        dst: Pt,
+        dir: (f64, f64),
+    }
+
+    let mut groups: HashMap<(usize, u8, i32), Vec<DirectedPin>> = HashMap::new();
+    for (ti, task) in tasks.iter().enumerate() {
+        let net = &board.nets[task.net_id];
+        if locked_diff_nets.contains(&net.id)
+            || matches!(
+                net.role,
+                NetRole::GroundPlane | NetRole::In2SupplyRail | NetRole::UnusedNc
+            )
+            || task.clusters.len() != 2
+            || task.clusters[0].pad_ids.len() != 1
+            || task.clusters[1].pad_ids.len() != 1
+        {
+            continue;
+        }
+        let Some(r) = routes[ti].as_ref() else {
+            continue;
+        };
+        if !r.complete || !r.vias.is_empty() || r.paths.is_empty() {
+            continue;
+        }
+        let lay = r.paths[0].layer;
+        if (lay != LAYER_F && lay != LAYER_B) || r.paths.iter().any(|p| p.layer != lay) {
+            continue;
+        }
+        let pa = board.pads[task.clusters[0].pad_ids[0]].center;
+        let pb = board.pads[task.clusters[1].pad_ids[0]].center;
+        for (src, dst) in [(pa, pb), (pb, pa)] {
+            let len = dist(src, dst);
+            if len <= 1e-4 {
+                continue;
+            }
+            let dir = ((dst.x - src.x) / len, (dst.y - src.y) / len);
+            let h_bucket = (src.y / 0.15).round() as i32;
+            groups.entry((lay, 0u8, h_bucket)).or_default().push(DirectedPin {
+                ti,
+                src,
+                dst,
+                dir,
+            });
+            let v_bucket = (src.x / 0.15).round() as i32;
+            groups.entry((lay, 1u8, v_bucket)).or_default().push(DirectedPin {
+                ti,
+                src,
+                dst,
+                dir,
+            });
+        }
+    }
+
+    let mut cand_runs: Vec<(usize, Vec<DirectedPin>)> = Vec::new();
+    let mut keys: Vec<(usize, u8, i32)> = groups.keys().copied().collect();
+    keys.sort_unstable();
+    for k in keys {
+        let (lay, axis, _) = k;
+        let entries = groups.get_mut(&k).unwrap();
+        entries.sort_by(|a, b| {
+            let cmp = if axis == 0 {
+                a.src.x.total_cmp(&b.src.x)
+            } else {
+                a.src.y.total_cmp(&b.src.y)
+            };
+            cmp.then_with(|| a.ti.cmp(&b.ti))
+        });
+
+        let mut start = 0usize;
+        for i in 1..=entries.len() {
+            let cont = if i < entries.len() {
+                let prev = &entries[i - 1];
+                let cur = &entries[i];
+                let dot = prev.dir.0 * cur.dir.0 + prev.dir.1 * cur.dir.1;
+                prev.ti != cur.ti
+                    && dist(prev.src, cur.src) <= 1.00
+                    && dot >= 0.70
+                    && dist(prev.dst, cur.dst) <= 3.50
+            } else {
+                false
+            };
+            if !cont {
+                if i - start >= 3 {
+                    let run: Vec<DirectedPin> = entries[start..i].to_vec();
+                    let uniq: HashSet<usize> = run.iter().map(|e| e.ti).collect();
+                    if uniq.len() == run.len() {
+                        cand_runs.push((lay, run));
+                    }
+                }
+                start = i;
+            }
+        }
+    }
+
+    cand_runs.sort_by(|a, b| {
+        b.1.len()
+            .cmp(&a.1.len())
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.1[0].ti.cmp(&b.1[0].ti))
+    });
+
+    let mut claimed: HashSet<usize> = HashSet::new();
+    let mut out: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (lay, mut run) in cand_runs {
+        if run.iter().any(|e| claimed.contains(&e.ti)) {
+            continue;
+        }
+        for e in &run {
+            claimed.insert(e.ti);
+        }
+        // Order innermost -> outermost so each outer lane hugs the clean path of its inner neighbor
+        let d_first = dist(run[0].src, run[0].dst);
+        let d_last = dist(run[run.len() - 1].src, run[run.len() - 1].dst);
+        if d_last + 1e-6 < d_first {
+            run.reverse();
+        }
+        out.push((lay, run.into_iter().map(|e| e.ti).collect()));
+    }
+    out
+}
+
+/// Re-route discovered parallel bundles sequentially in zero-history zero-overlap mode so each
+/// outer trace tightly hugs its inner neighbor at uniform pitch instead of keeping PathFinder gaps.
+fn pack_parallel_bundles(
+    board: &BoardModel,
+    grid: &mut RoutingGrid,
+    plan: &RoutingPlan,
+    scratch: &mut AstarScratch,
+    tasks: &[NetTask],
+    params: &[NetParams],
+    routes: &mut [Option<NetRoute>],
+    locked_diff_nets: &HashSet<usize>,
+    diff_pair_partners: &HashMap<usize, usize>,
+) {
+    let bundles = discover_parallel_bundles(board, tasks, routes, locked_diff_nets);
+    for (lay, bundle_tis) in bundles {
+        let mut saved_routes: Vec<(usize, NetRoute)> = Vec::with_capacity(bundle_tis.len());
+        let mut x0 = GW;
+        let mut x1 = 0usize;
+        let mut y0 = GH;
+        let mut y1 = 0usize;
+        for &ti in &bundle_tis {
+            let r = routes[ti].as_ref().unwrap().clone();
+            for gp in &r.paths {
+                for &(ix, iy) in &gp.cells {
+                    x0 = x0.min(ix);
+                    x1 = x1.max(ix);
+                    y0 = y0.min(iy);
+                    y1 = y1.max(iy);
+                }
+            }
+            saved_routes.push((ti, r));
+        }
+        if x0 > x1 || y0 > y1 {
+            continue;
+        }
+        let hx0 = x0.saturating_sub(30);
+        let hx1 = (x1 + 30).min(GW - 1);
+        let hy0 = y0.saturating_sub(30);
+        let hy1 = (y1 + 30).min(GH - 1);
+        let mut saved_hist: Vec<(usize, f32)> =
+            Vec::with_capacity((hx1 - hx0 + 1) * (hy1 - hy0 + 1));
+        for iy in hy0..=hy1 {
+            for ix in hx0..=hx1 {
+                let li = lidx(lay, cidx(ix, iy));
+                let h = grid.hist[li];
+                if h != 0.0 {
+                    saved_hist.push((li, h));
+                    grid.hist[li] = 0.0;
+                }
+            }
+        }
+
+        for &(ti, _) in &saved_routes {
+            if let Some(old) = routes[ti].take() {
+                rip_up_route(grid, &old);
+            }
+        }
+
+        let mut ok = true;
+        let mut new_indices: Vec<usize> = Vec::with_capacity(bundle_tis.len());
+        let mut names: Vec<&str> = Vec::with_capacity(bundle_tis.len());
+        for (idx, &ti) in bundle_tis.iter().enumerate() {
+            let task = &tasks[ti];
+            names.push(board.net_name(task.net_id));
+            let hug = if idx > 0 {
+                let prev_ti = bundle_tis[idx - 1];
+                routes[prev_ti].as_ref().map(|prev_r| {
+                    let w_prev = board.nets[tasks[prev_ti].net_id].outer_width;
+                    let w_cur = board.nets[task.net_id].outer_width;
+                    let pitch = ((w_prev * 0.5 + w_cur * 0.5 + 0.12) / RES).ceil() * RES;
+                    parallel_hug_cells(prev_r, lay, pitch)
+                })
+            } else {
+                None
+            };
+            let r = route_single_task_guided(
+                board,
+                grid,
+                plan,
+                scratch,
+                task,
+                1e6,
+                params[ti].in2_cost_mult as f64,
+                hug.as_deref(),
+                None,
+            );
+            let same_lay = r.complete
+                && r.vias.is_empty()
+                && !r.paths.is_empty()
+                && r.paths.iter().all(|p| p.layer == lay);
+            let conflict_free = same_lay
+                && r.stamped
+                    .iter()
+                    .all(|&li| !cell_has_real_conflict(grid, li, diff_pair_partners));
+            stamp_route(grid, &r);
+            routes[ti] = Some(r);
+            new_indices.push(ti);
+            if !conflict_free {
+                ok = false;
+                break;
+            }
+        }
+
+        for (li, h) in saved_hist {
+            grid.hist[li] = h;
+        }
+
+        if ok {
+            eprintln!(
+                "[rroute-buspack] packed {} parallel lanes on {} ({:?})",
+                bundle_tis.len(),
+                LAYERS[lay],
+                names
+            );
+        } else {
+            for ti in new_indices {
+                if let Some(old) = routes[ti].take() {
+                    rip_up_route(grid, &old);
+                }
+            }
+            for (ti, orig) in saved_routes {
+                stamp_route(grid, &orig);
+                routes[ti] = Some(orig);
+            }
+            eprintln!(
+                "[rroute-buspack] rolled back {} lanes on {} ({:?})",
+                bundle_tis.len(),
+                LAYERS[lay],
+                names
+            );
+        }
+    }
 }
 
 fn route_in2_mm(route: &NetRoute) -> f64 {
@@ -2837,6 +3118,20 @@ pub fn solve_board(
 
         pres_factor = (pres_factor * 1.28).min(120.0);
         hist_step = (hist_step * 1.12).min(16.0);
+    }
+
+    if converged {
+        pack_parallel_bundles(
+            board,
+            grid,
+            plan,
+            &mut scratch,
+            tasks,
+            &params,
+            &mut routes,
+            &locked_diff_nets,
+            &diff_pair_partners,
+        );
     }
 
     let pour_rep = backend.check_pour_connectivity(board, grid);
