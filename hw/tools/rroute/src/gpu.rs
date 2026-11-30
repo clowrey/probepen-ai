@@ -2363,19 +2363,25 @@ impl GpuEngine {
         let mut d_best_cost = s.clone_htod(&init_costs).map_err(|e| format!("{:?}", e))?;
         let mut d_rng = s.clone_htod(&inp.init_rng).map_err(|e| format!("{:?}", e))?;
 
-        // Geometric Parallel Tempering temperature ladder T_min=0.04 .. T_max=18.0
+        // Multi-island Parallel Tempering temperature ladders (64 replicas per island, T=0.04..18.0)
+        let n_islands = (n_rep / 64).max(1);
+        let island_sz = n_rep / n_islands;
         let t_min = 0.04f32;
         let t_max = 18.0f32;
-        let ladder: Vec<f32> = (0..n_rep)
-            .map(|i| {
-                if n_rep <= 1 {
+        let mut ladder = vec![t_min; n_rep];
+        for isl in 0..n_islands {
+            let i0 = isl * island_sz;
+            let i1 = if isl + 1 == n_islands { n_rep } else { i0 + island_sz };
+            let isl_len = i1 - i0;
+            for loc in 0..isl_len {
+                ladder[i0 + loc] = if isl_len <= 1 {
                     t_min
                 } else {
-                    let frac = (i as f32) / ((n_rep - 1) as f32);
+                    let frac = (loc as f32) / ((isl_len - 1) as f32);
                     t_min * (t_max / t_min).powf(frac)
-                }
-            })
-            .collect();
+                };
+            }
+        }
         let mut temp_to_rep: Vec<usize> = (0..n_rep).collect();
         let mut rep_temps = ladder.clone();
         let mut d_temps = s.clone_htod(&rep_temps).map_err(|e| format!("{:?}", e))?;
@@ -2440,24 +2446,27 @@ impl GpuEngine {
             if epoch + 1 < n_epochs && n_rep >= 2 {
                 s.memcpy_dtoh(&d_cur_cost, &mut h_cur_cost).map_err(|e| format!("{:?}", e))?;
                 s.synchronize().map_err(|e| format!("{:?}", e))?;
-                let start_k = (epoch as usize) & 1usize;
-                let mut k = start_k;
-                while k + 1 < n_rep {
-                    let ri = temp_to_rep[k];
-                    let rj = temp_to_rep[k + 1];
-                    let ti = ladder[k] as f64;
-                    let tj = ladder[k + 1] as f64;
-                    let ei = h_cur_cost[ri] as f64;
-                    let ej = h_cur_cost[rj] as f64;
-                    let delta = (1.0 / ti - 1.0 / tj) * (ei - ej);
-                    swap_attempts += 1;
-                    if delta >= 0.0 || next_f64() < delta.exp() {
-                        temp_to_rep.swap(k, k + 1);
-                        rep_temps[ri] = tj as f32;
-                        rep_temps[rj] = ti as f32;
-                        swap_accepts += 1;
+                for isl in 0..n_islands {
+                    let i0 = isl * island_sz;
+                    let i1 = if isl + 1 == n_islands { n_rep } else { i0 + island_sz };
+                    let mut k = i0 + ((epoch as usize) & 1usize);
+                    while k + 1 < i1 {
+                        let ri = temp_to_rep[k];
+                        let rj = temp_to_rep[k + 1];
+                        let ti = ladder[k] as f64;
+                        let tj = ladder[k + 1] as f64;
+                        let ei = h_cur_cost[ri] as f64;
+                        let ej = h_cur_cost[rj] as f64;
+                        let delta = (1.0 / ti - 1.0 / tj) * (ei - ej);
+                        swap_attempts += 1;
+                        if delta >= 0.0 || next_f64() < delta.exp() {
+                            temp_to_rep.swap(k, k + 1);
+                            rep_temps[ri] = tj as f32;
+                            rep_temps[rj] = ti as f32;
+                            swap_accepts += 1;
+                        }
+                        k += 2;
                     }
-                    k += 2;
                 }
                 s.memcpy_htod(&rep_temps, &mut d_temps).map_err(|e| format!("{:?}", e))?;
             }

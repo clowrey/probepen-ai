@@ -3251,21 +3251,59 @@ pub fn run_place_cli(args: &[String]) {
     );
 
     // Pick diverse top-K SA candidates for Stage 3 router-in-the-loop verification
+    let target_k = ctx.cfg.route_top_k.max(1);
+    let n_mov_f = ctx.movable_indices.len().max(1) as f64;
+    let legal_chains: Vec<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> = chains
+        .into_iter()
+        .filter(|(_, ps, _)| ctx.all_legal(ps))
+        .collect();
     let mut diverse: Vec<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> = Vec::new();
-    for (sc, ps, sw) in chains {
-        if !ctx.all_legal(&ps) {
-            continue;
-        }
+    let mut picked = vec![false; legal_chains.len()];
+
+    // Pass 1: strict basin diversity (distinct pin-swap configs or >=0.40 mm avg shift)
+    for (ci, (sc, ps, sw)) in legal_chains.iter().enumerate() {
         let dup = diverse.iter().any(|(_, ops, osw)| {
-            ctx.poses_l1_diff(&ps, ops) + ctx.swaps_l1_diff(&sw, osw) * 1.5 < 2.5
+            ctx.swaps_l1_diff(sw, osw) < 2.0 && (ctx.poses_l1_diff(ps, ops) / n_mov_f) < 0.40
         });
         if !dup {
-            diverse.push((sc, ps, sw));
-            if diverse.len() >= ctx.cfg.route_top_k.max(1) {
+            diverse.push((sc.clone(), ps.clone(), sw.clone()));
+            picked[ci] = true;
+            if diverse.len() >= target_k {
                 break;
             }
         }
     }
+    // Pass 2: scaled fallback if strict pass yielded fewer than target_k
+    if diverse.len() < target_k {
+        for (ci, (sc, ps, sw)) in legal_chains.iter().enumerate() {
+            if picked[ci] {
+                continue;
+            }
+            let distinct = diverse.iter().all(|(_, ops, osw)| {
+                let sw_d = ctx.swaps_l1_diff(sw, osw);
+                let pos_d = ctx.poses_l1_diff(ps, ops) / n_mov_f;
+                (sw_d > 0.0 || pos_d > 1e-4) && (sw_d >= 1.0 || pos_d >= 0.15)
+            });
+            if distinct {
+                diverse.push((sc.clone(), ps.clone(), sw.clone()));
+                picked[ci] = true;
+                if diverse.len() >= target_k {
+                    break;
+                }
+            }
+        }
+    }
+    let mut distinct_swaps: Vec<&Vec<Vec<Option<usize>>>> = Vec::new();
+    for (_, _, sw) in &diverse {
+        if !distinct_swaps.iter().any(|o| ctx.swaps_l1_diff(sw, o) == 0.0) {
+            distinct_swaps.push(sw);
+        }
+    }
+    eprintln!(
+        "[rroute-place] Stage 2 selected {} diverse candidates ({} distinct pin-swap configs) for Stage 3",
+        diverse.len(),
+        distinct_swaps.len()
+    );
 
     let rules = dru_path
         .as_deref()
