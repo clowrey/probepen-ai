@@ -292,6 +292,13 @@ pub struct GpuPlacerParams {
     pub cong_y0: f32,
     pub cong_inv_dx: f32,
     pub cong_inv_dy: f32,
+    pub soft_epochs: u32,
+    pub ov_weight: f32,
+    pub pseg_weight: f32,
+    pub pseg_x0: f32,
+    pub pseg_y0: f32,
+    pub pseg_x1: f32,
+    pub pseg_y1: f32,
 }
 
 unsafe impl DeviceRepr for GpuPlacerParams {}
@@ -2437,6 +2444,19 @@ impl GpuEngine {
         for epoch in 0..n_epochs {
             let mut pr = inp.params;
             pr.epoch_id = epoch;
+            let soft_ep = pr.soft_epochs.min(n_epochs);
+            if epoch < soft_ep {
+                let frac = if soft_ep <= 1 {
+                    1.0f32
+                } else {
+                    (epoch as f32) / ((soft_ep - 1) as f32)
+                };
+                pr.ov_weight = 8.0f32 * (450.0f32 / 8.0f32).powf(frac);
+                pr.pseg_weight = 15.0f32 * (600.0f32 / 15.0f32).powf(frac);
+            } else {
+                pr.ov_weight = 3500.0f32;
+                pr.pseg_weight = 3500.0f32;
+            }
             unsafe {
                 s.launch_builder(&self.f_placer_pt_sa)
                     .arg(&pr)

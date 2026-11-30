@@ -1319,13 +1319,139 @@ impl PlacerContext {
             .all(|&fi| self.is_legal_at(poses, fi, poses[fi].0, poses[fi].1))
     }
 
-    /// Snap any illegal movable parts onto the nearest legal `0.05 mm` grid cell across allowed rotations.
+    /// Macro-first area-weighted force-push legalizer + exact 0.05 mm spiral snap fallback.
     pub fn legalize_poses(&self, poses: &mut [(Pt, f64)]) -> bool {
-        for &fi in &self.movable_indices {
+        if self.all_legal(poses) {
+            return true;
+        }
+        let areas: Vec<f64> = self
+            .fps
+            .iter()
+            .map(|fp| {
+                let bb = &fp.courtyard_local;
+                (bb.x1 - bb.x0).max(0.2) * (bb.y1 - bb.y0).max(0.2)
+            })
+            .collect();
+
+        // Phase A: Area-weighted iterative force-push so small passives yield to larger ICs
+        let cm = self.cfg.courtyard_margin_mm * 0.5 + 0.02;
+        for _round in 0..25 {
+            let mut pushes = vec![Pt::new(0.0, 0.0); self.fps.len()];
+            for &fi in &self.movable_indices {
+                let fp = &self.fps[fi];
+                let (pos, rot) = poses[fi];
+                let bb_a = fp.rotated_courtyard_bbox(pos, rot).expanded(cm);
+                for (oj, ofp) in self.fps.iter().enumerate() {
+                    if oj == fi || ofp.side != fp.side {
+                        continue;
+                    }
+                    let bb_b = ofp
+                        .rotated_courtyard_bbox(poses[oj].0, poses[oj].1)
+                        .expanded(cm);
+                    if bb_a.overlaps(&bb_b) {
+                        let ox = bb_a.x1.min(bb_b.x1) - bb_a.x0.max(bb_b.x0);
+                        let oy = bb_a.y1.min(bb_b.y1) - bb_a.y0.max(bb_b.y0);
+                        let w = if self.is_movable[oj] {
+                            areas[oj] / (areas[fi] + areas[oj])
+                        } else {
+                            1.0
+                        };
+                        if ox < oy {
+                            let ca = 0.5 * (bb_a.x0 + bb_a.x1);
+                            let cb = 0.5 * (bb_b.x0 + bb_b.x1);
+                            let sgn = if ca >= cb { 1.0 } else { -1.0 };
+                            pushes[fi].x += sgn * (ox + 0.05) * w;
+                        } else {
+                            let ya = 0.5 * (bb_a.y0 + bb_a.y1);
+                            let yb = 0.5 * (bb_b.y0 + bb_b.y1);
+                            let sgn = if ya >= yb { 1.0 } else { -1.0 };
+                            pushes[fi].y += sgn * (oy + 0.05) * w;
+                        }
+                    }
+                }
+                if fp.side == LAYER_F && !self.fcu_pre_segs.is_empty() {
+                    let rad = rot.to_radians();
+                    let cos_r = rad.cos();
+                    let sin_r = rad.sin();
+                    for lp in &fp.pads {
+                        if lp.is_npth || !lp.layers.contains(&LAYER_F) {
+                            continue;
+                        }
+                        let net_id = self.board.net_by_name.get(&lp.net_name).copied().unwrap_or(usize::MAX);
+                        let pc = Pt::new(
+                            pos.x + lp.lx * cos_r + lp.ly * sin_r,
+                            pos.y - lp.lx * sin_r + lp.ly * cos_r,
+                        );
+                        let p_rad = 0.5 * lp.w.max(lp.h);
+                        for seg in &self.fcu_pre_segs {
+                            if seg.net_id == net_id {
+                                continue;
+                            }
+                            let req = p_rad + seg.half_w + self.cfg.diff_clearance_mm;
+                            let vx = seg.b.x - seg.a.x;
+                            let vy = seg.b.y - seg.a.y;
+                            let l2 = vx * vx + vy * vy;
+                            let t = if l2 < 1e-12 {
+                                0.0
+                            } else {
+                                (((pc.x - seg.a.x) * vx + (pc.y - seg.a.y) * vy) / l2).clamp(0.0, 1.0)
+                            };
+                            let cp = Pt::new(seg.a.x + t * vx, seg.a.y + t * vy);
+                            let dx = pc.x - cp.x;
+                            let dy = pc.y - cp.y;
+                            let d = (dx * dx + dy * dy).sqrt();
+                            if d < req {
+                                let push = req - d + 0.08;
+                                if d > 1e-6 {
+                                    pushes[fi].x += (dx / d) * push;
+                                    pushes[fi].y += (dy / d) * push;
+                                } else {
+                                    pushes[fi].y += if pc.y >= 0.0 { push } else { -push };
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for &fi in &self.movable_indices {
+                let p = poses[fi].0;
+                let fx = pushes[fi].x;
+                let fy = pushes[fi].y;
+                if fx.abs() < 1e-6 && fy.abs() < 1e-6 {
+                    continue;
+                }
+                let nx = snap05(p.x + (fx * 0.65).clamp(-1.5, 1.5));
+                let ny = snap05(p.y + (fy * 0.65).clamp(-1.5, 1.5));
+                poses[fi].0 = if let Some(rc) = &self.rails[fi] {
+                    if rc.axis == "x" {
+                        Pt::new(nx.clamp(rc.min, rc.max), rc.fixed_coord)
+                    } else {
+                        Pt::new(rc.fixed_coord, ny.clamp(rc.min, rc.max))
+                    }
+                } else {
+                    self.clamp_to_region(fi, Pt::new(nx, ny), 0.20)
+                };
+            }
+            if self.all_legal(poses) {
+                return true;
+            }
+        }
+
+        // Phase B: Macro-first exact 0.05 mm spiral snap fallback
+        let mut order = self.movable_indices.clone();
+        order.sort_by(|&a, &b| areas[b].total_cmp(&areas[a]).then_with(|| a.cmp(&b)));
+        for fi in order {
             if self.is_legal_at(poses, fi, poses[fi].0, poses[fi].1) {
                 continue;
             }
             let base_p = poses[fi].0;
+            let cur_r = poses[fi].1;
+            let mut rots = vec![cur_r];
+            for &r in &self.allowed_rots[fi] {
+                if (rot_mod360(r) - rot_mod360(cur_r)).abs() > 1.0 {
+                    rots.push(r);
+                }
+            }
             let mut found = None;
             'search: for ring in 0..=80 {
                 let rad = (ring as f64) * 0.25;
@@ -1340,7 +1466,7 @@ impl PlacerContext {
                             cand = Pt::new(rc.fixed_coord, cand.y.clamp(rc.min, rc.max));
                         }
                     }
-                    for &r in &self.allowed_rots[fi] {
+                    for &r in &rots {
                         if self.is_legal_at(poses, fi, cand, r) {
                             found = Some((cand, r));
                             break 'search;
@@ -1610,9 +1736,10 @@ impl PlacerContext {
             }
         }
 
-        // Add courtyard blockage to congestion map and score overloaded cells
+        // Add courtyard blockage (pad-weighted) to congestion map and score overloaded cells
         for &fi in &self.movable_indices {
             let bb = self.fps[fi].rotated_courtyard_bbox(poses[fi].0, poses[fi].1);
+            let pad_w = 0.35 + 0.08 * (self.fps[fi].pads.len().min(8) as f64);
             let gx0 = ((bb.x0 - self.cong_x0) / self.cong_res).floor().max(0.0) as usize;
             let gx1 = (((bb.x1 - self.cong_x0) / self.cong_res).floor() as usize).min(self.cong_nx - 1);
             let gy0 = ((bb.y0 - self.cong_y0) / self.cong_res).floor().max(0.0) as usize;
@@ -1620,7 +1747,7 @@ impl PlacerContext {
             if gx0 <= gx1 && gy0 <= gy1 {
                 for iy in gy0..=gy1 {
                     for ix in gx0..=gx1 {
-                        cong_grid[iy * self.cong_nx + ix] += 0.50;
+                        cong_grid[iy * self.cong_nx + ix] += pad_w;
                     }
                 }
             }
@@ -1650,13 +1777,35 @@ impl PlacerContext {
             }
         }
 
-        // Mild DFM row/column alignment reward for same-footprint movable neighbors
+        // Mild DFM alignment reward + soft macro routing halo (0.42 mm breathing room around >=4-pin ICs)
         let mut aligned = 0usize;
         let nm = self.movable_indices.len();
+        let hm_ov = self.cfg.courtyard_margin_mm * 0.5;
+        let m_bbs: Vec<BBox> = self
+            .movable_indices
+            .iter()
+            .map(|&fi| {
+                self.fps[fi]
+                    .rotated_courtyard_bbox(poses[fi].0, poses[fi].1)
+                    .expanded(hm_ov)
+            })
+            .collect();
+        let mut halo_pen = 0.0;
         for a in 0..nm {
             let ia = self.movable_indices[a];
+            let sa = self.fps[ia].side;
+            let ma = self.fps[ia].pads.len() >= 4;
+            let ba = &m_bbs[a];
             for b in (a + 1)..nm {
                 let ib = self.movable_indices[b];
+                if (ma || self.fps[ib].pads.len() >= 4) && self.fps[ib].side == sa {
+                    let bb = &m_bbs[b];
+                    let hox = (ba.x1 + 0.42).min(bb.x1) - (ba.x0 - 0.42).max(bb.x0);
+                    let hoy = (ba.y1 + 0.42).min(bb.y1) - (ba.y0 - 0.42).max(bb.y0);
+                    if hox > 0.0 && hoy > 0.0 {
+                        halo_pen += 2.2 * (hox * hoy);
+                    }
+                }
                 if self.compat_group[ia] != self.compat_group[ib] {
                     continue;
                 }
@@ -1676,6 +1825,7 @@ impl PlacerContext {
             + barrier_pen
             + 3.0 * (orient_hits as f64)
             + 0.35 * congestion
+            + halo_pen
             + max_dist_pen
             + align_bonus;
 
@@ -2871,8 +3021,24 @@ impl PlacerContext {
             init_rng.push(*rseed);
         }
 
-        let total_epochs = 20u32;
-        let steps_per_epoch = ((total_steps as u32) / total_epochs).max(250);
+        let (pseg_x0, pseg_y0, pseg_x1, pseg_y1) = if gpu_psegs.is_empty() {
+            (1e9f32, 1e9f32, -1e9f32, -1e9f32)
+        } else {
+            let mut x0 = f32::INFINITY;
+            let mut y0 = f32::INFINITY;
+            let mut x1 = f32::NEG_INFINITY;
+            let mut y1 = f32::NEG_INFINITY;
+            for sg in &gpu_psegs {
+                x0 = x0.min(sg.ax.min(sg.bx) - sg.half_w);
+                y0 = y0.min(sg.ay.min(sg.by) - sg.half_w);
+                x1 = x1.max(sg.ax.max(sg.bx) + sg.half_w);
+                y1 = y1.max(sg.ay.max(sg.by) + sg.half_w);
+            }
+            (x0 - 2.5, y0 - 2.5, x1 + 2.5, y1 + 2.5)
+        };
+        let total_epochs = if total_steps >= 2000 { 24u32 } else { 12u32 };
+        let soft_epochs = if total_steps >= 2000 { 11u32 } else { 6u32 };
+        let steps_per_epoch = ((total_steps as u32) / total_epochs).max(200);
         let params = GpuPlacerParams {
             n_fps: n_fps as u32,
             n_mov: n_mov as u32,
@@ -2906,6 +3072,13 @@ impl PlacerContext {
             cong_y0: self.reg_bbox.y0 as f32,
             cong_inv_dx: (32.0 / (self.reg_bbox.x1 - self.reg_bbox.x0).max(1.0)) as f32,
             cong_inv_dy: (8.0 / (self.reg_bbox.y1 - self.reg_bbox.y0).max(1.0)) as f32,
+            soft_epochs,
+            ov_weight: 0.0,
+            pseg_weight: 0.0,
+            pseg_x0,
+            pseg_y0,
+            pseg_x1,
+            pseg_y1,
         };
 
         let gpu_inp = GpuPlacerInput {
@@ -2994,6 +3167,15 @@ impl PlacerContext {
             }
             decoded.push((ps, sw));
         }
+
+        let n_pre_legal = decoded.iter().filter(|(ps, _)| self.all_legal(ps)).count();
+        eprintln!(
+            "[rroute-place] decoded {} GPU replicas across {} islands ({}/{} already CPU-legal before polish)",
+            decoded.len(),
+            n_islands,
+            n_pre_legal,
+            decoded.len()
+        );
 
         let mut polished: Vec<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> = decoded
             .into_par_iter()
@@ -4199,5 +4381,124 @@ mod tests {
         assert_eq!(swap_map[&("U_LOCKED".into(), "2".into())], "S1");
         assert_eq!(swap_map[&("U_LOCKED".into(), "3".into())], "S2");
         assert_eq!(swap_map[&("U_LOCKED".into(), "4".into())], "S3");
+    }
+
+    #[test]
+    fn test_gpu_soft_overlap_rotates_trapped_macro() {
+        let Some(eng) = crate::gpu::global() else {
+            return;
+        };
+        let nets = ["W0", "W1", "W2", "W3", "E0", "E1", "E2", "E3"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| make_synth_net(i, n))
+            .collect();
+        let make_pad = |num: &str, lx: f64, ly: f64, pos: Pt, net: &str| LocalPad {
+            pad_num: num.to_string(),
+            lx,
+            ly,
+            orig_center: Pt::new(pos.x + lx, pos.y + ly),
+            w: 0.45,
+            h: 0.45,
+            pad_rot_local: 0.0,
+            shape: "rect".to_string(),
+            rratio: 0.0,
+            layers: vec![0],
+            is_pth: false,
+            is_npth: false,
+            drill_dims: None,
+            drill_offset: (0.0, 0.0),
+            net_name: net.to_string(),
+        };
+        // Locked 8-pin macro (rotated 180 deg wrong: W0..W3 pins face east, E0..E3 pins face west),
+        // tightly boxed in on all 4 sides by 6 small 0402 passives (~0.22 mm gap) so hard-overlap SA cannot rotate it.
+        let m_pos = Pt::new(15.0, 0.0);
+        let fp_macro = FootprintInfo {
+            ref_name: "U_MACRO".to_string(),
+            fp_id: "IC_8P".to_string(),
+            pos: m_pos,
+            rot_deg: 180.0,
+            side: 0,
+            courtyard_local: BBox { x0: -1.8, y0: -1.6, x1: 1.8, y1: 1.6 },
+            pads: vec![
+                make_pad("1", -1.5, -1.2, m_pos, "W0"),
+                make_pad("2", -1.5, -0.4, m_pos, "W1"),
+                make_pad("3", -1.5, 0.4, m_pos, "W2"),
+                make_pad("4", -1.5, 1.2, m_pos, "W3"),
+                make_pad("5", 1.5, 1.2, m_pos, "E3"),
+                make_pad("6", 1.5, 0.4, m_pos, "E2"),
+                make_pad("7", 1.5, -0.4, m_pos, "E1"),
+                make_pad("8", 1.5, -1.2, m_pos, "E0"),
+            ],
+        };
+        let fp_anchor = |ref_name: &str, x: f64, y: f64, net: &str| FootprintInfo {
+            ref_name: ref_name.to_string(),
+            fp_id: "Anchor".to_string(),
+            pos: Pt::new(x, y),
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.4, y0: -0.4, x1: 0.4, y1: 0.4 },
+            pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
+        };
+        let fp_box = |ref_name: &str, x: f64, y: f64, net: &str| FootprintInfo {
+            ref_name: ref_name.to_string(),
+            fp_id: "C_0402".to_string(),
+            pos: Pt::new(x, y),
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.8, y0: -0.4, x1: 0.8, y1: 0.4 },
+            pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
+        };
+        let fps = vec![
+            fp_macro,
+            fp_box("C_W", 12.15, 0.0, "W0"),
+            fp_box("C_E", 17.85, 0.0, "E0"),
+            fp_box("C_N1", 13.9, -2.25, "W1"),
+            fp_box("C_N2", 16.1, -2.25, "E1"),
+            fp_box("C_S1", 13.9, 2.25, "W2"),
+            fp_box("C_S2", 16.1, 2.25, "E2"),
+            fp_anchor("AW0", 4.0, -3.0, "W0"),
+            fp_anchor("AW1", 4.0, -1.0, "W1"),
+            fp_anchor("AW2", 4.0, 1.0, "W2"),
+            fp_anchor("AW3", 4.0, 3.0, "W3"),
+            fp_anchor("AE0", 26.0, -3.0, "E0"),
+            fp_anchor("AE1", 26.0, -1.0, "E1"),
+            fp_anchor("AE2", 26.0, 1.0, "E2"),
+            fp_anchor("AE3", 26.0, 3.0, "E3"),
+        ];
+        let board = make_synth_board(nets);
+        let mut cfg = PlaceConfig::default();
+        cfg.movable_refs = vec![
+            "U_MACRO".into(),
+            "C_W".into(),
+            "C_E".into(),
+            "C_N1".into(),
+            "C_N2".into(),
+            "C_S1".into(),
+            "C_S2".into(),
+        ];
+        cfg.locked_refs = vec![
+            "AW0".into(), "AW1".into(), "AW2".into(), "AW3".into(),
+            "AE0".into(), "AE1".into(), "AE2".into(), "AE3".into(),
+        ];
+        cfg.movable_region_x = Some([6.0, 24.0]);
+        cfg.movable_region_y = Some([-6.0, 6.0]);
+        cfg.route_top_k = 0;
+
+        let ctx = PlacerContext::new(board, fps, cfg, &[], &[]);
+        let base_sc = ctx.eval_cost_joint(&ctx.initial_poses(), &ctx.initial_swap_state());
+        let (res, _acc, _att) = ctx.run_pt_sa_gpu(&eng, 64, 24_000).expect("gpu soft pt-sa");
+        let (sc, ps, _sw) = &res[0];
+        assert!(ctx.all_legal(ps), "expected legal placement after soft-overlap GPU PT-SA");
+        let macro_rot = rot_mod360(ps[0].1);
+        assert!(
+            (macro_rot - 0.0).abs() < 1.0 || (macro_rot - 360.0).abs() < 1.0,
+            "expected U_MACRO to escape passive cage and rotate from 180 deg to 0 deg, got {macro_rot} (score {:.2} -> {:.2}, orient={})",
+            base_sc.total,
+            sc.total,
+            sc.orient_hits
+        );
+        assert_eq!(sc.orient_hits, 0, "expected 0 orient hits after macro rotation");
+        assert!(sc.total < base_sc.total - 20.0, "expected large score drop: {:.2} -> {:.2}", base_sc.total, sc.total);
     }
 }

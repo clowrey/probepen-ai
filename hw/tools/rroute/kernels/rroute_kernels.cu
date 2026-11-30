@@ -1691,6 +1691,13 @@ struct GpuPlacerParams {
     float cong_y0;
     float cong_inv_dx;
     float cong_inv_dy;
+    uint32_t soft_epochs;
+    float ov_weight;
+    float pseg_weight;
+    float pseg_x0;
+    float pseg_y0;
+    float pseg_x1;
+    float pseg_y1;
 };
 
 struct GpuPlacerFp {
@@ -1999,8 +2006,10 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
     __shared__ uint32_t sh_do_swap, sh_sw_dom, sh_sw_a, sh_sw_b;
     __shared__ uint8_t sh_skip_step;
 
-    __shared__ float sh_cur_cost, sh_best_cost;
+    __shared__ float sh_cur_cost, sh_best_cost, sh_cur_ov;
     __shared__ float sh_red[PT_THREADS];
+    __shared__ float sh_ov_red[PT_THREADS];
+    __shared__ float sh_mbbx0[PT_MAX_FP], sh_mbby0[PT_MAX_FP], sh_mbbx1[PT_MAX_FP], sh_mbby1[PT_MAX_FP];
 
     // Load replica state into shared memory
     uint32_t fp_base = rid * PT_MAX_FP;
@@ -2020,10 +2029,11 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
         temp = fmaxf(0.01f, rep_temps[rid]);
         sh_cur_cost = rep_cur_cost[rid];
         sh_best_cost = rep_best_cost[rid];
+        sh_cur_ov = 0.0f;
     }
     __syncthreads();
 
-    uint32_t start_step = (pr.epoch_id == 0u) ? 0u : 1u;
+    uint32_t start_step = 0u;
     for (uint32_t step = start_step; step <= pr.steps_per_epoch; ++step) {
         bool is_init_eval = (step == 0u);
         if (tid == 0u) {
@@ -2142,9 +2152,17 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                         uint32_t mi = pt_rand_u(&rng, pr.n_mov);
                         uint32_t fi = mov_indices[mi];
                         const GpuPlacerFp& fp = fps[fi];
+                        uint8_t cur_r = sh_prot[fi];
                         uint8_t nr = pt_pick_allowed_rot(fp.allowed_rot_mask, &rng);
-                        float dx = (pt_rand01(&rng) < 0.5f) ? 0.0f : pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * 0.45f);
-                        float dy = (pt_rand01(&rng) < 0.5f) ? 0.0f : pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * 0.45f);
+                        bool soft_macro = (pr.epoch_id < pr.soft_epochs) && (fp.pad_count >= 3u);
+                        if (soft_macro && (fp.allowed_rot_mask & (fp.allowed_rot_mask - 1u)) != 0u && pt_rand01(&rng) < 0.75f) {
+                            for (int at = 0; at < 4 && nr == cur_r; ++at) {
+                                nr = pt_pick_allowed_rot(fp.allowed_rot_mask, &rng);
+                            }
+                        }
+                        float n_lim = soft_macro ? fminf(2.5f, move_r) : 0.45f;
+                        float dx = (pt_rand01(&rng) < 0.5f) ? 0.0f : pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * n_lim);
+                        float dy = (pt_rand01(&rng) < 0.5f) ? 0.0f : pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * n_lim);
                         float nx = sh_px[fi] + dx;
                         float ny = sh_py[fi] + dy;
                         if (fp.rail_axis == 0) {
@@ -2420,33 +2438,13 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                             if (fp.ground_dom == 2u && sd > -0.22f) local_bad = true;
                         }
                     }
-                    if (!local_bad && fp.side == 0u && pr.n_pre_segs > 0u) {
-                        float cs = fp.cos_r[ri & 3u];
-                        float sn = fp.sin_r[ri & 3u];
-                        for (uint32_t pi = 0u; pi < fp.pad_count && !local_bad; ++pi) {
-                            const GpuPlacerPad& gp = pads[fp.pad_start + pi];
-                            if (gp.is_npth || !gp.is_fcu) continue;
-                            float wpx = px + gp.lx * cs + gp.ly * sn;
-                            float wpy = py - gp.lx * sn + gp.ly * cs;
-                            for (uint32_t si = 0u; si < pr.n_pre_segs; ++si) {
-                                const GpuPlacerPreSeg& sg = pre_segs[si];
-                                if (sg.net_id == gp.net_id) continue;
-                                float req = gp.radius + sg.half_w + pr.diff_clearance;
-                                if (pt_seg_dist_f(wpx, wpy, sg.ax, sg.ay, sg.bx, sg.by) < req) {
-                                    local_bad = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
                 }
-
                 float ebx0 = bx0 - pr.courtyard_margin * 0.5f;
                 float eby0 = by0 - pr.courtyard_margin * 0.5f;
                 float ebx1 = bx1 + pr.courtyard_margin * 0.5f;
                 float eby1 = by1 + pr.courtyard_margin * 0.5f;
                 for (uint32_t j = tid; j < pr.n_fps && !local_bad; j += PT_THREADS) {
-                    if (j == fi || fps[j].side != fp.side) continue;
+                    if (j == fi || fps[j].is_movable || fps[j].side != fp.side) continue;
                     float obx0, oby0, obx1, oby1;
                     pt_crtyd_bbox(fps[j], sh_px[j], sh_py[j], sh_prot[j], obx0, oby0, obx1, oby1);
                     float hm = pr.courtyard_margin * 0.5f;
@@ -2622,7 +2620,8 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                 int iy = (int)floorf((sh_py[fi] - pr.cong_y0) * pr.cong_inv_dy);
                 ix = ix < 0 ? 0 : (ix > 31 ? 31 : ix);
                 iy = iy < 0 ? 0 : (iy > 7 ? 7 : iy);
-                atomicAdd(&sh_cong[(uint32_t)iy * 32u + (uint32_t)ix], 0.55f);
+                float pad_w = 0.30f + 0.16f * (float)(fps[fi].pad_count < 8u ? fps[fi].pad_count : 8u);
+                atomicAdd(&sh_cong[(uint32_t)iy * 32u + (uint32_t)ix], pad_w);
             }
         }
         __syncthreads();
@@ -2716,26 +2715,117 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
             }
         }
 
+        float hm_ov = pr.courtyard_margin * 0.5f + 0.015f;
+        for (uint32_t mi = tid; mi < pr.n_mov; mi += PT_THREADS) {
+            uint32_t fi = mov_indices[mi];
+            float bx0, by0, bx1, by1;
+            pt_crtyd_bbox(fps[fi], sh_px[fi], sh_py[fi], sh_prot[fi], bx0, by0, bx1, by1);
+            sh_mbbx0[mi] = bx0 - hm_ov;
+            sh_mbby0[mi] = by0 - hm_ov;
+            sh_mbbx1[mi] = bx1 + hm_ov;
+            sh_mbby1[mi] = by1 + hm_ov;
+        }
+        __syncthreads();
+
+        float my_ov_pen = 0.0f;
+        float my_ov_raw = 0.0f;
+        for (uint32_t mi = tid; mi < pr.n_mov; mi += PT_THREADS) {
+            uint32_t fi = mov_indices[mi];
+            const GpuPlacerFp& fp = fps[fi];
+            float bx0 = sh_mbbx0[mi];
+            float by0 = sh_mbby0[mi];
+            float bx1 = sh_mbbx1[mi];
+            float by1 = sh_mbby1[mi];
+            for (uint32_t mj = mi + 1u; mj < pr.n_mov; ++mj) {
+                uint32_t fj = mov_indices[mj];
+                if (fps[fj].side != fp.side) continue;
+                float ox = fminf(bx1, sh_mbbx1[mj]) - fmaxf(bx0, sh_mbbx0[mj]);
+                float oy = fminf(by1, sh_mbby1[mj]) - fmaxf(by0, sh_mbby0[mj]);
+                if (ox > 0.0f && oy > 0.0f) {
+                    float mmin = fminf(ox, oy);
+                    my_ov_pen += pr.ov_weight * (ox * oy + 0.25f * mmin);
+                    my_ov_raw += ox * oy + 0.10f * mmin;
+                }
+                if (fp.pad_count >= 4u || fps[fj].pad_count >= 4u) {
+                    const float halo = 0.42f;
+                    float hox = fminf(bx1 + halo, sh_mbbx1[mj]) - fmaxf(bx0 - halo, sh_mbbx0[mj]);
+                    float hoy = fminf(by1 + halo, sh_mbby1[mj]) - fmaxf(by0 - halo, sh_mbby0[mj]);
+                    if (hox > 0.0f && hoy > 0.0f) {
+                        my_pen += 2.2f * (hox * hoy);
+                    }
+                }
+            }
+            if (fp.side == 0u && pr.n_pre_segs > 0u &&
+                bx1 >= pr.pseg_x0 && bx0 <= pr.pseg_x1 && by1 >= pr.pseg_y0 && by0 <= pr.pseg_y1) {
+                float px = sh_px[fi];
+                float py = sh_py[fi];
+                uint8_t ri = sh_prot[fi] & 3u;
+                float cs = fp.cos_r[ri];
+                float sn = fp.sin_r[ri];
+                for (uint32_t pi = 0u; pi < fp.pad_count; ++pi) {
+                    const GpuPlacerPad& gp = pads[fp.pad_start + pi];
+                    if (gp.is_npth || !gp.is_fcu) continue;
+                    float wpx = px + gp.lx * cs + gp.ly * sn;
+                    float wpy = py - gp.lx * sn + gp.ly * cs;
+                    for (uint32_t si = 0u; si < pr.n_pre_segs; ++si) {
+                        const GpuPlacerPreSeg& sg = pre_segs[si];
+                        if (sg.net_id == gp.net_id) continue;
+                        float req = gp.radius + sg.half_w + pr.diff_clearance;
+                        float d = pt_seg_dist_f(wpx, wpy, sg.ax, sg.ay, sg.bx, sg.by);
+                        if (d < req) {
+                            float pen = req - d;
+                            my_ov_pen += pr.pseg_weight * (pen + 0.20f);
+                            my_ov_raw += pen + 0.05f;
+                        }
+                    }
+                }
+            }
+        }
+        my_pen += my_ov_pen;
+
         sh_red[tid] = my_pen;
+        sh_ov_red[tid] = my_ov_raw;
         __syncthreads();
 
         for (uint32_t s = PT_THREADS >> 1; s > 0u; s >>= 1) {
-            if (tid < s) sh_red[tid] += sh_red[tid + s];
+            if (tid < s) {
+                sh_red[tid] += sh_red[tid + s];
+                sh_ov_red[tid] += sh_ov_red[tid + s];
+            }
             __syncthreads();
         }
 
         if (tid == 0u) {
             float new_cost = sh_red[0];
+            float new_ov = sh_ov_red[0];
             if (is_init_eval) {
                 sh_cur_cost = new_cost;
-                if (new_cost < sh_best_cost) {
+                sh_cur_ov = new_ov;
+                if (new_ov <= 1e-4f && new_cost < sh_best_cost) {
                     sh_best_cost = new_cost;
+                    for (uint32_t k = 0u; k < pr.n_mov; ++k) {
+                        uint32_t fi = mov_indices[k];
+                        rep_best_px[fp_base + fi] = sh_px[fi];
+                        rep_best_py[fp_base + fi] = sh_py[fi];
+                        rep_best_prot[fp_base + fi] = sh_prot[fi];
+                    }
+                    for (uint32_t k = 0u; k < pr.n_swaps; ++k) {
+                        rep_best_swaps[sw_base + k] = sh_swaps[k];
+                    }
                 }
             } else {
+                bool hard_reject = false;
+                if (pr.epoch_id >= pr.soft_epochs) {
+                    if ((sh_cur_ov <= 1e-4f && new_ov > 1e-4f) ||
+                        (sh_cur_ov > 1e-4f && new_ov > sh_cur_ov + 1e-5f)) {
+                        hard_reject = true;
+                    }
+                }
                 float dc = new_cost - sh_cur_cost;
-                if (dc <= 0.0f || pt_rand01(&rng) < expf(-dc / temp)) {
+                if (!hard_reject && (dc <= 0.0f || pt_rand01(&rng) < expf(-dc / temp))) {
                     sh_cur_cost = new_cost;
-                    if (new_cost < sh_best_cost) {
+                    sh_cur_ov = new_ov;
+                    if (new_ov <= 1e-4f && new_cost < sh_best_cost) {
                         sh_best_cost = new_cost;
                         for (uint32_t k = 0u; k < pr.n_mov; ++k) {
                             uint32_t fi = mov_indices[k];
@@ -2761,6 +2851,22 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                     }
                 }
             }
+        }
+        __syncthreads();
+    }
+
+    if (pr.epoch_id + 1u == pr.total_epochs && sh_best_cost >= 1e29f) {
+        for (uint32_t k = tid; k < pr.n_mov; k += PT_THREADS) {
+            uint32_t fi = mov_indices[k];
+            rep_best_px[fp_base + fi] = sh_px[fi];
+            rep_best_py[fp_base + fi] = sh_py[fi];
+            rep_best_prot[fp_base + fi] = sh_prot[fi];
+        }
+        if (tid < pr.n_swaps) {
+            rep_best_swaps[sw_base + tid] = sh_swaps[tid];
+        }
+        if (tid == 0u) {
+            sh_best_cost = sh_cur_cost + 1e5f * sh_cur_ov;
         }
         __syncthreads();
     }
