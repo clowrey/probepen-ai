@@ -186,7 +186,7 @@ fn build_pad_poly(cx: f64, cy: f64, w: f64, h: f64, rot_deg: f64, shape: &str, r
             let r = (w.min(h) * rratio).min(hw).min(hh);
             let ix = (hw - r).max(0.0);
             let iy = (hh - r).max(0.0);
-            let mut pts = Vec::with_capacity(16);
+            let mut pts = Vec::with_capacity(36);
             let corners = [
                 (ix, -iy, -PI * 0.5, 0.0),
                 (ix, iy, 0.0, PI * 0.5),
@@ -194,8 +194,8 @@ fn build_pad_poly(cx: f64, cy: f64, w: f64, h: f64, rot_deg: f64, shape: &str, r
                 (-ix, -iy, PI, 1.5 * PI),
             ];
             for &(ox, oy, a0, a1) in &corners {
-                for k in 0..=2 {
-                    let a = a0 + (a1 - a0) * (k as f64) / 2.0;
+                for k in 0..=8 {
+                    let a = a0 + (a1 - a0) * (k as f64) / 8.0;
                     pts.push((ox + r * a.cos(), oy + r * a.sin()));
                 }
             }
@@ -1217,6 +1217,354 @@ fn strip_subblocks(block: &str, needle: &str) -> String {
     }
     let _ = (HashSet::<()>::new(), LAYERS);
     res
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalPad {
+    pub pad_num: String,
+    pub lx: f64,
+    pub ly: f64,
+    pub orig_center: Pt,
+    pub w: f64,
+    pub h: f64,
+    pub pad_rot_local: f64,
+    pub shape: String,
+    pub rratio: f64,
+    pub layers: Vec<usize>,
+    #[allow(dead_code)]
+    pub is_pth: bool,
+    pub is_npth: bool,
+    pub drill_dims: Option<(f64, f64)>,
+    pub drill_offset: (f64, f64),
+    pub net_name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct FootprintInfo {
+    pub ref_name: String,
+    pub fp_id: String,
+    pub pos: Pt,
+    pub rot_deg: f64,
+    pub side: usize,
+    pub courtyard_local: BBox,
+    pub pads: Vec<LocalPad>,
+}
+
+impl FootprintInfo {
+    /// World-space center of pad `p` when this footprint is placed at `(pos, rot_deg)`.
+    #[inline]
+    pub fn transform_local_pt(&self, pos: Pt, rot_deg: f64, lx: f64, ly: f64) -> Pt {
+        let rad = rot_deg.to_radians();
+        let cos_r = rad.cos();
+        let sin_r = rad.sin();
+        Pt::new(
+            round4(pos.x + lx * cos_r + ly * sin_r),
+            round4(pos.y - lx * sin_r + ly * cos_r),
+        )
+    }
+
+    /// Exact rotated courtyard axis-aligned bounding box in board coordinates.
+    pub fn rotated_courtyard_bbox(&self, pos: Pt, rot_deg: f64) -> BBox {
+        let c = self.courtyard_local;
+        let corners = [
+            self.transform_local_pt(pos, rot_deg, c.x0, c.y0),
+            self.transform_local_pt(pos, rot_deg, c.x1, c.y0),
+            self.transform_local_pt(pos, rot_deg, c.x1, c.y1),
+            self.transform_local_pt(pos, rot_deg, c.x0, c.y1),
+        ];
+        BBox::from_pts(&corners)
+    }
+}
+
+/// Extract all footprints, their local courtyards, and local pad/drill definitions from a `.kicad_pcb`.
+pub fn parse_footprints_from_kicad_pcb(path: &Path) -> Result<Vec<FootprintInfo>, String> {
+    let src = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let root = parse_sexp(&src)?;
+    if root.tag() != Some("kicad_pcb") {
+        return Err(format!("{} is not a kicad_pcb file", path.display()));
+    }
+
+    let mut fps = Vec::new();
+    for child in root.children().iter().skip(1) {
+        if child.tag() != Some("footprint") {
+            continue;
+        }
+        let fp_id = child
+            .children()
+            .get(1)
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+        let side = match child
+            .find("layer")
+            .and_then(|l| l.children().get(1))
+            .and_then(|s| s.as_str())
+        {
+            Some("B.Cu") | Some("B") => 3usize,
+            _ => 0usize,
+        };
+        let mut ref_name = String::new();
+        for prop in child.find_all("property") {
+            let ch = prop.children();
+            if ch.get(1).and_then(|s| s.as_str()) == Some("Reference") {
+                if let Some(rv) = ch.get(2).and_then(|s| s.as_str()) {
+                    ref_name = rv.to_string();
+                    break;
+                }
+            }
+        }
+        let (fx, fy, frot) = child
+            .find("at")
+            .and_then(parse_xy_pair)
+            .unwrap_or((OX, OY, 0.0));
+        let pos = Pt::new(round4(fx - OX), round4(fy - OY));
+        let rad = frot.to_radians();
+        let cos_f = rad.cos();
+        let sin_f = rad.sin();
+
+        let crtyd_layer = if side == 3 { "B.CrtYd" } else { "F.CrtYd" };
+        let mut cy_pts: Vec<Pt> = Vec::new();
+        for item in child.children().iter().skip(1) {
+            let tag = item.tag();
+            if !matches!(
+                tag,
+                Some("fp_line") | Some("fp_rect") | Some("fp_circle") | Some("fp_poly")
+            ) {
+                continue;
+            }
+            let lay = item
+                .find("layer")
+                .and_then(|l| l.children().get(1))
+                .and_then(|s| s.as_str());
+            if lay != Some(crtyd_layer) && lay != Some("F.CrtYd") && lay != Some("B.CrtYd") {
+                continue;
+            }
+            if tag == Some("fp_circle") {
+                if let (Some(cn), Some(en)) = (item.find("center"), item.find("end")) {
+                    if let (Some((cx, cy, _)), Some((ex, ey, _))) =
+                        (parse_xy_pair(cn), parse_xy_pair(en))
+                    {
+                        let r = (ex - cx).hypot(ey - cy);
+                        cy_pts.push(Pt::new(cx - r, cy - r));
+                        cy_pts.push(Pt::new(cx + r, cy + r));
+                    }
+                }
+            } else if tag == Some("fp_poly") {
+                if let Some(pts_n) = item.find("pts") {
+                    for pt_n in pts_n.find_all("xy") {
+                        if let Some((qx, qy, _)) = parse_xy_pair(pt_n) {
+                            cy_pts.push(Pt::new(qx, qy));
+                        }
+                    }
+                }
+            } else {
+                if let Some(st) = item.find("start").and_then(parse_xy_pair) {
+                    cy_pts.push(Pt::new(st.0, st.1));
+                }
+                if let Some(en) = item.find("end").and_then(parse_xy_pair) {
+                    cy_pts.push(Pt::new(en.0, en.1));
+                }
+            }
+        }
+
+        let mut pads = Vec::new();
+        let mut pad_pts: Vec<Pt> = Vec::new();
+        for pnode in child.find_all("pad") {
+            let pch = pnode.children();
+            if pch.len() < 4 {
+                continue;
+            }
+            let pad_num = pch[1].as_str().unwrap_or("").to_string();
+            let pad_kind = pch[2].as_str().unwrap_or("");
+            let shape = pch[3].as_str().unwrap_or("rect").to_string();
+            let is_npth = pad_kind == "np_thru_hole";
+            let is_pth = pad_kind == "thru_hole";
+
+            let (lx, ly, prot) = pnode
+                .find("at")
+                .and_then(parse_xy_pair)
+                .unwrap_or((0.0, 0.0, 0.0));
+            let orig_center = Pt::new(
+                round4(pos.x + lx * cos_f + ly * sin_f),
+                round4(pos.y - lx * sin_f + ly * cos_f),
+            );
+            let (w, h, _) = pnode
+                .find("size")
+                .and_then(parse_xy_pair)
+                .unwrap_or((0.0, 0.0, 0.0));
+            let rratio = pnode
+                .find("roundrect_rratio")
+                .and_then(|c| c.children().get(1))
+                .and_then(|s| s.as_f64())
+                .unwrap_or(0.25);
+            let raw_net = pnode
+                .find("net")
+                .and_then(|n| n.children().last())
+                .and_then(|s| s.as_str())
+                .map(clean_net_name)
+                .unwrap_or_default();
+            let layers = if is_npth {
+                Vec::new()
+            } else {
+                extract_layer_list(pnode)
+            };
+
+            let mut drill_dims = None;
+            let mut drill_offset = (0.0, 0.0);
+            if let Some(dr) = pnode.find("drill") {
+                let nums: Vec<f64> = dr
+                    .children()
+                    .iter()
+                    .skip(1)
+                    .filter_map(|x| x.as_f64())
+                    .collect();
+                if let Some(&dx) = nums.first() {
+                    let dy = nums.get(1).copied().unwrap_or(dx);
+                    if dx > 0.0 && dy > 0.0 {
+                        drill_dims = Some((dx, dy));
+                    }
+                }
+                if let Some(off) = dr.find("offset") {
+                    let (ox, oy, _) = parse_xy_pair(off).unwrap_or((0.0, 0.0, 0.0));
+                    drill_offset = (ox, oy);
+                }
+            } else if is_npth && w > 0.0 && h > 0.0 {
+                let (dx, dy) = if shape == "oval" { (w, h) } else { let d1 = w.max(h); (d1, d1) };
+                drill_dims = Some((dx, dy));
+            }
+
+            let hw = w * 0.5;
+            let hh = h * 0.5;
+            pad_pts.push(Pt::new(lx - hw, ly - hh));
+            pad_pts.push(Pt::new(lx + hw, ly + hh));
+
+            pads.push(LocalPad {
+                pad_num,
+                lx,
+                ly,
+                orig_center,
+                w,
+                h,
+                pad_rot_local: prot - frot,
+                shape,
+                rratio,
+                layers,
+                is_pth,
+                is_npth,
+                drill_dims,
+                drill_offset,
+                net_name: raw_net,
+            });
+        }
+
+        let courtyard_local = if !cy_pts.is_empty() {
+            BBox::from_pts(&cy_pts)
+        } else if !pad_pts.is_empty() {
+            BBox::from_pts(&pad_pts).expanded(0.25)
+        } else {
+            BBox { x0: -0.5, y0: -0.5, x1: 0.5, y1: 0.5 }
+        };
+
+        fps.push(FootprintInfo {
+            ref_name,
+            fp_id,
+            pos,
+            rot_deg: frot,
+            side,
+            courtyard_local,
+            pads,
+        });
+    }
+    fps.sort_by(|a, b| a.ref_name.cmp(&b.ref_name));
+    Ok(fps)
+}
+
+/// Produce a modified `BoardModel` with updated footprint poses `(pos, rot_deg)` for every entry in `fps`.
+pub fn apply_footprint_poses_to_board(
+    base: &BoardModel,
+    fps: &[FootprintInfo],
+    poses: &[(Pt, f64)],
+) -> BoardModel {
+    let mut out = base.clone();
+    let mut used_pad = vec![false; out.pads.len()];
+    let mut used_hole = vec![false; out.holes.len()];
+
+    for (fi, fp) in fps.iter().enumerate() {
+        let (new_pos, new_rot) = poses[fi];
+        if dist(new_pos, fp.pos) < 1e-6 && (new_rot - fp.rot_deg).abs() < 1e-6 {
+            continue;
+        }
+        let rad = new_rot.to_radians();
+        let cos_r = rad.cos();
+        let sin_r = rad.sin();
+        for lp in &fp.pads {
+            let wx = round4(new_pos.x + lp.lx * cos_r + lp.ly * sin_r);
+            let wy = round4(new_pos.y - lp.lx * sin_r + lp.ly * cos_r);
+            let new_c = Pt::new(wx, wy);
+            let prot_new = new_rot + lp.pad_rot_local;
+
+            if !lp.is_npth {
+                let poly_new = build_pad_poly(wx, wy, lp.w, lp.h, prot_new, &lp.shape, lp.rratio);
+                let bb_new = BBox::from_pts(&poly_new);
+                for &lay in &lp.layers {
+                    if let Some((pid, pad)) = out.pads.iter_mut().enumerate().find(|(pid, p)| {
+                        !used_pad[*pid]
+                            && p.layer == lay
+                            && p.ref_name == fp.ref_name
+                            && p.pad_num == lp.pad_num
+                            && dist(p.center, lp.orig_center) < 0.015
+                    }) {
+                        used_pad[pid] = true;
+                        pad.center = new_c;
+                        pad.poly = poly_new.clone();
+                        pad.bbox = bb_new;
+                    }
+                }
+            }
+
+            if let Some((dx, dy)) = lp.drill_dims {
+                let (ox, oy) = lp.drill_offset;
+                let hc_new = Pt::new(
+                    round4(wx + ox * cos_r + oy * sin_r),
+                    round4(wy - ox * sin_r + oy * cos_r),
+                );
+                let hc_orig = {
+                    let orad = fp.rot_deg.to_radians();
+                    let oc = orad.cos();
+                    let os = orad.sin();
+                    Pt::new(
+                        round4(lp.orig_center.x + ox * oc + oy * os),
+                        round4(lp.orig_center.y - ox * os + oy * oc),
+                    )
+                };
+                if let Some((hid, hole)) = out.holes.iter_mut().enumerate().find(|(hid, h)| {
+                    !used_hole[*hid]
+                        && h.ref_name == fp.ref_name
+                        && h.npth == lp.is_npth
+                        && dist(h.xy, hc_orig) < 0.015
+                }) {
+                    used_hole[hid] = true;
+                    let (a, b, r) = drill_capsule_from_dims(hc_new, dx, dy, prot_new);
+                    hole.xy = hc_new;
+                    hole.a = a;
+                    hole.b = b;
+                    hole.r = r;
+                }
+            }
+        }
+    }
+
+    let mut pad_grid = [
+        SpatialGrid::new(1.0),
+        SpatialGrid::new(1.0),
+        SpatialGrid::new(1.0),
+        SpatialGrid::new(1.0),
+    ];
+    for (pid, p) in out.pads.iter().enumerate() {
+        pad_grid[p.layer].insert(pid, p.bbox);
+    }
+    out.pad_grid = pad_grid;
+    out
 }
 
 #[cfg(test)]

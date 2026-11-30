@@ -236,6 +236,7 @@ pub struct NetInfo {
 }
 
 #[allow(dead_code)]
+#[derive(Clone)]
 pub struct BoardModel {
     pub length: f64,
     pub width: f64,

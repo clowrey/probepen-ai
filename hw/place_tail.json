@@ -1,0 +1,26 @@
+{
+  "movable_region_x": [98.5, 124.4],
+  "locked_refs": [
+    "U1",
+    "C23", "C24", "C25", "L1", "R19",
+    "C17", "R21", "D6", "R23",
+    "R12", "R13",
+    "D1", "J1", "J3", "H2"
+  ],
+  "max_dist_constraints": [
+    {"ref": "C2", "anchor_ref": "U9", "max_mm": 4.2, "weight": 25.0},
+    {"ref": "C3", "anchor_ref": "U9", "max_mm": 4.2, "weight": 25.0},
+    {"ref": "C56", "anchor_ref": "F2", "max_mm": 4.5, "weight": 15.0},
+    {"ref": "C58", "anchor_ref": "Q1", "max_mm": 4.5, "weight": 12.0},
+    {"ref": "C1", "anchor_ref": "F1", "max_mm": 4.0, "weight": 20.0},
+    {"ref": "C12", "anchor_ref": "R17", "max_mm": 4.5, "weight": 15.0}
+  ],
+  "courtyard_margin_mm": 0.16,
+  "edge_margin_mm": 0.35,
+  "hole_margin_mm": 0.45,
+  "diff_clearance_mm": 0.32,
+  "num_starts": 32,
+  "sa_steps": 45000,
+  "route_top_k": 5,
+  "seed": 42
+}

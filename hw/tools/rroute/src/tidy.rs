@@ -463,7 +463,7 @@ impl<'a> ClearEnv<'a> {
         if na.is_hv || nb.is_hv {
             0.42
         } else {
-            0.102
+            0.104
         }
     }
 

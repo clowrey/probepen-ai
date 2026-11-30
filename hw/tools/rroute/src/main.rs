@@ -8,6 +8,7 @@ mod grid;
 mod json;
 mod kicad_pcb;
 mod model;
+mod placer;
 mod plan;
 mod polygons;
 mod pour;
@@ -185,6 +186,10 @@ fn main() {
     }
     if args.get(1).map(|s| s.as_str()) == Some("--render-pcb") {
         run_render_pcb_cli(&args);
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("--place") {
+        placer::run_place_cli(&args);
         return;
     }
     if args.len() < 3 {
