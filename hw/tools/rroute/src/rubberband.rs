@@ -173,14 +173,18 @@ fn split_midsegment_vias(
     let mut new_segs: Vec<Seg> = Vec::new();
     for ((net_id, _layer), tids) in by_net_layer {
         let net_vias: Vec<Pt> = vias.iter().filter(|v| v.net_id == net_id).map(|v| v.xy).collect();
-        if net_vias.is_empty() {
+        let uncentered_vias: Vec<Pt> = net_vias
+            .into_iter()
+            .filter(|&vp| !tids.iter().any(|&u| dist(segs[u].a, vp) < 0.045 || dist(segs[u].b, vp) < 0.045))
+            .collect();
+        if uncentered_vias.is_empty() {
             continue;
         }
         for &u in &tids {
             let st = &segs[u];
             let via_touch_r = VIA_PAD_R + st.width * 0.5 + 0.02;
             let mut splits: Vec<(f64, Pt)> = Vec::new();
-            for &vp in &net_vias {
+            for &vp in &uncentered_vias {
                 if dist(st.a, vp) <= via_touch_r || dist(st.b, vp) <= via_touch_r {
                     continue;
                 }
@@ -519,6 +523,24 @@ pub fn rubberband_and_fit_arcs(
             frozen_ends.insert(pkey(su.b));
         }
 
+        let end_pts: Vec<Pt> = ends
+            .keys()
+            .map(|&k| Pt::new(k.0 as f64 / 1000.0, k.1 as f64 / 1000.0))
+            .collect();
+        let uncentered_vias: Vec<Pt> = net_vias
+            .iter()
+            .copied()
+            .filter(|&vp| !end_pts.iter().any(|&ep| dist(ep, vp) < 0.045))
+            .collect();
+        let pad_wide_anchor: Vec<bool> = net_pad_objs
+            .iter()
+            .map(|pad| {
+                pad.is_thermal_ep
+                    || (pad.bbox.x1 - pad.bbox.x0).min(pad.bbox.y1 - pad.bbox.y0) > 2.0
+                    || !end_pts.iter().any(|&ep| dist(ep, pad.center) < 0.045)
+            })
+            .collect();
+
         let is_anchor = |k: (i64, i64)| -> bool {
             let ts = match ends.get(&k) {
                 Some(v) => v,
@@ -534,17 +556,16 @@ pub fn rubberband_and_fit_arcs(
             }
             let p = Pt::new(k.0 as f64 / 1000.0, k.1 as f64 / 1000.0);
             let w = s0.width.max(s1.width);
-            if net_vias.iter().any(|&vp| dist(p, vp) <= VIA_PAD_R + w * 0.5 + 0.022) {
+            if net_vias.iter().any(|&vp| dist(p, vp) < 0.045)
+                || uncentered_vias
+                    .iter()
+                    .any(|&vp| dist(p, vp) <= VIA_PAD_R + w * 0.5 + 0.022)
+            {
                 return true;
             }
-            let o0 = if pkey(s0.a) == k { s0.b } else { s0.a };
-            let o1 = if pkey(s1.a) == k { s1.b } else { s1.a };
-            if net_pad_objs.iter().any(|pad| {
-                dist(p, pad.center) < 0.035
-                    || (pt_poly_dist(p, &pad.poly) <= w * 0.5 + 0.02
-                        && (pad.is_thermal_ep
-                            || (pad.bbox.x1 - pad.bbox.x0).min(pad.bbox.y1 - pad.bbox.y0) > 2.0
-                            || (dist(o0, pad.center) >= 0.04 && dist(o1, pad.center) >= 0.04)))
+            if net_pad_objs.iter().enumerate().any(|(pi, pad)| {
+                dist(p, pad.center) < 0.045
+                    || (pad_wide_anchor[pi] && pt_poly_dist(p, &pad.poly) <= w * 0.5 + 0.02)
             }) {
                 return true;
             }
@@ -591,17 +612,18 @@ pub fn rubberband_and_fit_arcs(
                 }
                 let w = segs[chain_tids[0]].as_ref().unwrap().width;
                 let last_pt = *pts.last().unwrap();
-                // Skip chains wholly inside one pad or threading through an intermediate own pad
-                if net_pads.iter().any(|poly| {
+                // Skip chains wholly inside one pad or threading through an uncentered/large intermediate pad
+                if net_pads.iter().enumerate().any(|(pi, poly)| {
                     (in_poly(pts[0], poly) && in_poly(last_pt, poly))
-                        || (pt_poly_dist(pts[0], poly) > w * 0.5 + 0.02
+                        || (pad_wide_anchor[pi]
+                            && pt_poly_dist(pts[0], poly) > w * 0.5 + 0.02
                             && pt_poly_dist(last_pt, poly) > w * 0.5 + 0.02
                             && (1..pts.len() - 1).any(|k| pt_poly_dist(pts[k], poly) <= w * 0.5 + 0.02))
                 }) {
                     continue;
                 }
                 let via_touch_r = VIA_PAD_R + w * 0.5 + 0.02;
-                if net_vias.iter().any(|&vp| {
+                if uncentered_vias.iter().any(|&vp| {
                     dist(pts[0], vp) > via_touch_r
                         && dist(last_pt, vp) > via_touch_r
                         && pts.windows(2).any(|pw| pt_seg_dist(vp, pw[0], pw[1]) <= via_touch_r)
@@ -908,7 +930,9 @@ pub fn rubberband_and_fit_arcs(
                 max_d = max_d.min(0.22);
             }
             let r_hi = max_want_r.min(max_d / tan_half_turn);
-            let r_lo = 0.08;
+            let r_lo = 0.08f64
+                .max(0.025 / tan_half_turn)
+                .max(0.04 / turn);
             if r_hi < r_lo {
                 continue;
             }
@@ -920,7 +944,7 @@ pub fn rubberband_and_fit_arcs(
 
             let build_and_check = |r: f64| -> Option<(Pt, Pt, Pt)> {
                 let d = r * tan_half_turn;
-                if d < 0.03 {
+                if d < 0.02 {
                     return None;
                 }
                 let t1 = Pt::new(round4(p.x + u1.x * d), round4(p.y + u1.y * d));
@@ -936,7 +960,7 @@ pub fn rubberband_and_fit_arcs(
                     end: t2,
                     fixed: false,
                 };
-                if test_arc.length_mm() < 0.05 {
+                if test_arc.length_mm() < 0.035 {
                     return None;
                 }
                 let chords = test_arc.to_chords(0.08);
@@ -952,19 +976,49 @@ pub fn rubberband_and_fit_arcs(
 
             if let Some(best) = build_and_check(r_hi) {
                 fillet_arcs.insert(i, best);
-            } else if let Some(mut best) = build_and_check(r_lo) {
-                let mut lo = r_lo;
-                let mut hi = r_hi;
-                for _ in 0..6 {
-                    let mid_r = 0.5 * (lo + hi);
-                    if let Some(cand) = build_and_check(mid_r) {
-                        best = cand;
-                        lo = mid_r;
-                    } else {
-                        hi = mid_r;
+            } else {
+                let mut best_opt: Option<(Pt, Pt, Pt)> = None;
+                let mut lo_ok = r_lo;
+                let mut hi_bound = r_hi;
+                for t in [0.0f64, 0.12, 0.28, 0.50, 0.75] {
+                    let cand_r = r_lo + t * (r_hi - r_lo);
+                    if let Some(cand) = build_and_check(cand_r) {
+                        best_opt = Some(cand);
+                        lo_ok = cand_r;
+                    } else if best_opt.is_some() && cand_r > lo_ok && cand_r < hi_bound {
+                        hi_bound = cand_r;
                     }
                 }
-                fillet_arcs.insert(i, best);
+                if let Some(mut best) = best_opt {
+                    let mut lo = lo_ok;
+                    let mut hi = hi_bound;
+                    for _ in 0..8 {
+                        let mid_r = 0.5 * (lo + hi);
+                        if let Some(cand) = build_and_check(mid_r) {
+                            best = cand;
+                            lo = mid_r;
+                        } else {
+                            hi = mid_r;
+                        }
+                    }
+                    fillet_arcs.insert(i, best);
+                } else {
+                    let mut lo = r_lo;
+                    let mut hi = r_hi;
+                    let mut best: Option<(Pt, Pt, Pt)> = None;
+                    for _ in 0..8 {
+                        let mid_r = 0.5 * (lo + hi);
+                        if let Some(cand) = build_and_check(mid_r) {
+                            best = Some(cand);
+                            lo = mid_r;
+                        } else {
+                            hi = mid_r;
+                        }
+                    }
+                    if let Some(b) = best {
+                        fillet_arcs.insert(i, b);
+                    }
+                }
             }
         }
 
