@@ -2644,7 +2644,7 @@ fn viaopt_single_sweep(
                 params[ti].in2_cost_mult as f64,
                 via_cost_mult,
                 static_fast,
-                140_000,
+                80_000,
                 true,
             );
             stamp_route(grid, &zero_in2_r);
@@ -2713,7 +2713,6 @@ fn find_top_via_blockers(
     net_a: usize,
     vias_a: &[(usize, usize)],
     max_blockers: usize,
-    allow_supply_blockers: bool,
 ) -> Vec<usize> {
     let max_pair_mm = if vias_a.len() >= 3 { 8.5f64 } else { 4.5f64 };
     let max_pair_d2 = max_pair_mm * max_pair_mm + 1e-9;
@@ -2748,11 +2747,10 @@ fn find_top_via_blockers(
     let mut record_nid = |nid1: u16| {
         if nid1 != 0 {
             let nid = (nid1 - 1) as usize;
-            let eligible = is_viaopt_eligible(board, locked_diff_nets, nid)
-                || (allow_supply_blockers
-                    && board.nets[nid].role == NetRole::In2SupplyRail
-                    && board.net_name(nid) != "+5V_VBUS");
-            if nid != net_a && eligible && ti_by_net.contains_key(&nid) {
+            if nid != net_a
+                && is_viaopt_eligible(board, locked_diff_nets, nid)
+                && ti_by_net.contains_key(&nid)
+            {
                 *blocker_hits.entry(nid).or_insert(0) += 1;
             }
         }
@@ -2800,7 +2798,6 @@ fn minimize_vias_post_converge(
     locked_diff_nets: &HashSet<usize>,
     diff_pair_partners: &HashMap<usize, usize>,
     static_fast: Option<&StaticFastTables>,
-    backend: &dyn RouterBackend,
 ) {
     let t0 = Instant::now();
     let count_totals = |rs: &[Option<NetRoute>]| -> (usize, usize) {
@@ -2888,7 +2885,6 @@ fn minimize_vias_post_converge(
                 net_a,
                 &vias_a,
                 if vias_a.len() >= 3 { 4 } else { 3 },
-                vias_a.len() >= 3 || count_short_via_hops(&vias_a, 3.0) > 0,
             );
             if blockers.is_empty() {
                 continue;
@@ -2899,13 +2895,10 @@ fn minimize_vias_post_converge(
                     break;
                 };
                 let old_a_vias = old_a.vias.len();
-                let old_b_vias = old_b.vias.len();
-                let old_sum_vias = old_a_vias + old_b_vias;
+                let old_sum_vias = old_a_vias + old_b.vias.len();
                 let old_a_in2_raw = route_in2_mm(&old_a);
                 let old_a_in2 = old_a_in2_raw + 0.5;
-                let old_b_in2_raw = route_in2_mm(&old_b);
-                let old_b_in2 = old_b_in2_raw + 0.5;
-                let b_is_supply = board.nets[tasks[ti_b].net_id].role == NetRole::In2SupplyRail;
+                let old_b_in2 = route_in2_mm(&old_b) + 0.5;
                 let eff_a_in2 = if old_a_vias >= 3 && old_a_in2_raw > 0.5 {
                     (params[ti_a].in2_cost_mult as f64) * 2.2
                 } else {
@@ -2925,7 +2918,7 @@ fn minimize_vias_post_converge(
                         params[ti_a].in2_cost_mult as f64,
                         4.0,
                         static_fast,
-                        140_000,
+                        80_000,
                         true,
                     );
                     stamp_route(grid, &cand0);
@@ -2996,26 +2989,19 @@ fn minimize_vias_post_converge(
                     &tasks[ti_b],
                     1e6,
                     params[ti_b].in2_cost_mult as f64,
-                    if b_is_supply { 4.0 } else { 3.0 },
+                    3.0,
                     static_fast,
-                    if b_is_supply { 200_000 } else { 220_000 },
+                    220_000,
                     false,
                 );
                 stamp_route(grid, &new_b);
-                let b_in2_ok = if b_is_supply {
-                    route_in2_mm(&new_b) <= old_b_in2 + 2.5
-                } else {
-                    route_in2_mm(&new_b) <= old_b_in2
-                };
                 let b_ok = new_b.complete
                     && new_b
                         .stamped
                         .iter()
                         .all(|&li| !cell_has_real_conflict(grid, li, diff_pair_partners))
-                    && b_in2_ok
-                    && (!b_is_supply || new_b.vias.len() <= old_b_vias)
-                    && (new_a.vias.len() + new_b.vias.len()) < old_sum_vias
-                    && (!b_is_supply || backend.check_pour_connectivity(board, grid).ok);
+                    && route_in2_mm(&new_b) <= old_b_in2
+                    && (new_a.vias.len() + new_b.vias.len()) < old_sum_vias;
 
                 if b_ok {
                     routes[ti_a] = Some(new_a);
@@ -3069,7 +3055,6 @@ fn minimize_vias_post_converge(
             tasks[ti_a].net_id,
             &vias_a,
             3,
-            false,
         );
         if blockers.len() < 2 {
             continue;
@@ -4748,7 +4733,6 @@ pub fn solve_board(
                 &locked_diff_nets,
                 &diff_pair_partners,
                 static_fast_ref,
-                &backend,
             );
             let t_bp = Instant::now();
             let rolled_back = pack_parallel_bundles(

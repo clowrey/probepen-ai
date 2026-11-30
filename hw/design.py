@@ -477,8 +477,8 @@ COMPONENTS: list[Comp] = [
     # 5 V tolerant only with IOVDD up)
     *[C(f"R{43 + i}", "r_1k_0402", {"1": f"POD_CH{i}_RAW", "2": f"POD_CH{i}"}, block="logic") for i in range(4)],
     C("D2", "srv05_4", {
-        "1": "POD_CH1_RAW", "2": "GND", "3": "POD_CH2_RAW",
-        "4": "POD_CH3_RAW", "5": "NC", "6": "POD_CH0_RAW",
+        "1": "POD_CH3_RAW", "2": "GND", "3": "POD_CH1_RAW",
+        "4": "POD_CH0_RAW", "5": "NC", "6": "POD_CH2_RAW",
     }, block="logic"),   # VP open: the internal TVS still clamps; tied to VBUS it fed a live target into the pen
 
     # ---- LCD: 1.14"/0.96" 13P 0.70 mm Solder FPC on B.Cu + AO3401A high-side backlight (lcd) -

@@ -3331,8 +3331,8 @@ pub fn run_place_cli(args: &[String]) {
         eprintln!(
             "[rroute-place] --focus-box [{:.1}..{:.1}]x[{:.1}..{:.1}] (keep_swaps={}): {} movable refs ({} locked outside), {} swap domains ({} pins)",
             fx0,
-            fy0,
             fx1,
+            fy0,
             fy1,
             focus_keep_swaps,
             cfg.movable_refs.len(),
@@ -3584,7 +3584,13 @@ pub fn run_place_cli(args: &[String]) {
         .as_deref()
         .and_then(|p| drc::DruRules::from_file(p).ok());
 
-    let (best_poses, best_swaps, best_label, best_eval_summary) = if ctx.cfg.route_top_k > 0 {
+    let (best_poses, best_swaps, best_label, best_eval_summary, ranked_top_cands): (
+        Vec<(Pt, f64)>,
+        Vec<Vec<Option<usize>>>,
+        String,
+        String,
+        Vec<(String, usize, usize, usize, usize, usize, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)>,
+    ) = if ctx.cfg.route_top_k > 0 {
         let mut results = Vec::new();
         results.push(eval_candidate_with_router(
             0,
@@ -3610,8 +3616,9 @@ pub fn run_place_cli(args: &[String]) {
         }
         eprintln!("[rroute-place] Stage 3 router-in-the-loop ranking:");
         for r in &results {
+            let via_score = 3 * r.total_sig_vias + r.total_vias;
             eprintln!(
-                "  {:10} sa={:6.2} mst={:6.2}mm cross={:2} orient={:2} | conv={} total_vias={:3} sig_vias={:3} reg_vias={:2} reg_sig={:2} drc={} unconn={}",
+                "  {:10} sa={:6.2} mst={:6.2}mm cross={:2} orient={:2} | conv={} total_vias={:3} sig_vias={:3} score={:3} reg_vias={:2} reg_sig={:2} drc={} unconn={}",
                 r.label,
                 r.sa_score.total,
                 r.sa_score.mst_mm,
@@ -3620,31 +3627,37 @@ pub fn run_place_cli(args: &[String]) {
                 r.converged,
                 r.total_vias,
                 r.total_sig_vias,
+                via_score,
                 r.region_vias,
                 r.region_sig_vias,
                 r.drc_viols,
                 r.unconn,
             );
         }
-        let best = results
-            .iter()
-            .min_by(|a, b| {
-                let a_clean = a.converged && a.drc_viols == 0 && a.unconn == 0;
-                let b_clean = b.converged && b.drc_viols == 0 && b.unconn == 0;
-                b_clean
-                    .cmp(&a_clean)
-                    .then_with(|| (a.drc_viols + a.unconn).cmp(&(b.drc_viols + b.unconn)))
-                    .then_with(|| a.total_sig_vias.cmp(&b.total_sig_vias))
-                    .then_with(|| a.total_vias.cmp(&b.total_vias))
-                    .then_with(|| a.region_sig_vias.cmp(&b.region_sig_vias))
-                    .then_with(|| a.sa_score.total.total_cmp(&b.sa_score.total))
-            })
-            .expect("at least baseline candidate");
+        let cmp_res = |a: &RouteEvalResult, b: &RouteEvalResult| {
+            let a_clean = a.converged && a.drc_viols == 0 && a.unconn == 0;
+            let b_clean = b.converged && b.drc_viols == 0 && b.unconn == 0;
+            let a_via_score = 3 * a.total_sig_vias + a.total_vias;
+            let b_via_score = 3 * b.total_sig_vias + b.total_vias;
+            b_clean
+                .cmp(&a_clean)
+                .then_with(|| (a.drc_viols + a.unconn).cmp(&(b.drc_viols + b.unconn)))
+                .then_with(|| a_via_score.cmp(&b_via_score))
+                .then_with(|| a.total_sig_vias.cmp(&b.total_sig_vias))
+                .then_with(|| a.total_vias.cmp(&b.total_vias))
+                .then_with(|| a.region_sig_vias.cmp(&b.region_sig_vias))
+                .then_with(|| a.sa_score.total.total_cmp(&b.sa_score.total))
+        };
+        let mut ranked_idx: Vec<usize> = (0..results.len()).collect();
+        ranked_idx.sort_by(|&i, &j| cmp_res(&results[i], &results[j]));
+        let best = &results[ranked_idx[0]];
+        let best_score = 3 * best.total_sig_vias + best.total_vias;
         let summary = format!(
-            "winner={} total_sig_vias={} total_vias={} region_sig_vias={} region_vias={} mst_mm={:.2} cross={} orient={} drc={} unconn={}",
+            "winner={} total_sig_vias={} total_vias={} via_score={} region_sig_vias={} region_vias={} mst_mm={:.2} cross={} orient={} drc={} unconn={}",
             best.label,
             best.total_sig_vias,
             best.total_vias,
+            best_score,
             best.region_sig_vias,
             best.region_vias,
             best.sa_score.mst_mm,
@@ -3653,7 +3666,24 @@ pub fn run_place_cli(args: &[String]) {
             best.drc_viols,
             best.unconn
         );
-        (best.poses.clone(), best.swap_state.clone(), best.label.clone(), summary)
+        let top_cands = ranked_idx
+            .iter()
+            .take(3)
+            .map(|&ri| {
+                let r = &results[ri];
+                (
+                    r.label.clone(),
+                    r.total_sig_vias,
+                    r.total_vias,
+                    3 * r.total_sig_vias + r.total_vias,
+                    r.drc_viols,
+                    r.unconn,
+                    r.poses.clone(),
+                    r.swap_state.clone(),
+                )
+            })
+            .collect();
+        (best.poses.clone(), best.swap_state.clone(), best.label.clone(), summary, top_cands)
     } else {
         let (sc, ps, sw) = diverse.into_iter().next().unwrap_or((base_score, base_poses, base_swaps.clone()));
         let summary = format!(
@@ -3663,7 +3693,7 @@ pub fn run_place_cli(args: &[String]) {
             sc.orient_hits,
             sc.total
         );
-        (ps, sw, "sa_only".to_string(), summary)
+        (ps, sw, "sa_only".to_string(), summary, Vec::new())
     };
 
     eprintln!(
@@ -3672,46 +3702,68 @@ pub fn run_place_cli(args: &[String]) {
     );
 
     if let Some(out_p) = &out_place {
-        let mut s = String::from("{\n  \"placements\": {\n");
-        let mut lines = Vec::new();
-        for &fi in &ctx.movable_indices {
-            let fp = &ctx.fps[fi];
-            let (p, r) = best_poses[fi];
-            let side_str = if fp.side == 3 { "B" } else { "F" };
-            let place_rot = if fp.side == 3 {
-                rot_mod360(180.0 - r)
-            } else {
-                rot_mod360(r)
-            };
-            lines.push(format!(
-                "    \"{}\": [{:.2}, {:.2}, {}, \"{}\"]",
-                fp.ref_name,
-                round2(p.x),
-                round2(p.y),
-                place_rot.round() as i32,
-                side_str
-            ));
-        }
-        s.push_str(&lines.join(",\n"));
-        s.push_str("\n  },\n  \"pin_swaps\": {\n");
-        let mut dom_blocks = Vec::new();
-        for (di, dom) in ctx.domains.iter().enumerate() {
-            let mut pin_lines = Vec::new();
-            for (slot_idx, slot) in dom.slots.iter().enumerate() {
-                let net_name = match best_swaps[di][slot_idx] {
-                    Some(sym) => dom.swap_nets[sym].name.as_str(),
-                    None => "NC",
+        let format_placements = |poses: &[(Pt, f64)], indent: &str| -> String {
+            let mut lines = Vec::new();
+            for &fi in &ctx.movable_indices {
+                let fp = &ctx.fps[fi];
+                let (p, r) = poses[fi];
+                let side_str = if fp.side == 3 { "B" } else { "F" };
+                let place_rot = if fp.side == 3 {
+                    rot_mod360(180.0 - r)
+                } else {
+                    rot_mod360(r)
                 };
-                pin_lines.push(format!("      \"{}\": \"{}\"", slot.pad_num, net_name));
+                lines.push(format!(
+                    "{indent}\"{}\": [{:.2}, {:.2}, {}, \"{}\"]",
+                    fp.ref_name,
+                    round2(p.x),
+                    round2(p.y),
+                    place_rot.round() as i32,
+                    side_str
+                ));
             }
-            dom_blocks.push(format!(
-                "    \"{}\": {{\n{}\n    }}",
-                dom.ref_name,
-                pin_lines.join(",\n")
+            lines.join(",\n")
+        };
+        let format_pin_swaps = |swaps: &[Vec<Option<usize>>], indent: &str| -> String {
+            let mut dom_blocks = Vec::new();
+            for (di, dom) in ctx.domains.iter().enumerate() {
+                let mut pin_lines = Vec::new();
+                for (slot_idx, slot) in dom.slots.iter().enumerate() {
+                    let net_name = match swaps[di][slot_idx] {
+                        Some(sym) => dom.swap_nets[sym].name.as_str(),
+                        None => "NC",
+                    };
+                    pin_lines.push(format!("{indent}  \"{}\": \"{}\"", slot.pad_num, net_name));
+                }
+                dom_blocks.push(format!(
+                    "{indent}\"{}\": {{\n{}\n{indent}}}",
+                    dom.ref_name,
+                    pin_lines.join(",\n")
+                ));
+            }
+            dom_blocks.join(",\n")
+        };
+
+        let mut s = String::from("{\n  \"placements\": {\n");
+        s.push_str(&format_placements(&best_poses, "    "));
+        s.push_str("\n  },\n  \"pin_swaps\": {\n");
+        s.push_str(&format_pin_swaps(&best_swaps, "    "));
+        s.push_str("\n  },\n  \"top_candidates\": [\n");
+        let mut cand_blocks = Vec::new();
+        for (lbl, sig_v, tot_v, vscore, drc_v, unconn_v, c_poses, c_swaps) in &ranked_top_cands {
+            let mut c = String::from("    {\n");
+            c.push_str(&format!(
+                "      \"label\": \"{}\",\n      \"total_sig_vias\": {},\n      \"total_vias\": {},\n      \"via_score\": {},\n      \"drc_viols\": {},\n      \"unconn\": {},\n      \"placements\": {{\n",
+                lbl, sig_v, tot_v, vscore, drc_v, unconn_v
             ));
+            c.push_str(&format_placements(c_poses, "        "));
+            c.push_str("\n      },\n      \"pin_swaps\": {\n");
+            c.push_str(&format_pin_swaps(c_swaps, "        "));
+            c.push_str("\n      }\n    }");
+            cand_blocks.push(c);
         }
-        s.push_str(&dom_blocks.join(",\n"));
-        s.push_str("\n  },\n");
+        s.push_str(&cand_blocks.join(",\n"));
+        s.push_str("\n  ],\n");
         s.push_str(&format!(
             "  \"summary\": \"{}\"\n}}\n",
             best_eval_summary.replace('"', "'")
