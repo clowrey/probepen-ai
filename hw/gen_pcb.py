@@ -72,7 +72,7 @@ R_TAIL = float(DATUM["tail_radius"])  # 2.0 mm
 # KiCad drawing-sheet origin for datum (0, 0)
 OX, OY = 20.0, 50.0
 
-ISL_NOTCH_X, ISL_NOTCH_Y = float(DATUM["ad9288_xy"][0]) - 5.0, -4.4   # AGND island notch north of the ADC
+ISL_NOTCH_X, ISL_NOTCH_Y = float(DATUM["ad9288_xy"][0]) - 5.8, -4.4   # AGND island notch north of the ADC (straddled by NT1)
 AFE_X0, AFE_X1 = DATUM["afe_cutout_x"]
 AFE_Y0, AFE_Y1 = DATUM["afe_cutout_y"]
 LCD_X0, LCD_X1 = DATUM["lcd_glass_x"]
@@ -221,7 +221,7 @@ PLACE: dict[str, tuple] = {
     "C52B": (69.10, 6.2, 0),
     "C49": (77.65, -0.25, 90),
     "C52C": (77.65, 1.95, 90),
-    "R16": (76.65, -1.25, 90),    # AGND-GND tie right at the ADC's AGND pin 32 and GND pin 34
+    "NT1": (65.35, -6.85, 0),    # THT star-ground net tie straddling AGND/GND seam north of ADC & FPC
     "J4":   (*DATUM["lcd_fpc_xy"], 180, "B"),
 
     # LCD backlight switch: tail-side of the MCU, by its GPIO9 pin
@@ -697,7 +697,7 @@ def build() -> pcbnew.BOARD:
             fp.SetField("MPN", PARTS[c.part].mpn)
             fp.GetField("MPN").SetVisible(False)
 
-        if c.ref in ("J1", "J3", "J4", "J5", "U1"):
+        if c.ref in ("J1", "J3", "J4", "J5", "U1", "NT1"):
             fp.SetLocalZoneConnection(pcbnew.ZONE_CONNECTION_FULL)
         if c.ref in ("LED1", "LED2"):                 # hand-soldered: thermal relief to any pour
             fp.SetLocalZoneConnection(pcbnew.ZONE_CONNECTION_THERMAL)

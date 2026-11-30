@@ -478,6 +478,31 @@ def fp_led_xl3806():
     return fp
 
 
+def fp_net_tie_2_tht():
+    """2-pin 1.27 mm pitch THT star-ground net tie (0.50 mm drill, 0.90 mm exposed pads, 0.50 mm F/B bridge)."""
+    fp = _new_fp(
+        "NetTie_2_THT_P1.27mm",
+        "2-pin 1.27 mm pitch THT star-ground net tie (0.50 mm drill, 0.90 mm exposed pads, 0.50 mm F/B bridge)",
+        attr=pcbnew.FP_THROUGH_HOLE | pcbnew.FP_EXCLUDE_FROM_BOM | pcbnew.FP_EXCLUDE_FROM_POS_FILES | pcbnew.FP_DNP,
+    )
+    fp.AddNetTiePadGroup("1,2")
+    _pth(fp, 1, -0.635, 0.0, 0.90, 0.50)
+    _pth(fp, 2, 0.635, 0.0, 0.90, 0.50)
+    for lyr in (pcbnew.F_Cu, pcbnew.B_Cu):
+        s = pcbnew.PCB_SHAPE(fp, pcbnew.SHAPE_T_POLY)
+        s.SetLayer(lyr)
+        s.SetFilled(True)
+        s.SetWidth(0)
+        s.SetPolyPoints([_v(x, y) for x, y in ((-0.635, -0.25), (0.635, -0.25), (0.635, 0.25), (-0.635, 0.25))])
+        fp.Add(s)
+    _line(fp, pcbnew.F_SilkS, -0.30, -0.62, 0.30, -0.62, 0.12)
+    _line(fp, pcbnew.F_SilkS, -0.30, 0.62, 0.30, 0.62, 0.12)
+    _rect(fp, pcbnew.F_CrtYd, -1.20, -0.60, 1.20, 0.60, 0.05)
+    fp.Reference().SetPosition(_v(0.0, -1.10))
+    fp.Value().SetPosition(_v(0.0, 1.10))
+    return fp
+
+
 def main():
     LIB.mkdir(exist_ok=True)
     SYM.write_text(symbols(), encoding="utf8", newline="\n")
@@ -485,7 +510,7 @@ def main():
         shutil.rmtree(PRETTY)
     PRETTY.mkdir()
     io = pcbnew.PCB_IO_KICAD_SEXPR()
-    for f in (fp_lcd_fpc_13p(), fp_sw_skrt(), fp_nose_wago2060_kf381_probe(), fp_jz100(), fp_led_xl3806()):
+    for f in (fp_lcd_fpc_13p(), fp_sw_skrt(), fp_nose_wago2060_kf381_probe(), fp_jz100(), fp_led_xl3806(), fp_net_tie_2_tht()):
         io.FootprintSave(str(PRETTY), f)
     print("wrote", SYM, "and", sorted(os.listdir(PRETTY)))
 

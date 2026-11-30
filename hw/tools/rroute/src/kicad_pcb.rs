@@ -1231,8 +1231,8 @@ mod tests {
             return;
         }
         let bm = parse_kicad_pcb(&pcb).expect("parse probepen_ai.kicad_pcb");
-        assert_eq!(bm.pads.len(), 744);
-        assert_eq!(bm.holes.len(), 61);
+        assert_eq!(bm.pads.len(), 750);
+        assert_eq!(bm.holes.len(), 63);
         assert_eq!(bm.areas.len(), 8);
         assert_eq!(bm.zones.len(), 14);
         assert_eq!(bm.fixed_segs.len(), 51);

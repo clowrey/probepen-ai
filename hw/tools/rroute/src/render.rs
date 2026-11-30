@@ -15,6 +15,8 @@ use crate::pour::FilledZones;
 use crate::tidy::round4;
 use crate::triage::{draw_text, write_rgb_png};
 
+const NET_TIE_RGBA: u32 = 0xFF4FD8F8u32;
+
 fn layer_rgba(layer: usize, role: NetRole) -> u32 {
     let (r, g, b) = match layer {
         LAYER_F => match role {
@@ -268,11 +270,25 @@ fn prepare_primitives(
     vias: &[Via],
 ) -> (Vec<GpuDrawPad>, Vec<GpuDrawSeg>, Vec<GpuDrawArc>, Vec<GpuDrawCircle>, [i32; 6]) {
     let mut pads: Vec<GpuDrawPad> = Vec::with_capacity(board.pads.len());
+    let mut nt_pads: HashMap<(String, usize), (Option<Pt>, Option<Pt>)> = HashMap::new();
     for p in &board.pads {
-        let col = match p.layer {
-            LAYER_F => 0xD9B56CE0,
-            LAYER_B => 0x70B5F5D8,
-            _ => 0x80C8A0C0,
+        let is_nt = p.ref_name.starts_with("NT");
+        if is_nt && (p.layer == LAYER_F || p.layer == LAYER_B) {
+            let entry = nt_pads.entry((p.ref_name.clone(), p.layer)).or_insert((None, None));
+            if p.pad_num == "1" {
+                entry.0 = Some(p.center);
+            } else if p.pad_num == "2" {
+                entry.1 = Some(p.center);
+            }
+        }
+        let col = if is_nt {
+            NET_TIE_RGBA
+        } else {
+            match p.layer {
+                LAYER_F => 0xD9B56CE0,
+                LAYER_B => 0x70B5F5D8,
+                _ => 0x80C8A0C0,
+            }
         };
         let mut best_len = 0.0f64;
         let mut ux = 1.0f64;
@@ -320,6 +336,20 @@ fn prepare_primitives(
     pads.sort_by(|a, b| b.layer.cmp(&a.layer));
 
     let mut dsegs: Vec<GpuDrawSeg> = Vec::with_capacity(segs.len() + 32);
+    for ((_, layer), (p1, p2)) in &nt_pads {
+        if let (Some(a), Some(b)) = (p1, p2) {
+            dsegs.push(GpuDrawSeg {
+                x0: a.x as f32,
+                y0: a.y as f32,
+                x1: b.x as f32,
+                y1: b.y as f32,
+                hw: 0.25,
+                layer: *layer as u32,
+                color: NET_TIE_RGBA,
+                _pad: 0,
+            });
+        }
+    }
     for s in segs {
         dsegs.push(GpuDrawSeg {
             x0: s.a.x as f32,
@@ -547,7 +577,7 @@ pub fn render_board_images(
 
     if let Some(lp) = layers_png {
         let defs = [
-            ("F.Cu (tangent arcs + pads)", 1u32 << LAYER_F),
+            ("F.Cu (tangent arcs + pads, NT1 star-GND tie)", 1u32 << LAYER_F),
             ("In1.Cu (GND / AGND ground planes)", 1u32 << LAYER_IN1),
             ("In2.Cu (GPU Voronoi power polygons + ground)", 1u32 << LAYER_IN2),
             ("B.Cu (signals + LCD / TPs)", 1u32 << LAYER_B),
@@ -884,7 +914,12 @@ fn render_stack_svg(
             let (hex, alpha) = rgba_hex_alpha(rgba);
             let mut pad_d = String::new();
             for p in &board.pads {
-                if p.layer != l || p.bbox.x1 < wx_min || p.bbox.x0 > wx_max || p.poly.len() < 3 {
+                if p.ref_name.starts_with("NT")
+                    || p.layer != l
+                    || p.bbox.x1 < wx_min
+                    || p.bbox.x0 > wx_max
+                    || p.poly.len() < 3
+                {
                     continue;
                 }
                 let _ = write!(pad_d, "M{:.3} {:.3}", p.poly[0].x, p.poly[0].y);
@@ -899,6 +934,59 @@ fn render_stack_svg(
                     svg,
                     "  <path d=\"{pad_d}\" fill=\"{hex}\" fill-opacity=\"{alpha:.3}\"/>"
                 );
+            }
+        }
+
+        // Highlighted NetTie pads & copper bridges (NT*, e.g. NT1 AGND-GND tie)
+        let (nt_hex, nt_alpha) = rgba_hex_alpha(NET_TIE_RGBA);
+        let mut nt_pad_d = String::new();
+        let mut nt_pairs: HashMap<(String, usize), (Option<Pt>, Option<Pt>)> = HashMap::new();
+        for p in &board.pads {
+            if !p.ref_name.starts_with("NT")
+                || (lmask & (1u32 << p.layer)) == 0
+                || p.bbox.x1 < wx_min
+                || p.bbox.x0 > wx_max
+                || p.poly.len() < 3
+            {
+                continue;
+            }
+            if p.layer == LAYER_F || p.layer == LAYER_B {
+                let e = nt_pairs.entry((p.ref_name.clone(), p.layer)).or_insert((None, None));
+                if p.pad_num == "1" {
+                    e.0 = Some(p.center);
+                } else if p.pad_num == "2" {
+                    e.1 = Some(p.center);
+                }
+            }
+            let _ = write!(nt_pad_d, "M{:.3} {:.3}", p.poly[0].x, p.poly[0].y);
+            for q in &p.poly[1..] {
+                let _ = write!(nt_pad_d, " L{:.3} {:.3}", q.x, q.y);
+            }
+            nt_pad_d.push_str(" Z ");
+        }
+        if !nt_pad_d.is_empty() {
+            nt_pad_d.pop();
+            let _ = writeln!(
+                svg,
+                "  <path d=\"{nt_pad_d}\" fill=\"{nt_hex}\" fill-opacity=\"{nt_alpha:.3}\"/>"
+            );
+        }
+        let mut nt_markers: HashSet<String> = HashSet::new();
+        for ((rname, _), (p1, p2)) in &nt_pairs {
+            if let (Some(a), Some(b)) = (p1, p2) {
+                let _ = writeln!(
+                    svg,
+                    "  <line x1=\"{:.3}\" y1=\"{:.3}\" x2=\"{:.3}\" y2=\"{:.3}\" stroke=\"{nt_hex}\" stroke-opacity=\"{nt_alpha:.3}\" stroke-width=\"0.500\" stroke-linecap=\"butt\"/>",
+                    a.x, a.y, b.x, b.y
+                );
+                if nt_markers.insert(rname.clone()) {
+                    let cx = (a.x + b.x) * 0.5;
+                    let cy = (a.y + b.y) * 0.5;
+                    let _ = writeln!(
+                        svg,
+                        "  <circle cx=\"{cx:.3}\" cy=\"{cy:.3}\" r=\"1.450\" fill=\"none\" stroke=\"{nt_hex}\" stroke-width=\"0.160\" stroke-opacity=\"0.85\"/>"
+                    );
+                }
             }
         }
 
@@ -1050,7 +1138,7 @@ pub fn render_board_svgs(
 
     if let Some(ls) = layers_svg {
         let defs = [
-            ("F.Cu (tangent arcs + pads)", 1u32 << LAYER_F),
+            ("F.Cu (tangent arcs + pads, NT1 star-GND tie)", 1u32 << LAYER_F),
             ("In1.Cu (GND / AGND ground planes)", 1u32 << LAYER_IN1),
             ("In2.Cu (GPU Voronoi power polygons + ground)", 1u32 << LAYER_IN2),
             ("B.Cu (signals + LCD / TPs)", 1u32 << LAYER_B),

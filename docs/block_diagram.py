@@ -52,7 +52,7 @@ def main() -> None:
     parts.append('<text x="14" y="22" font-weight="700" fill="#a3261b">ANALOG FRONT END (AGND island + AFE keepout)</text>')
     parts.append(f'<text x="{W - 14}" y="22" text-anchor="end" font-weight="700" fill="#1f4e99">DIGITAL CORE (GND plane)</text>')
     parts.append(f'<line x1="{BARRIER}" y1="30" x2="{BARRIER}" y2="{H - 12}" stroke="#a3261b" stroke-width="2" stroke-dasharray="7 5"/>')
-    parts.append(f'<text x="{BARRIER - 8}" y="{H - 16}" text-anchor="end" font-size="11.5" fill="#a3261b">R16 0 Ω AGND–GND bridge at the ADC</text>')
+    parts.append(f'<text x="{BARRIER - 8}" y="{H - 16}" text-anchor="end" font-size="11.5" fill="#a3261b">NT1 THT AGND–GND net tie at the ADC</text>')
 
     # Probe front end, one chain per channel (both drawn as one)
     box(16, 48, 108, 66, ["J5 WAGO 2060", "CH1 · AGND · CH2", "push-in nose"], AFE_BOX)

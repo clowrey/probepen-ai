@@ -94,7 +94,7 @@ def test_four_layer_stackup_and_outline(features):
 
 def test_all_design_components_placed_single_sided_smt(board_dump):
     f_cu_dnp_refs = {
-        "H1", "H2", "J5", "U2",
+        "H1", "H2", "J5", "NT1", "U2",
         "TP_3V3A", "TP_AGND", "TP_CH1", "TP_CH2",
     }
     fps = {f["ref"]: f for f in board_dump["footprints"]}

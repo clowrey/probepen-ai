@@ -1,0 +1,124 @@
+(footprint "NetTie_2_THT_P1.27mm"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(descr "2-pin 1.27 mm pitch THT star-ground net tie (0.50 mm drill, 0.90 mm exposed pads, 0.50 mm F/B bridge)")
+	(property "Reference" "REF**"
+		(at 0 -1.1 0)
+		(layer "F.SilkS")
+		(uuid "61ad0af7-1dec-4981-9b01-a392169b5484")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Value" "NetTie_2_THT_P1.27mm"
+		(at 0 1.1 0)
+		(layer "F.Fab")
+		(uuid "1f1b142e-e44a-4cd4-9892-ba29a3f2cc7e")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "02128102-acc1-4e57-9b54-0bc503150350")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "ddd3c4ce-7230-4297-8545-922d5d0c3b5e")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(attr through_hole exclude_from_pos_files exclude_from_bom dnp)
+	(net_tie_pad_groups "1,2")
+	(duplicate_pad_numbers_are_jumpers no)
+	(fp_poly
+		(pts
+			(xy -0.635 -0.25) (xy 0.635 -0.25) (xy 0.635 0.25) (xy -0.635 0.25)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(fill yes)
+		(layer "F.Cu")
+		(uuid "4f655350-ccb4-47f5-acb7-52f9cc50affa")
+	)
+	(fp_poly
+		(pts
+			(xy -0.635 -0.25) (xy 0.635 -0.25) (xy 0.635 0.25) (xy -0.635 0.25)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(fill yes)
+		(layer "B.Cu")
+		(uuid "d7832390-dc38-4589-8e86-9ade9a71b9e1")
+	)
+	(fp_line
+		(start -0.3 -0.62)
+		(end 0.3 -0.62)
+		(stroke
+			(width 0.12)
+			(type default)
+		)
+		(layer "F.SilkS")
+		(uuid "93b5680a-8894-4978-8c42-075e0c8cca1b")
+	)
+	(fp_line
+		(start -0.3 0.62)
+		(end 0.3 0.62)
+		(stroke
+			(width 0.12)
+			(type default)
+		)
+		(layer "F.SilkS")
+		(uuid "6408336f-7c75-407b-b07f-93a6ee616c39")
+	)
+	(fp_rect
+		(start -1.2 -0.6)
+		(end 1.2 0.6)
+		(stroke
+			(width 0.05)
+			(type default)
+		)
+		(fill no)
+		(layer "F.CrtYd")
+		(uuid "89bb63bb-6608-4082-b7b5-666c16443b6f")
+	)
+	(pad "1" thru_hole circle
+		(at -0.635 0)
+		(size 0.9 0.9)
+		(drill 0.5)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "d013885a-77c4-405d-abc4-63bea2b1b698")
+	)
+	(pad "2" thru_hole circle
+		(at 0.635 0)
+		(size 0.9 0.9)
+		(drill 0.5)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "1f913071-7d7d-4f7d-8c35-995fbf20ba20")
+	)
+	(embedded_fonts no)
+)

@@ -179,7 +179,6 @@ _LIST = [
     Part("r_510r_0402", "C25123", "Device:R", _R0402, "510R 1%", per_board=4, mpn="0402WGF5100TCE", basic=True),
     Part("r_1k5_0402", "C25867", "Device:R", _R0402, "1.5k 1%", per_board=2, mpn="0402WGF1501TCE", basic=True),
     Part("r_2k_0402", "C4109", "Device:R", _R0402, "2k 1%", per_board=1, mpn="0402WGF2001TCE", basic=True),
-    Part("r_0r_0402", "C17168", "Device:R", _R0402, "0R", per_board=1, mpn="0402WGF0000TCE", basic=True),
     Part("r_22r_0603", "C23345", "Device:R", _R0603, "22R", per_board=2, mpn="0603WAF220JT5E", basic=True,
          extra={"notes": "USB D+/D- series; the nearest Basic value to RP2350's suggested 27R"}),
     Part("r_33r_0603", "C23140", "Device:R", _R0603, "33R", per_board=1, mpn="0603WAF330JT5E", basic=True,

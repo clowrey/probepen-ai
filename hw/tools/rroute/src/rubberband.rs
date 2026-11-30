@@ -447,7 +447,7 @@ pub fn rubberband_and_fit_arcs(
             }
             let p = Pt::new(k.0 as f64 / 1000.0, k.1 as f64 / 1000.0);
             let w = s0.width.max(s1.width);
-            if net_vias.iter().any(|&vp| dist(p, vp) < 0.035) {
+            if net_vias.iter().any(|&vp| dist(p, vp) <= VIA_PAD_R + w * 0.5 + 0.02) {
                 return true;
             }
             let o0 = if pkey(s0.a) == k { s0.b } else { s0.a };
@@ -510,6 +510,14 @@ pub fn rubberband_and_fit_arcs(
                         || (pt_poly_dist(pts[0], poly) > w * 0.5 + 0.02
                             && pt_poly_dist(last_pt, poly) > w * 0.5 + 0.02
                             && (1..pts.len() - 1).any(|k| pt_poly_dist(pts[k], poly) <= w * 0.5 + 0.02))
+                }) {
+                    continue;
+                }
+                let via_touch_r = VIA_PAD_R + w * 0.5 + 0.02;
+                if net_vias.iter().any(|&vp| {
+                    dist(pts[0], vp) > via_touch_r
+                        && dist(last_pt, vp) > via_touch_r
+                        && pts.windows(2).any(|pw| pt_seg_dist(vp, pw[0], pw[1]) <= via_touch_r)
                 }) {
                     continue;
                 }

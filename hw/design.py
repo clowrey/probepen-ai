@@ -205,7 +205,8 @@ COMPONENTS: list[Comp] = [
     C("C7", "c_1u_0402", {"1": "+3V0_REF", "2": "AGND"}, block="power"),
 
     # Star ground bridge (AGND <-> GND) and VBUS 1:2 divider for ADC2
-    C("R16", "r_0r_0402", {"1": "AGND", "2": "GND"}, block="power"),
+    C("NT1", None, {"1": "AGND", "2": "GND"}, value="AGND-GND",
+      symbol="Device:NetTie_2", footprint="ppa:NetTie_2_THT_P1.27mm", dnp=True, block="power"),
     C("R17", "r_100k_0402", {"1": "+5V_VBUS", "2": "VBUS_SENSE"}, block="power"),
     C("R18", "r_100k_0402", {"1": "VBUS_SENSE", "2": "GND"}, block="power"),
     C("C12", "c_100n_0402", {"1": "VBUS_SENSE", "2": "GND"}, block="power"),
