@@ -115,6 +115,7 @@ pub struct RoutingGrid {
     pub hist: Vec<f32>,             // [4 * NCELLS]
     pub via_stamp_offsets: Vec<(isize, isize)>,
     pub via_check_offsets: Vec<(isize, isize)>,
+    pub mcu_3v3_layer: usize,
 }
 
 fn disk_offsets(radius_mm: f64) -> Vec<(isize, isize)> {
@@ -362,6 +363,7 @@ impl RoutingGrid {
         let mut gnd_polys: Vec<&[Pt]> = Vec::new();
         let mut agnd_polys: Vec<&[Pt]> = Vec::new();
         let mut b3v3_polys: Vec<&[Pt]> = Vec::new();
+        let mut mcu_3v3_layer = crate::model::LAYER_B;
         for z in &board.zones {
             if z.name == "In1 GND" || z.name == "In2 GND" {
                 for p in &z.polys {
@@ -371,7 +373,10 @@ impl RoutingGrid {
                 for p in &z.polys {
                     agnd_polys.push(p.as_slice());
                 }
-            } else if z.name == "B +3V3_DIG under MCU" {
+            } else if z.name == "In2 +3V3_DIG under MCU" || z.name == "B +3V3_DIG under MCU" {
+                if z.layers[crate::model::LAYER_IN2] {
+                    mcu_3v3_layer = crate::model::LAYER_IN2;
+                }
                 for p in &z.polys {
                     b3v3_polys.push(p.as_slice());
                 }
@@ -562,7 +567,7 @@ impl RoutingGrid {
                                 break;
                             }
                         }
-                    } else if layer == crate::model::LAYER_B {
+                    } else if layer == mcu_3v3_layer {
                         if b3v3_spokes.iter().any(|&(a, b)| pt_seg_dist(p, a, b) <= 0.55) {
                             fl |= FLG_B_3V3_SPOKE;
                         }
@@ -635,6 +640,7 @@ impl RoutingGrid {
             hist: vec![0.0f32; TOTAL_CELLS],
             via_stamp_offsets: via_disk.clone(),
             via_check_offsets: via_disk,
+            mcu_3v3_layer,
         };
 
         // Stamp fixed regulator_ck vias (cannot be ripped up)
@@ -901,7 +907,7 @@ impl RoutingGrid {
         if (fl0 & FLG_XTAL_F) != 0 && net.role != NetRole::Crystal {
             return false;
         }
-        if (self.flags[lidx(crate::model::LAYER_B, c)] & FLG_B_3V3_SPOKE) != 0 && net.name != "+3V3_DIG" {
+        if (self.flags[lidx(self.mcu_3v3_layer, c)] & FLG_B_3V3_SPOKE) != 0 && net.name != "+3V3_DIG" {
             return false;
         }
         if !net.is_hv {

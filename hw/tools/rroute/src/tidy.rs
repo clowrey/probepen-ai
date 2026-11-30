@@ -5,7 +5,7 @@ use crate::geom::{
     pt_poly_signed_dist, pt_seg_dist, seg_poly_dist, seg_seg_dist, BBox, Pt, SpatialGrid,
 };
 use crate::grid::{wx, wy};
-use crate::model::{ArcSeg, BoardModel, Pad, Seg, Via, LAYER_B, LAYER_IN1, VIA_DRILL_R, VIA_PAD_R};
+use crate::model::{ArcSeg, BoardModel, Pad, Seg, Via, LAYER_B, LAYER_IN1, LAYER_IN2, VIA_DRILL_R, VIA_PAD_R};
 use crate::solver::NetRoute;
 
 const BEND_COST: f64 = 0.45;
@@ -341,6 +341,7 @@ pub struct ClearEnv<'a> {
     no_track_areas: Vec<(usize, BBox, Vec<Pt>)>,
     mcu_core_polys: Vec<(BBox, Vec<Pt>)>,
     b3v3_spokes: Vec<(Pt, Pt)>,
+    mcu_3v3_layer: usize,
 }
 
 impl<'a> ClearEnv<'a> {
@@ -400,6 +401,15 @@ impl<'a> ClearEnv<'a> {
                 )
             })
             .collect();
+        let mcu_3v3_layer = if board
+            .zones
+            .iter()
+            .any(|z| z.name == "In2 +3V3_DIG under MCU" && z.layers[LAYER_IN2])
+        {
+            LAYER_IN2
+        } else {
+            LAYER_B
+        };
         Self {
             board,
             vias,
@@ -408,6 +418,7 @@ impl<'a> ClearEnv<'a> {
             no_track_areas,
             mcu_core_polys,
             b3v3_spokes,
+            mcu_3v3_layer,
         }
     }
 
@@ -456,7 +467,7 @@ impl<'a> ClearEnv<'a> {
                 }
             }
         }
-        if layer == LAYER_B && net.name != "+3V3_DIG" {
+        if layer == self.mcu_3v3_layer && net.name != "+3V3_DIG" {
             for &(sa, sb) in &self.b3v3_spokes {
                 if seg_seg_dist(a, b, sa, sb) < hw + 0.48 {
                     return false;

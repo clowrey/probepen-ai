@@ -71,7 +71,9 @@ pub fn build_net_tasks(board: &BoardModel) -> Vec<NetTask> {
             .enumerate()
             .filter(|(_, z)| {
                 z.net_id == net.id
-                    && (z.name.starts_with("regulator ") || z.name == "B +3V3_DIG under MCU")
+                    && (z.name.starts_with("regulator ")
+                        || z.name == "In2 +3V3_DIG under MCU"
+                        || z.name == "B +3V3_DIG under MCU")
             })
             .map(|(i, _)| i)
             .collect();

@@ -14,10 +14,10 @@
         "ADC_CLK_MCU"
       ],
       "preferred_layers": ["F"],
-      "rect_mm": [69.85, -8.55, 87.45, -4.55],
+      "rect_mm": [69.85, -8.55, 86.0, -5.05],
       "outside_penalty_mult": 1.0,
       "repel_foreign_step_mult": 25.0,
-      "repel_foreign_via_mm": 80.0
+      "repel_foreign_via_mm": 250.0
     },
     {
       "id": "adcb_south_bus",
@@ -36,7 +36,7 @@
       "rect_mm": [69.85, 4.55, 89.05, 8.55],
       "outside_penalty_mult": 1.0,
       "repel_foreign_step_mult": 25.0,
-      "repel_foreign_via_mm": 80.0
+      "repel_foreign_via_mm": 200.0
     },
     {
       "id": "adc_clk_north_edge",
@@ -45,7 +45,7 @@
       "rect_mm": [69.0, -8.55, 87.35, -8.05],
       "outside_penalty_mult": 1.6,
       "repel_foreign_step_mult": 20.0,
-      "repel_foreign_via_mm": 40.0
+      "repel_foreign_via_mm": 150.0
     },
     {
       "id": "adc_clkb_south_edge",
@@ -54,7 +54,16 @@
       "rect_mm": [69.0, 8.05, 89.0, 8.55],
       "outside_penalty_mult": 1.6,
       "repel_foreign_step_mult": 20.0,
-      "repel_foreign_via_mm": 40.0
+      "repel_foreign_via_mm": 150.0
+    },
+    {
+      "id": "vbus_north_in2",
+      "nets": ["+5V_VBUS"],
+      "preferred_layers": ["In2"],
+      "rect_mm": [38.5, -8.55, 127.0, -7.85],
+      "outside_penalty_mult": 1.0,
+      "repel_foreign_step_mult": 4.0,
+      "repel_foreign_via_mm": 60.0
     }
   ],
   "net_overrides": {},

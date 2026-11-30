@@ -40,9 +40,11 @@ IN2_RAILS = {
 # pads of rail nets that are not supply nets everywhere: only these get a via to the rail
 EXTRA_STUBS = [("+3V0_REF", "TP_3V0R"), ("+3V0_REF", "R23")]
 
-# +3V3_DIG pour on B.Cu under the MCU and its decoupling rows (CellKeeper feeds the IOVDD pins this way,
-# through vias inside the pad ring). It overlaps the south +3V3_DIG rail, where TIE_VIAS join the two.
-B_POUR_3V3 = (_MCU_X - 6.2, -8.3, _MCU_X + 7.0, 8.3)
+# +3V3_DIG pour on In2.Cu directly under the RP2354B IC (9.2 x 9.2 mm, inside the 10 x 10 mm
+# QFN-80 footprint), feeding all 10 IOVDD vias inside the pad ring while keeping B.Cu free for
+# GND pour and signals.
+IN2_POUR_3V3 = (_MCU_X - 4.6, _MCU_Y - 4.6, _MCU_X + 4.6, _MCU_Y + 4.6)
+B_POUR_3V3 = IN2_POUR_3V3  # alias for legacy helper scripts
 # The two west ties sit in the free corners beside the MCU's ADC-facing pin row (y = +-4.6), not under the
 # data-bus lanes, which pass between there and the board edge.
 TIE_VIAS = [("+3V3_DIG", _MCU_X - 5.7, 4.6), ("+3V3_DIG", _MCU_X - 5.7, -4.6), ("+3V3_DIG", _MCU_X + 6.5, -6.5)]

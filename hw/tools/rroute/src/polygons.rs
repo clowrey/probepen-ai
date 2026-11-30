@@ -422,7 +422,7 @@ pub fn grow_power_polygons(
     }
 
     let req_obs_cells = [0.0f32, 0.7, 0.7, 0.7, 0.7]; // fine safety margin on top of exact obstacle inflation above
-    let mut max_balloon_cells = [0.0f32, 18.0, 17.0, 16.0, 13.0]; // continuous wide power ribbons in open areas
+    let mut max_balloon_cells = [0.0f32, 10.0, 17.0, 16.0, 13.0]; // continuous wide power ribbons in open areas
     let bisector_gap_cells = 6.0f32; // >= 0.30 mm gap between neighboring power rails
 
     let mut chosen_polys: Vec<PolyZone> = Vec::new();

@@ -1109,6 +1109,54 @@ fn check_unconnected(
 
     let _ = (seg_grids, via_grid);
 
+    // Union physically touching same-net zone islands (e.g. priority-5 In2 +3V3_DIG under MCU
+    // abutting priority-3 Voronoi rroute_rail_+3V3_DIG_* polygons).
+    let mut adj_isl_by_net: Vec<HashSet<(usize, usize)>> = vec![HashSet::new(); board.nets.len()];
+    let gw = crate::grid::GW;
+    let gh = crate::grid::GH;
+    let ncells = crate::grid::NCELLS;
+    for l in 0..4 {
+        let off = l * ncells;
+        for iy in 0..gh {
+            let row = off + iy * gw;
+            for ix in 0..gw {
+                let c = row + ix;
+                let n1 = filled.owner_net[c];
+                if n1 < 0 {
+                    continue;
+                }
+                let i1 = filled.island_id[c];
+                if i1 < 0 {
+                    continue;
+                }
+                let nid = n1 as usize;
+                let u1 = i1 as usize;
+                if ix + 1 < gw {
+                    let c2 = c + 1;
+                    if filled.owner_net[c2] == n1 {
+                        let i2 = filled.island_id[c2];
+                        if i2 >= 0 && i2 != i1 {
+                            let u2 = i2 as usize;
+                            let pair = if u1 < u2 { (u1, u2) } else { (u2, u1) };
+                            adj_isl_by_net[nid].insert(pair);
+                        }
+                    }
+                }
+                if iy + 1 < gh {
+                    let c2 = c + gw;
+                    if filled.owner_net[c2] == n1 {
+                        let i2 = filled.island_id[c2];
+                        if i2 >= 0 && i2 != i1 {
+                            let u2 = i2 as usize;
+                            let pair = if u1 < u2 { (u1, u2) } else { (u2, u1) };
+                            adj_isl_by_net[nid].insert(pair);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     for nid in 0..board.nets.len() {
         let net = &board.nets[nid];
         if net.role == NetRole::UnusedNc { continue; }
@@ -1200,6 +1248,14 @@ fn check_unconnected(
                     dsu.union(np + ns + vi, np + ns + nv + isl_local[gi as usize]);
                 }
             }
+        }
+
+        // Island <-> Island (abutting zones of the same net on a layer)
+        for &(ga, gb) in &adj_isl_by_net[nid] {
+            dsu.union(
+                np + ns + nv + isl_local[ga],
+                np + ns + nv + isl_local[gb],
+            );
         }
 
         // Check components containing pads (or fixed segs)

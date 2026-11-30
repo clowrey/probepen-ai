@@ -5,7 +5,7 @@ use rayon::prelude::*;
 use crate::clusters::NetTask;
 use crate::geom::{in_poly, Pt};
 use crate::grid::{cidx, gx, gy, lidx, wx, wy, GH, GW, RoutingGrid};
-use crate::model::{BoardModel, NetRole, LAYER_B, LAYER_F};
+use crate::model::{BoardModel, NetRole, LAYER_B, LAYER_F, LAYER_IN2};
 use crate::plan::RoutingPlan;
 use crate::solver::{route_single_task, AstarScratch, NetRoute};
 
@@ -240,7 +240,15 @@ impl RouterBackend for CpuRayonBackend {
             comps
         };
 
-        let b3v3 = count_components("B +3V3_DIG under MCU", 0, LAYER_B, "+3V3_DIG");
+        let b3v3 = if board
+            .zones
+            .iter()
+            .any(|z| z.name == "In2 +3V3_DIG under MCU")
+        {
+            count_components("In2 +3V3_DIG under MCU", 0, LAYER_IN2, "+3V3_DIG")
+        } else {
+            count_components("B +3V3_DIG under MCU", 0, LAYER_B, "+3V3_DIG")
+        };
         let f1v1 = count_components("regulator +1V1_CORE", 14, LAYER_F, "+1V1_CORE");
         PourReport {
             b_3v3_components: b3v3,

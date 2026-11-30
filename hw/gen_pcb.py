@@ -444,7 +444,7 @@ def write_dru():
 )
 (rule "MCU core"
   # Inside the RP2354B pad ring: the +1V1 pour on top (CellKeeper layout), the exposed pad and its ground vias,
-  # ground on the inner layers and the +3V3 pour on the bottom that feeds the IOVDD pins. Only supply and
+  # ground on In1.Cu and the +3V3_DIG pour on In2.Cu under the IC that feeds the IOVDD pins. Only supply and
   # ground tracks there, on any layer; other nets may pass by via.
   (constraint disallow track)
   (condition "A.intersectsArea('mcu_core_b') && A.NetName != '/+3V3_DIG' && A.NetName != '/+1V1_CORE' && A.NetName != '/GND'")
@@ -841,9 +841,9 @@ def build() -> pcbnew.BOARD:
     # In2.Cu is ground as well (GND, AGND under the front end), with the supply rails of hw/rails.py drawn on it as tracks (hw/route.py)
     zone(board, nets["GND"], [pcbnew.In2_Cu], gnd_in1_poly, priority=0, clearance=0.22, name="In2 GND", min_thickness=0.14)
     zone(board, nets["AGND"], [pcbnew.In2_Cu], island, priority=1, clearance=0.40, name="In2 AGND", min_thickness=0.14)
-    bx0, by0, bx1, by1 = rails.B_POUR_3V3
-    zone(board, nets["+3V3_DIG"], [pcbnew.B_Cu], [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1)], priority=5,
-         clearance=0.2, name="B +3V3_DIG under MCU", min_thickness=0.15)
+    ix0, iy0, ix1, iy1 = rails.IN2_POUR_3V3
+    zone(board, nets["+3V3_DIG"], [pcbnew.In2_Cu], [(ix0, iy0), (ix1, iy0), (ix1, iy1), (ix0, iy1)], priority=5,
+         clearance=0.20, name="In2 +3V3_DIG under MCU", min_thickness=0.15)
     zone(board, nets["GND"], [pcbnew.F_Cu], gnd_in1_poly, priority=0, clearance=0.20, name="F GND pour", min_thickness=0.15)
     zone(board, nets["AGND"], [pcbnew.F_Cu], island, priority=1, clearance=0.25, name="F AGND pour", min_thickness=0.15)
     zone(board, nets["GND"], [pcbnew.B_Cu], gnd_in1_poly, priority=0, clearance=0.20, name="B GND pour", min_thickness=0.15)

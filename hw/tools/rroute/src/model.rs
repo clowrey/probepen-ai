@@ -337,7 +337,7 @@ pub fn classify_net(name: &str, netclass: &str) -> (NetRole, f64, f64) {
         "ADC_AVDD" | "LED1_A" | "LED2_A" => (NetRole::PowerLocal, 0.20, 0.20),
         "VREG_AVDD" => (NetRole::PowerLocal, 0.18, 0.18),
         "LCD_SCK" | "LCD_MOSI" => (NetRole::DigitalFast, 0.15, 0.15),
-        "+5V_VBUS" => (NetRole::In2SupplyRail, 0.25, 0.50),
+        "+5V_VBUS" => (NetRole::In2SupplyRail, 0.25, 0.30),
         "+3V3_DIG" => (NetRole::In2SupplyRail, 0.25, 0.50),
         "+3V3_ANA" => (NetRole::In2SupplyRail, 0.25, 0.45),
         "+3V0_REF" => (NetRole::In2SupplyRail, 0.20, 0.30),

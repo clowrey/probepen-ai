@@ -150,6 +150,87 @@ fn split_midsegment_tees(
     segs.extend(new_segs);
 }
 
+/// Split segments whose interior brushes within copper-touch distance of a same-net via so the
+/// via's contact point becomes a pinned chain anchor while surrounding corners remain curve-eligible.
+fn split_midsegment_vias(
+    board: &BoardModel,
+    vias: &[Via],
+    locked_nets: &HashSet<usize>,
+    segs: &mut Vec<Seg>,
+) {
+    let mut by_net_layer: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for (idx, s) in segs.iter().enumerate() {
+        if s.fixed || locked_nets.contains(&s.net_id) {
+            continue;
+        }
+        let role = board.nets[s.net_id].role;
+        if role == NetRole::UnusedNc || (role == NetRole::In2SupplyRail && s.layer == LAYER_IN2) {
+            continue;
+        }
+        by_net_layer.entry((s.net_id, s.layer)).or_default().push(idx);
+    }
+
+    let mut new_segs: Vec<Seg> = Vec::new();
+    for ((net_id, _layer), tids) in by_net_layer {
+        let net_vias: Vec<Pt> = vias.iter().filter(|v| v.net_id == net_id).map(|v| v.xy).collect();
+        if net_vias.is_empty() {
+            continue;
+        }
+        for &u in &tids {
+            let st = &segs[u];
+            let via_touch_r = VIA_PAD_R + st.width * 0.5 + 0.02;
+            let mut splits: Vec<(f64, Pt)> = Vec::new();
+            for &vp in &net_vias {
+                if dist(st.a, vp) <= via_touch_r || dist(st.b, vp) <= via_touch_r {
+                    continue;
+                }
+                if pt_seg_dist(vp, st.a, st.b) <= via_touch_r {
+                    if let Some((param, q)) = proj_pt_seg_param(vp, st.a, st.b) {
+                        if dist(q, st.a) > 0.02 && dist(q, st.b) > 0.02 {
+                            splits.push((param, q));
+                        }
+                    }
+                }
+            }
+            if splits.is_empty() {
+                continue;
+            }
+            splits.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let mut split_pts: Vec<Pt> = Vec::new();
+            for (_, q) in splits {
+                if split_pts.last().map_or(true, |&prev| dist(prev, q) > 0.02) {
+                    split_pts.push(q);
+                }
+            }
+            if let Some(&first_q) = split_pts.first() {
+                let orig = segs[u].clone();
+                segs[u].b = first_q;
+                let mut prev = first_q;
+                for &q in &split_pts[1..] {
+                    new_segs.push(Seg {
+                        net_id: orig.net_id,
+                        layer: orig.layer,
+                        width: orig.width,
+                        a: prev,
+                        b: q,
+                        fixed: orig.fixed,
+                    });
+                    prev = q;
+                }
+                new_segs.push(Seg {
+                    net_id: orig.net_id,
+                    layer: orig.layer,
+                    width: orig.width,
+                    a: prev,
+                    b: orig.b,
+                    fixed: orig.fixed,
+                });
+            }
+        }
+    }
+    segs.extend(new_segs);
+}
+
 fn visibility_tighten(
     raw_pts: &[Pt],
     net_id: usize,
@@ -254,25 +335,30 @@ fn visibility_tighten(
     }
     rev.reverse();
 
-    // Remove near-collinear/micro-bend vertices when direct span clears obstacles
+    // Remove strictly collinear vertices unconditionally (sub-micron deviation preserves clearance),
+    // and near-collinear/micro-bend vertices when direct span clears obstacles
     loop {
         let mut merged_any = false;
         if rev.len() >= 3 {
             for i in 1..(rev.len() - 1) {
                 let l1 = dist(rev[i - 1], rev[i]);
                 let l2 = dist(rev[i], rev[i + 1]);
-                let mut can_drop = l1 <= 1e-4 || l2 <= 1e-4;
-                if !can_drop {
+                let mut strict_collinear = l1 <= 1e-4 || l2 <= 1e-4;
+                let mut near_collinear = strict_collinear;
+                if !strict_collinear {
                     let u1 = Pt::new((rev[i].x - rev[i - 1].x) / l1, (rev[i].y - rev[i - 1].y) / l1);
                     let u2 = Pt::new((rev[i + 1].x - rev[i].x) / l2, (rev[i + 1].y - rev[i].y) / l2);
-                    let cos_t = (u1.x * u2.x + u1.y * u2.y).clamp(-1.0, 1.0);
-                    if cos_t.acos() < 3.5f64.to_radians() {
-                        can_drop = true;
+                    let dot = (u1.x * u2.x + u1.y * u2.y).clamp(-1.0, 1.0);
+                    if dot > 0.9999 && pt_seg_dist(rev[i], rev[i - 1], rev[i + 1]) <= 0.0015 {
+                        strict_collinear = true;
+                    } else if dot.acos() < 3.5f64.to_radians() {
+                        near_collinear = true;
                     }
                 }
-                if can_drop
-                    && (dist(rev[i - 1], rev[i + 1]) <= 1e-4
-                        || env.seg_clear(net_id, layer, rev[i - 1], rev[i + 1], w, segs, seg_grids))
+                if strict_collinear
+                    || (near_collinear
+                        && (dist(rev[i - 1], rev[i + 1]) <= 1e-4
+                            || env.seg_clear(net_id, layer, rev[i - 1], rev[i + 1], w, segs, seg_grids)))
                 {
                     rev.remove(i);
                     merged_any = true;
@@ -300,6 +386,7 @@ pub fn rubberband_and_fit_arcs(
 ) -> (Vec<Seg>, Vec<ArcSeg>) {
     let t0 = Instant::now();
     split_midsegment_tees(board, vias, locked_nets, &mut segs_in);
+    split_midsegment_vias(board, vias, locked_nets, &mut segs_in);
     let env = ClearEnv::new(board, vias);
 
     let mut segs: Vec<Option<Seg>> = segs_in.into_iter().map(Some).collect();
@@ -447,7 +534,7 @@ pub fn rubberband_and_fit_arcs(
             }
             let p = Pt::new(k.0 as f64 / 1000.0, k.1 as f64 / 1000.0);
             let w = s0.width.max(s1.width);
-            if net_vias.iter().any(|&vp| dist(p, vp) <= VIA_PAD_R + w * 0.5 + 0.02) {
+            if net_vias.iter().any(|&vp| dist(p, vp) <= VIA_PAD_R + w * 0.5 + 0.022) {
                 return true;
             }
             let o0 = if pkey(s0.a) == k { s0.b } else { s0.a };
@@ -701,16 +788,18 @@ pub fn rubberband_and_fit_arcs(
                     out.push(pend);
                 }
             }
-            // Merge collinear stem transition (< 1 deg) so straight pad exits become one segment
+            // Merge collinear stem transition (< 1 deg, or strictly collinear <= 1.5 um unconditionally)
             if ch.pin_start_stem && out.len() >= 3 {
                 let l1 = dist(out[0], out[1]);
                 let l2 = dist(out[1], out[2]);
                 if l1 > 1e-4 && l2 > 1e-4 {
                     let u1 = Pt::new((out[1].x - out[0].x) / l1, (out[1].y - out[0].y) / l1);
                     let u2 = Pt::new((out[2].x - out[1].x) / l2, (out[2].y - out[1].y) / l2);
-                    let cos_t = (u1.x * u2.x + u1.y * u2.y).clamp(-1.0, 1.0);
-                    if cos_t.acos() < 1.0f64.to_radians()
-                        && env.seg_clear(ch.net_id, ch.layer, out[0], out[2], ch.width, obs, &seg_grids)
+                    let dot = (u1.x * u2.x + u1.y * u2.y).clamp(-1.0, 1.0);
+                    let strict = dot > 0.9999 && pt_seg_dist(out[1], out[0], out[2]) <= 0.0015;
+                    if strict
+                        || (dot.acos() < 1.0f64.to_radians()
+                            && env.seg_clear(ch.net_id, ch.layer, out[0], out[2], ch.width, obs, &seg_grids))
                     {
                         out.remove(1);
                     }
@@ -729,9 +818,11 @@ pub fn rubberband_and_fit_arcs(
                         (out[m - 1].x - out[m - 2].x) / l2,
                         (out[m - 1].y - out[m - 2].y) / l2,
                     );
-                    let cos_t = (u1.x * u2.x + u1.y * u2.y).clamp(-1.0, 1.0);
-                    if cos_t.acos() < 1.0f64.to_radians()
-                        && env.seg_clear(ch.net_id, ch.layer, out[m - 3], out[m - 1], ch.width, obs, &seg_grids)
+                    let dot = (u1.x * u2.x + u1.y * u2.y).clamp(-1.0, 1.0);
+                    let strict = dot > 0.9999 && pt_seg_dist(out[m - 2], out[m - 3], out[m - 1]) <= 0.0015;
+                    if strict
+                        || (dot.acos() < 1.0f64.to_radians()
+                            && env.seg_clear(ch.net_id, ch.layer, out[m - 3], out[m - 1], ch.width, obs, &seg_grids))
                     {
                         out.remove(m - 2);
                     }

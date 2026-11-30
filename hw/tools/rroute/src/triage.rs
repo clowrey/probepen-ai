@@ -253,9 +253,11 @@ fn find_barrier(
         return (fallback, fallback, fallback, 0.0);
     }
     let sample_pts = |set: &HashSet<usize>| -> Vec<Pt> {
-        let mut pts: Vec<Pt> = set
-            .iter()
-            .map(|&li| {
+        let mut sorted: Vec<usize> = set.iter().copied().collect();
+        sorted.sort_unstable();
+        let mut pts: Vec<Pt> = sorted
+            .into_iter()
+            .map(|li| {
                 let c = li % NCELLS;
                 Pt::new(wx(c % GW), wy(c / GW))
             })
@@ -292,6 +294,7 @@ fn collect_blockers(
     net_id: usize,
     pinch: Pt,
     src_pts: &[(usize, usize, usize)],
+    dst_pts: &[(usize, usize, usize)],
     incomplete: bool,
 ) -> Vec<Blocker> {
     let mut out = Vec::new();
@@ -301,6 +304,9 @@ fn collect_blockers(
     if incomplete {
         if let Some(&(_, sx, sy)) = src_pts.first() {
             probes.push(Pt::new(wx(sx), wy(sy)));
+        }
+        if let Some(&(_, tx, ty)) = dst_pts.first() {
+            probes.push(Pt::new(wx(tx), wy(ty)));
         }
     }
 
@@ -1088,7 +1094,7 @@ pub fn diagnose_stuck(
         let (_, _, pinch, min_barrier_mm) = find_barrier(&reach_src, &reach_dst, fallback_pt);
         let pinch_final = if incomplete { pinch } else { fallback_pt };
 
-        let blockers = collect_blockers(board, grid, net_id, pinch_final, &src_cells, incomplete);
+        let blockers = collect_blockers(board, grid, net_id, pinch_final, &src_cells, &dst_cells, incomplete);
         let peer_cnt = blockers
             .iter()
             .filter(|b| b.kind == "peer" || b.kind == "rail")

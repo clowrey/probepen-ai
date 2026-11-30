@@ -221,7 +221,13 @@ fn via_cost_mm(role: NetRole, net_name: &str) -> f64 {
         NetRole::UsbConnPair | NetRole::DigitalFast => 3.0,
         NetRole::PowerLocal => 2.5,
         NetRole::DigitalSlow => 2.0,
-        NetRole::In2SupplyRail => 1.0,
+        NetRole::In2SupplyRail => {
+            if net_name == "+5V_VBUS" {
+                8.0
+            } else {
+                1.0
+            }
+        }
         NetRole::GroundPlane => 0.8,
         NetRole::UnusedNc => 1e9,
     }
@@ -974,17 +980,18 @@ fn run_astar(
                 if net.role == NetRole::In2SupplyRail {
                     let y = wy(ny);
                     let x = wx(nx);
-                    if net.name == "+5V_VBUS" && x < 116.0 {
-                        if y <= -7.2 {
-                            step_cost *= 0.45;
-                        } else if y <= -5.2 {
-                            step_cost *= 0.58;
-                        } else if y >= 4.0 {
-                            step_cost *= 2.2;
-                        } else if (x - board.ux).abs() < 6.0 && y.abs() < 5.0 {
-                            step_cost *= 2.5;
+                    if net.name == "+5V_VBUS" && x < 126.5 {
+                        if y <= -7.3 {
+                            step_cost *= 0.35;
+                        } else if y <= -6.2 {
+                            step_cost *= 0.70;
+                        } else if x >= 117.0 {
+                            // East drop from F1 (126.75, -6.0) down to U9 / R17
+                            step_cost *= 0.75;
+                        } else if y >= 2.0 {
+                            step_cost *= 3.5;
                         } else {
-                            step_cost *= opts.in2_cost_mult;
+                            step_cost *= 2.2;
                         }
                     } else if net.name == "+3V0_REF" {
                         if y >= 5.0 {
@@ -1013,7 +1020,7 @@ fn run_astar(
                 if layer == LAYER_F && (nfl & FLG_AFE_TOP_DIG) != 0 && !net.is_analog && !net.is_supply_plane && !near_own {
                     step_cost *= 6.0;
                 }
-                if layer == LAYER_B && (nfl & FLG_B_3V3_CORE) != 0 && net.name != "+3V3_DIG" {
+                if layer == grid.mcu_3v3_layer && (nfl & FLG_B_3V3_CORE) != 0 && net.name != "+3V3_DIG" {
                     step_cost *= 1.45;
                 }
             }

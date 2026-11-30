@@ -971,22 +971,13 @@ fn render_stack_svg(
                 "  <path d=\"{nt_pad_d}\" fill=\"{nt_hex}\" fill-opacity=\"{nt_alpha:.3}\"/>"
             );
         }
-        let mut nt_markers: HashSet<String> = HashSet::new();
-        for ((rname, _), (p1, p2)) in &nt_pairs {
+        for ((_, _), (p1, p2)) in &nt_pairs {
             if let (Some(a), Some(b)) = (p1, p2) {
                 let _ = writeln!(
                     svg,
                     "  <line x1=\"{:.3}\" y1=\"{:.3}\" x2=\"{:.3}\" y2=\"{:.3}\" stroke=\"{nt_hex}\" stroke-opacity=\"{nt_alpha:.3}\" stroke-width=\"0.500\" stroke-linecap=\"butt\"/>",
                     a.x, a.y, b.x, b.y
                 );
-                if nt_markers.insert(rname.clone()) {
-                    let cx = (a.x + b.x) * 0.5;
-                    let cy = (a.y + b.y) * 0.5;
-                    let _ = writeln!(
-                        svg,
-                        "  <circle cx=\"{cx:.3}\" cy=\"{cy:.3}\" r=\"1.450\" fill=\"none\" stroke=\"{nt_hex}\" stroke-width=\"0.160\" stroke-opacity=\"0.85\"/>"
-                    );
-                }
             }
         }
 
