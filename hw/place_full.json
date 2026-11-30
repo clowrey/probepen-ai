@@ -141,7 +141,7 @@
   "hole_margin_mm": 0.45,
   "diff_clearance_mm": 0.32,
   "num_starts": 256,
-  "sa_steps": 250000,
-  "route_top_k": 10,
-  "seed": 311
+  "sa_steps": 300000,
+  "route_top_k": 12,
+  "seed": 419
 }

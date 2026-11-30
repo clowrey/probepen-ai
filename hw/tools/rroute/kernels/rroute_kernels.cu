@@ -2448,7 +2448,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
             for (uint32_t fs = 0u; fs < pr.n_pre_segs; ++fs) {
                 if (pre_segs[fs].net_id == nid_a) continue;
                 if (pt_seg_cross_f(ax, ay, bx, by, pre_segs[fs].ax, pre_segs[fs].ay, pre_segs[fs].bx, pre_segs[fs].by)) {
-                    my_pen += 7.5f;
+                    my_pen += 12.0f;
                 }
             }
 
@@ -2480,7 +2480,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                         pt_seg_cross_f(ax, ay, bx, by, ix1, iy0, ix1, iy1) ||
                         pt_seg_cross_f(ax, ay, bx, by, ix1, iy1, ix0, iy1) ||
                         pt_seg_cross_f(ax, ay, bx, by, ix0, iy1, ix0, iy0)) {
-                        my_pen += 2.0f;
+                        my_pen += 3.0f;
                     }
                 }
             }
@@ -2492,7 +2492,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                         pt_seg_cross_f(ax, ay, bx, by, ix1, iy0, ix1, iy1) ||
                         pt_seg_cross_f(ax, ay, bx, by, ix1, iy1, ix0, iy1) ||
                         pt_seg_cross_f(ax, ay, bx, by, ix0, iy1, ix0, iy0)) {
-                        my_pen += 2.0f;
+                        my_pen += 3.0f;
                     }
                 }
             }

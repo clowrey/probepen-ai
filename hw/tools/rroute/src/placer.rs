@@ -1661,9 +1661,9 @@ impl PlacerContext {
 
         let total = weighted_mst
             + 6.5 * (crossings as f64)
-            + 7.5 * (fixed_crossings as f64)
+            + 12.0 * (fixed_crossings as f64)
             + barrier_pen
-            + 2.0 * (orient_hits as f64)
+            + 3.0 * (orient_hits as f64)
             + 0.35 * congestion
             + max_dist_pen
             + align_bonus;

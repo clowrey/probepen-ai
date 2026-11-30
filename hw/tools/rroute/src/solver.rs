@@ -3033,6 +3033,122 @@ fn minimize_vias_post_converge(
     );
 }
 
+fn consolidate_supply_vias_post_converge(
+    board: &BoardModel,
+    grid: &mut RoutingGrid,
+    plan: &RoutingPlan,
+    scratch: &mut AstarScratch,
+    tasks: &[NetTask],
+    params: &[NetParams],
+    routes: &mut [Option<NetRoute>],
+    locked_diff_nets: &HashSet<usize>,
+    diff_pair_partners: &HashMap<usize, usize>,
+    static_fast: Option<&StaticFastTables>,
+    backend: &dyn RouterBackend,
+) {
+    let t0 = Instant::now();
+    let mut supply_tis: Vec<(usize, usize)> = routes
+        .iter()
+        .enumerate()
+        .filter_map(|(ti, ro)| {
+            let r = ro.as_ref()?;
+            let nid = tasks[ti].net_id;
+            if board.nets[nid].role == NetRole::In2SupplyRail
+                && board.net_name(nid) != "+5V_VBUS"
+                && !r.vias.is_empty()
+            {
+                Some((ti, r.vias.len()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if supply_tis.is_empty() {
+        return;
+    }
+    supply_tis.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let before_vias: usize = supply_tis.iter().map(|&(_, v)| v).sum();
+    let saved_hist: Vec<(usize, f32)> = grid
+        .hist
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &h)| if h != 0.0 { Some((i, h)) } else { None })
+        .collect();
+    grid.hist.fill(0.0);
+
+    let mut via_saved = 0usize;
+    for (ti, _) in supply_tis {
+        let Some(old) = routes[ti].take() else {
+            continue;
+        };
+        let old_vias = old.vias.len();
+        rip_up_route(grid, &old);
+
+        let new_r = route_single_task_viaopt(
+            board,
+            grid,
+            plan,
+            scratch,
+            &tasks[ti],
+            1e6,
+            params[ti].in2_cost_mult as f64,
+            2.6,
+            static_fast,
+        );
+        stamp_route(grid, &new_r);
+        let conflict_free = new_r.complete
+            && new_r
+                .stamped
+                .iter()
+                .all(|&li| !cell_has_real_conflict(grid, li, diff_pair_partners));
+        let fewer_vias = new_r.vias.len() < old_vias;
+        let pour_ok = fewer_vias && conflict_free && backend.check_pour_connectivity(board, grid).ok;
+
+        if conflict_free && fewer_vias && pour_ok {
+            via_saved += old_vias - new_r.vias.len();
+            routes[ti] = Some(new_r);
+        } else {
+            rip_up_route(grid, &new_r);
+            stamp_route(grid, &old);
+            routes[ti] = Some(old);
+        }
+    }
+
+    let sig_acc = if via_saved > 0 {
+        viaopt_single_sweep(
+            board,
+            grid,
+            plan,
+            scratch,
+            tasks,
+            params,
+            routes,
+            locked_diff_nets,
+            diff_pair_partners,
+            static_fast,
+            3.5,
+            3.0,
+        )
+    } else {
+        0
+    };
+
+    for (li, h) in saved_hist {
+        grid.hist[li] = h;
+    }
+
+    let after_vias = before_vias - via_saved;
+    eprintln!(
+        "[rroute-supplyopt] supply_vias {} -> {} (-{}), followup_sig_acc={} in {:.1} ms",
+        before_vias,
+        after_vias,
+        via_saved,
+        sig_acc,
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
+}
+
 fn try_pack_bundle_order(
     board: &BoardModel,
     grid: &mut RoutingGrid,
@@ -3046,6 +3162,7 @@ fn try_pack_bundle_order(
     lay: usize,
     bundle_order: &[usize],
     saved_routes: &[(usize, NetRoute)],
+    extra_clr_mm: f64,
 ) -> bool {
     let mut ok = true;
     let mut new_indices: Vec<usize> = Vec::with_capacity(bundle_order.len());
@@ -3056,7 +3173,7 @@ fn try_pack_bundle_order(
             routes[prev_ti].as_ref().map(|prev_r| {
                 let w_prev = board.nets[tasks[prev_ti].net_id].outer_width;
                 let w_cur = board.nets[task.net_id].outer_width;
-                let pitch = ((w_prev * 0.5 + w_cur * 0.5 + 0.12) / RES).ceil() * RES;
+                let pitch = ((w_prev * 0.5 + w_cur * 0.5 + extra_clr_mm) / RES).ceil() * RES;
                 parallel_hug_cells(prev_r, lay, pitch)
             })
         } else {
@@ -3163,34 +3280,21 @@ fn pack_parallel_bundles(
             .map(|&ti| board.net_name(tasks[ti].net_id))
             .collect();
 
-        for &(ti, _) in &saved_routes {
-            if let Some(old) = routes[ti].take() {
-                rip_up_route(grid, &old);
-            }
-        }
-
-        let mut ok = try_pack_bundle_order(
-            board,
-            grid,
-            plan,
-            scratch,
-            tasks,
-            params,
-            routes,
-            diff_pair_partners,
-            static_fast,
-            lay,
-            &bundle_tis,
-            &saved_routes,
-        );
-        if !ok {
-            let rev_tis: Vec<usize> = bundle_tis.iter().copied().rev().collect();
+        let rev_tis: Vec<usize> = bundle_tis.iter().copied().rev().collect();
+        let attempts: [(&[usize], f64); 4] = [
+            (&bundle_tis, 0.12),
+            (&rev_tis, 0.12),
+            (&bundle_tis, 0.17),
+            (&rev_tis, 0.17),
+        ];
+        let mut packed_clr: Option<f64> = None;
+        for &(ord, clr) in &attempts {
             for &(ti, _) in &saved_routes {
                 if let Some(old) = routes[ti].take() {
                     rip_up_route(grid, &old);
                 }
             }
-            ok = try_pack_bundle_order(
+            if try_pack_bundle_order(
                 board,
                 grid,
                 plan,
@@ -3201,20 +3305,25 @@ fn pack_parallel_bundles(
                 diff_pair_partners,
                 static_fast,
                 lay,
-                &rev_tis,
+                ord,
                 &saved_routes,
-            );
+                clr,
+            ) {
+                packed_clr = Some(clr);
+                break;
+            }
         }
 
         for (li, h) in saved_hist {
             grid.hist[li] = h;
         }
 
-        if ok {
+        if let Some(clr) = packed_clr {
             eprintln!(
-                "[rroute-buspack] packed {} parallel lanes on {} ({:?})",
+                "[rroute-buspack] packed {} parallel lanes on {} (+{:.2}mm) ({:?})",
                 bundle_tis.len(),
                 LAYERS[lay],
+                clr,
                 names
             );
         } else {
@@ -4236,6 +4345,19 @@ pub fn solve_board(
             static_fast_ref,
         );
         bundle_pack_s = t_bp.elapsed().as_secs_f64();
+        consolidate_supply_vias_post_converge(
+            board,
+            grid,
+            plan,
+            &mut scratch,
+            tasks,
+            &params,
+            &mut routes,
+            &locked_diff_nets,
+            &diff_pair_partners,
+            static_fast_ref,
+            &backend,
+        );
     }
 
     let mut top_slow: Vec<(f64, &str)> = cpu_net_ms
