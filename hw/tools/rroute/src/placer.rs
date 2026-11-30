@@ -1670,9 +1670,9 @@ impl PlacerContext {
         let align_bonus = -0.06 * (aligned as f64);
 
         let total = weighted_mst
-            + 6.5 * (crossings as f64)
-            + 4.0 * (bcu_crossings as f64)
-            + 12.0 * (fixed_crossings as f64)
+            + 8.5 * (crossings as f64)
+            + 4.5 * (bcu_crossings as f64)
+            + 18.0 * (fixed_crossings as f64)
             + barrier_pen
             + 3.0 * (orient_hits as f64)
             + 0.35 * congestion
@@ -2935,12 +2935,47 @@ impl PlacerContext {
             init_rng,
         };
 
-        let (mut gpu_outs, sw_acc, sw_att) = eng.run_placer_pt_sa(&gpu_inp)?;
-        gpu_outs.sort_by(|a, b| a.best_cost.total_cmp(&b.best_cost));
+        let (gpu_outs, sw_acc, sw_att) = eng.run_placer_pt_sa(&gpu_inp)?;
 
-        // Decode top 32 replicas, legalize exact CPU polygons, and Rayon polish
-        let mut decoded: Vec<(Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> = Vec::new();
-        for out in gpu_outs.iter().take(32) {
+        // Per-island diverse selection: preserve best and distinct pin-swap replicas from every PT island
+        let n_islands = (n_rep / 64).max(1);
+        let island_sz = n_rep / n_islands;
+        let mut selected_indices: Vec<usize> = Vec::new();
+        for isl in 0..n_islands {
+            let i0 = isl * island_sz;
+            let i1 = if isl + 1 == n_islands { n_rep } else { i0 + island_sz };
+            let mut loc: Vec<usize> = (i0..i1).collect();
+            loc.sort_by(|&a, &b| gpu_outs[a].best_cost.total_cmp(&gpu_outs[b].best_cost));
+
+            let mut isl_swaps: Vec<&[i16]> = Vec::new();
+            let mut isl_picked = 0usize;
+            for &idx in loc.iter().take(6) {
+                selected_indices.push(idx);
+                let sw_slice = gpu_outs[idx].swaps.as_slice();
+                if !isl_swaps.contains(&sw_slice) {
+                    isl_swaps.push(sw_slice);
+                }
+                isl_picked += 1;
+            }
+            let mut extra_unique = 0usize;
+            for &idx in loc.iter().skip(isl_picked) {
+                let sw_slice = gpu_outs[idx].swaps.as_slice();
+                if !isl_swaps.contains(&sw_slice) {
+                    selected_indices.push(idx);
+                    isl_swaps.push(sw_slice);
+                    extra_unique += 1;
+                    if extra_unique >= 6 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Decode selected replicas, legalize exact CPU polygons, and Rayon polish
+        let mut decoded: Vec<(Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> =
+            Vec::with_capacity(selected_indices.len());
+        for idx in selected_indices {
+            let out = &gpu_outs[idx];
             let mut ps = Vec::with_capacity(n_fps);
             for fi in 0..n_fps {
                 let ri = (out.prot[fi] as usize) & 3usize;
@@ -3154,7 +3189,7 @@ pub fn parse_corridor_barriers(plan_path: &Path, board: &BoardModel) -> Vec<Barr
 pub fn run_place_cli(args: &[String]) {
     if args.len() < 3 {
         eprintln!(
-            "Usage: rroute --place <board.kicad_pcb> [--place-config <place.json>] [--plan <routing_plan.json>] [--dru <rules.kicad_dru>] [--out-place <out.json>] [--place-route-top <K>] [--no-gpu]"
+            "Usage: rroute --place <board.kicad_pcb> [--place-config <place.json>] [--plan <routing_plan.json>] [--dru <rules.kicad_dru>] [--out-place <out.json>] [--place-route-top <K>] [--focus-box x0,y0,x1,y1] [--focus-keep-swaps] [--no-gpu]"
         );
         std::process::exit(2);
     }
@@ -3164,6 +3199,8 @@ pub fn run_place_cli(args: &[String]) {
     let mut dru_path: Option<PathBuf> = None;
     let mut out_place: Option<PathBuf> = None;
     let mut override_top_k: Option<usize> = None;
+    let mut focus_box: Option<(f64, f64, f64, f64)> = None;
+    let mut focus_keep_swaps = false;
     let mut i = 3;
     while i < args.len() {
         if args[i] == "--place-config" && i + 1 < args.len() {
@@ -3181,6 +3218,25 @@ pub fn run_place_cli(args: &[String]) {
         } else if args[i] == "--place-route-top" && i + 1 < args.len() {
             override_top_k = Some(args[i + 1].parse().expect("parse --place-route-top"));
             i += 2;
+        } else if args[i] == "--focus-box" && i + 1 < args.len() {
+            let parts: Vec<f64> = args[i + 1]
+                .split(',')
+                .map(|s| s.trim().parse::<f64>().expect("parse --focus-box float"))
+                .collect();
+            if parts.len() != 4 {
+                eprintln!("--focus-box requires 4 comma-separated floats: x0,y0,x1,y1");
+                std::process::exit(2);
+            }
+            focus_box = Some((
+                parts[0].min(parts[2]),
+                parts[1].min(parts[3]),
+                parts[0].max(parts[2]),
+                parts[1].max(parts[3]),
+            ));
+            i += 2;
+        } else if args[i] == "--focus-keep-swaps" {
+            focus_keep_swaps = true;
+            i += 1;
         } else if args[i] == "--no-gpu" {
             crate::gpu::set_enabled(false);
             i += 1;
@@ -3200,6 +3256,90 @@ pub fn run_place_cli(args: &[String]) {
     };
     if let Some(k) = override_top_k {
         cfg.route_top_k = k;
+    }
+
+    if let Some((fx0, fy0, fx1, fy1)) = focus_box {
+        let pos_by_ref: HashMap<&str, Pt> = fps.iter().map(|fp| (fp.ref_name.as_str(), fp.pos)).collect();
+        let in_focus = |p: Pt| p.x >= fx0 && p.x <= fx1 && p.y >= fy0 && p.y <= fy1;
+
+        let mut locked_set: HashSet<String> = cfg.locked_refs.iter().cloned().collect();
+        let mut kept_movable = Vec::new();
+        let mut moved_to_locked = 0usize;
+        for r in cfg.movable_refs.drain(..) {
+            if pos_by_ref.get(r.as_str()).map_or(false, |&p| in_focus(p)) {
+                kept_movable.push(r);
+            } else {
+                if locked_set.insert(r.clone()) {
+                    cfg.locked_refs.push(r);
+                    moved_to_locked += 1;
+                }
+            }
+        }
+        cfg.movable_refs = kept_movable;
+
+        let kept_mov_set: HashSet<String> = cfg.movable_refs.iter().cloned().collect();
+        cfg.max_dist_constraints.retain(|m| kept_mov_set.contains(&m.ref_name));
+
+        if !focus_keep_swaps {
+            let mut focus_nets: HashSet<String> = HashSet::new();
+            for fp in &fps {
+                if in_focus(fp.pos) {
+                    for p in &fp.pads {
+                        if !p.net_name.is_empty() && !p.net_name.starts_with("unconnected-") {
+                            focus_nets.insert(p.net_name.clone());
+                        }
+                    }
+                }
+            }
+            for dom in &mut cfg.pin_swap_domains {
+                if !pos_by_ref.get(dom.ref_name.as_str()).map_or(false, |&p| in_focus(p)) {
+                    if let Some(dom_fp) = fps.iter().find(|f| f.ref_name == dom.ref_name) {
+                        dom.pins.retain(|pnum| {
+                            dom_fp
+                                .pads
+                                .iter()
+                                .find(|p| &p.pad_num == pnum)
+                                .map_or(false, |p| {
+                                    p.net_name.is_empty()
+                                        || p.net_name.starts_with("unconnected-")
+                                        || focus_nets.contains(&p.net_name)
+                                })
+                        });
+                        let kept_pins: HashSet<String> = dom.pins.iter().cloned().collect();
+                        let active_nets: HashSet<String> = dom_fp
+                            .pads
+                            .iter()
+                            .filter(|p| {
+                                kept_pins.contains(&p.pad_num)
+                                    && !p.net_name.is_empty()
+                                    && !p.net_name.starts_with("unconnected-")
+                            })
+                            .map(|p| p.net_name.clone())
+                            .collect();
+                        for sub in &mut dom.net_subsets {
+                            sub.allowed_pins.retain(|pin| kept_pins.contains(pin));
+                            sub.nets.retain(|net| active_nets.contains(net));
+                        }
+                        dom.net_subsets
+                            .retain(|sub| !sub.nets.is_empty() && !sub.allowed_pins.is_empty());
+                    }
+                }
+            }
+            cfg.pin_swap_domains.retain(|dom| dom.pins.len() >= 2);
+        }
+
+        eprintln!(
+            "[rroute-place] --focus-box [{:.1}..{:.1}]x[{:.1}..{:.1}] (keep_swaps={}): {} movable refs ({} locked outside), {} swap domains ({} pins)",
+            fx0,
+            fy0,
+            fx1,
+            fy1,
+            focus_keep_swaps,
+            cfg.movable_refs.len(),
+            moved_to_locked,
+            cfg.pin_swap_domains.len(),
+            cfg.pin_swap_domains.iter().map(|d| d.pins.len()).sum::<usize>()
+        );
     }
 
     // Compute pre-routed differential pairs once so movable components avoid blocking them
@@ -3301,7 +3441,7 @@ pub fn run_place_cli(args: &[String]) {
         chains[0].0.orient_hits,
     );
 
-    // Pick diverse top-K SA candidates for Stage 3 router-in-the-loop verification
+    // Pick Pareto-diverse top-K SA candidates for Stage 3 router-in-the-loop verification
     let target_k = ctx.cfg.route_top_k.max(1);
     let n_mov_f = ctx.movable_indices.len().max(1) as f64;
     let legal_chains: Vec<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> = chains
@@ -3311,20 +3451,101 @@ pub fn run_place_cli(args: &[String]) {
     let mut diverse: Vec<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> = Vec::new();
     let mut picked = vec![false; legal_chains.len()];
 
-    // Pass 1: strict basin diversity (distinct pin-swap configs or >=0.40 mm avg shift)
-    for (ci, (sc, ps, sw)) in legal_chains.iter().enumerate() {
-        let dup = diverse.iter().any(|(_, ops, osw)| {
+    let is_basin_dup = |diverse: &[(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)],
+                        ps: &[(Pt, f64)],
+                        sw: &[Vec<Option<usize>>]|
+     -> bool {
+        diverse.iter().any(|(_, ops, osw)| {
             ctx.swaps_l1_diff(sw, osw) < 2.0 && (ctx.poses_l1_diff(ps, ops) / n_mov_f) < 0.40
-        });
-        if !dup {
+        })
+    };
+
+    let k_total = ((target_k + 1) / 2).max(1);
+    let k_no_maxd = (target_k.saturating_sub(k_total) + 1) / 2;
+    let mut n_b_total = 0usize;
+    let mut n_b_nomaxd = 0usize;
+    let mut n_b_planar = 0usize;
+
+    // Bucket A: lowest total SA score (basin-diverse)
+    for (ci, (sc, ps, sw)) in legal_chains.iter().enumerate() {
+        if diverse.len() >= target_k || n_b_total >= k_total {
+            break;
+        }
+        if !is_basin_dup(&diverse, ps, sw) {
             diverse.push((sc.clone(), ps.clone(), sw.clone()));
             picked[ci] = true;
-            if diverse.len() >= target_k {
+            n_b_total += 1;
+        }
+    }
+
+    // Bucket B: lowest score ignoring decoupling-cap max_dist_pen
+    if diverse.len() < target_k && k_no_maxd > 0 {
+        let mut by_no_maxd: Vec<usize> = (0..legal_chains.len()).collect();
+        by_no_maxd.sort_by(|&a, &b| {
+            let va = legal_chains[a].0.total - legal_chains[a].0.max_dist_pen;
+            let vb = legal_chains[b].0.total - legal_chains[b].0.max_dist_pen;
+            va.total_cmp(&vb)
+        });
+        for ci in by_no_maxd {
+            if diverse.len() >= target_k || n_b_nomaxd >= k_no_maxd {
                 break;
+            }
+            if picked[ci] {
+                continue;
+            }
+            let (sc, ps, sw) = &legal_chains[ci];
+            if !is_basin_dup(&diverse, ps, sw) {
+                diverse.push((sc.clone(), ps.clone(), sw.clone()));
+                picked[ci] = true;
+                n_b_nomaxd += 1;
             }
         }
     }
-    // Pass 2: scaled fallback if strict pass yielded fewer than target_k
+
+    // Bucket C: lowest planar-crossing + wirelength score (preferring unseen pin-swap configs)
+    if diverse.len() < target_k {
+        let mut by_planar: Vec<usize> = (0..legal_chains.len()).collect();
+        let planar_key = |sc: &ScoreBreakdown| -> f64 {
+            8.5 * (sc.crossings as f64)
+                + 18.0 * (sc.fixed_crossings as f64)
+                + 8.0 * (sc.barrier_crossings as f64)
+                + 3.0 * (sc.orient_hits as f64)
+                + 0.25 * sc.mst_mm
+        };
+        by_planar.sort_by(|&a, &b| planar_key(&legal_chains[a].0).total_cmp(&planar_key(&legal_chains[b].0)));
+
+        for &ci in &by_planar {
+            if diverse.len() >= target_k {
+                break;
+            }
+            if picked[ci] {
+                continue;
+            }
+            let (sc, ps, sw) = &legal_chains[ci];
+            let unseen_swaps = diverse.iter().all(|(_, _, osw)| ctx.swaps_l1_diff(sw, osw) > 0.0);
+            if unseen_swaps && !is_basin_dup(&diverse, ps, sw) {
+                diverse.push((sc.clone(), ps.clone(), sw.clone()));
+                picked[ci] = true;
+                n_b_planar += 1;
+            }
+        }
+        for ci in by_planar {
+            if diverse.len() >= target_k {
+                break;
+            }
+            if picked[ci] {
+                continue;
+            }
+            let (sc, ps, sw) = &legal_chains[ci];
+            if !is_basin_dup(&diverse, ps, sw) {
+                diverse.push((sc.clone(), ps.clone(), sw.clone()));
+                picked[ci] = true;
+                n_b_planar += 1;
+            }
+        }
+    }
+
+    // Pass 2: scaled fallback if strict passes yielded fewer than target_k
     if diverse.len() < target_k {
         for (ci, (sc, ps, sw)) in legal_chains.iter().enumerate() {
             if picked[ci] {
@@ -3351,9 +3572,12 @@ pub fn run_place_cli(args: &[String]) {
         }
     }
     eprintln!(
-        "[rroute-place] Stage 2 selected {} diverse candidates ({} distinct pin-swap configs) for Stage 3",
+        "[rroute-place] Stage 2 selected {} diverse candidates ({} distinct pin-swap configs; buckets: total={}, no_maxd={}, planar={}) for Stage 3",
         diverse.len(),
-        distinct_swaps.len()
+        distinct_swaps.len(),
+        n_b_total,
+        n_b_nomaxd,
+        n_b_planar
     );
 
     let rules = dru_path

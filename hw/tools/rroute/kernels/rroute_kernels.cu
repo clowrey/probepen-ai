@@ -2178,7 +2178,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                         } else {
                             sh_skip_step = 1u;
                         }
-                    } else if (roll < 0.95f) {
+                    } else if (roll < 0.90f) {
                         uint32_t mi = pt_rand_u(&rng, pr.n_mov);
                         uint32_t fi = mov_indices[mi];
                         float cl_r = fminf(2.0f, fmaxf(0.4f, move_r));
@@ -2227,8 +2227,63 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                         if (fp.rail_axis >= 0) {
                             sh_skip_step = 1u;
                         } else {
-                            float nx = pt_snap05(fp.reg_x0 + pt_rand01(&rng) * (fp.reg_x1 - fp.reg_x0));
-                            float ny = pt_snap05(fp.reg_y0 + pt_rand01(&rng) * (fp.reg_y1 - fp.reg_y0));
+                            float nx = 0.0f, ny = 0.0f;
+                            bool used_centroid = false;
+                            if (pt_rand01(&rng) < 0.60f) {
+                                float sum_x = 0.0f, sum_y = 0.0f, sum_w = 0.0f;
+                                for (uint32_t ni = 0u; ni < pr.n_nets; ++ni) {
+                                    const GpuPlacerNet& net = nets[ni];
+                                    bool touches_fi = false;
+                                    for (uint32_t k = 0u; k < net.static_len; ++k) {
+                                        if (static_pins[net.static_start + k].fp_idx == fi) {
+                                            touches_fi = true;
+                                            break;
+                                        }
+                                    }
+                                    if (!touches_fi && net.dom_id >= 0) {
+                                        GpuPlacerDomain dm = doms[net.dom_id];
+                                        for (uint32_t s = dm.slot_start; s < dm.slot_start + dm.slot_count; ++s) {
+                                            if (sh_swaps[s] == (int16_t)net.swap_sym && swap_slots_meta[s].fp_idx == fi) {
+                                                touches_fi = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if (!touches_fi) continue;
+                                    for (uint32_t k = 0u; k < net.static_len; ++k) {
+                                        uint32_t fj = static_pins[net.static_start + k].fp_idx;
+                                        if (fj != fi) {
+                                            sum_x += net.weight * sh_px[fj];
+                                            sum_y += net.weight * sh_py[fj];
+                                            sum_w += net.weight;
+                                        }
+                                    }
+                                    if (net.dom_id >= 0) {
+                                        GpuPlacerDomain dm = doms[net.dom_id];
+                                        for (uint32_t s = dm.slot_start; s < dm.slot_start + dm.slot_count; ++s) {
+                                            if (sh_swaps[s] == (int16_t)net.swap_sym) {
+                                                uint32_t fj = swap_slots_meta[s].fp_idx;
+                                                if (fj != fi) {
+                                                    sum_x += net.weight * sh_px[fj];
+                                                    sum_y += net.weight * sh_py[fj];
+                                                    sum_w += net.weight;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (sum_w > 0.0f) {
+                                    float cx = sum_x / sum_w;
+                                    float cy = sum_y / sum_w;
+                                    nx = pt_snap05(fminf(fp.reg_x1, fmaxf(fp.reg_x0, cx + (pt_rand01(&rng) * 2.0f - 1.0f) * 3.5f)));
+                                    ny = pt_snap05(fminf(fp.reg_y1, fmaxf(fp.reg_y0, cy + (pt_rand01(&rng) * 2.0f - 1.0f) * 3.5f)));
+                                    used_centroid = true;
+                                }
+                            }
+                            if (!used_centroid) {
+                                nx = pt_snap05(fp.reg_x0 + pt_rand01(&rng) * (fp.reg_x1 - fp.reg_x0));
+                                ny = pt_snap05(fp.reg_y0 + pt_rand01(&rng) * (fp.reg_y1 - fp.reg_y0));
+                            }
                             float dx = nx - sh_px[fi];
                             float dy = ny - sh_py[fi];
                             uint32_t cnt = 1u;
@@ -2593,7 +2648,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                     (fabsf(bx - cx) + fabsf(by - cy) < 0.04f) ||
                     (fabsf(bx - dx) + fabsf(by - dy) < 0.04f)) continue;
                 if (pt_seg_cross_f(ax, ay, bx, by, cx, cy, dx, dy)) {
-                    my_pen += (lay_a == 0u) ? 6.5f : 4.0f;
+                    my_pen += (lay_a == 0u) ? 8.5f : 4.5f;
                 }
             }
 
@@ -2601,7 +2656,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                 for (uint32_t fs = 0u; fs < pr.n_pre_segs; ++fs) {
                     if (pre_segs[fs].net_id == nid_a) continue;
                     if (pt_seg_cross_f(ax, ay, bx, by, pre_segs[fs].ax, pre_segs[fs].ay, pre_segs[fs].bx, pre_segs[fs].by)) {
-                        my_pen += 12.0f;
+                        my_pen += 18.0f;
                     }
                 }
 
