@@ -3024,14 +3024,14 @@ fn minimize_vias_post_converge(
         }
     }
 
-    // Phase 2B: Small neighborhood group rip-up (3-4 nets) for stubborn high-via nets
+    // Phase 2B: Small neighborhood group rip-up (3-4 nets) for stubborn >=3-via nets
     let mut p2b_acc = 0usize;
     let mut cand_group: Vec<(usize, usize, usize)> = routes
         .iter()
         .enumerate()
         .filter_map(|(ti, ro)| {
             let r = ro.as_ref()?;
-            if r.vias.len() >= 4 && is_viaopt_eligible(board, locked_diff_nets, tasks[ti].net_id) {
+            if r.vias.len() >= 3 && is_viaopt_eligible(board, locked_diff_nets, tasks[ti].net_id) {
                 Some((ti, r.vias.len(), count_short_via_hops(&r.vias, 3.5)))
             } else {
                 None
@@ -3044,7 +3044,7 @@ fn minimize_vias_post_converge(
         let Some(vias_a) = routes[ti_a].as_ref().map(|r| r.vias.clone()) else {
             continue;
         };
-        if vias_a.len() < 4 {
+        if vias_a.len() < 3 {
             continue;
         }
         let blockers = find_top_via_blockers(
@@ -3119,6 +3119,7 @@ fn minimize_vias_post_converge(
             let mut sum_h = 0usize;
             let mut sum_l = 0.0;
             for &gti in &ord {
+                let g_via_mult = if gti == ti_a { 5.0 } else { 3.5 };
                 let nr = route_single_task_viaopt(
                     board,
                     grid,
@@ -3127,7 +3128,7 @@ fn minimize_vias_post_converge(
                     &tasks[gti],
                     1e6,
                     eff_in2_mults[&gti],
-                    3.5,
+                    g_via_mult,
                     static_fast,
                     180_000,
                     false,
@@ -3313,7 +3314,7 @@ fn consolidate_supply_vias_post_converge(
         }
     }
 
-    let sig_acc = if via_saved > 0 {
+    let mut sig_acc = if via_saved > 0 {
         viaopt_single_sweep(
             board,
             grid,
@@ -3331,6 +3332,118 @@ fn consolidate_supply_vias_post_converge(
     } else {
         0
     };
+
+    if via_saved > 0 {
+        let mut ti_by_net: HashMap<usize, usize> = HashMap::new();
+        for (ti, task) in tasks.iter().enumerate() {
+            ti_by_net.insert(task.net_id, ti);
+        }
+        let mut stubborn: Vec<(usize, usize, usize)> = routes
+            .iter()
+            .enumerate()
+            .filter_map(|(ti, ro)| {
+                let r = ro.as_ref()?;
+                if is_viaopt_eligible(board, locked_diff_nets, tasks[ti].net_id)
+                    && (r.vias.len() >= 3 || count_short_via_hops(&r.vias, 3.0) > 0)
+                {
+                    Some((ti, r.vias.len(), count_short_via_hops(&r.vias, 3.0)))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        stubborn.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.cmp(&b.0)));
+
+        for (ti_a, _, _) in stubborn {
+            let Some(vias_a) = routes[ti_a].as_ref().map(|r| r.vias.clone()) else {
+                continue;
+            };
+            let blockers = find_top_via_blockers(
+                board,
+                grid,
+                locked_diff_nets,
+                &ti_by_net,
+                tasks[ti_a].net_id,
+                &vias_a,
+                3,
+            );
+            for ti_b in blockers {
+                let (Some(old_a), Some(old_b)) = (routes[ti_a].take(), routes[ti_b].take()) else {
+                    break;
+                };
+                let old_sum = old_a.vias.len() + old_b.vias.len();
+                let lim_a = route_in2_mm(&old_a) + 0.5;
+                let lim_b = route_in2_mm(&old_b) + 0.5;
+                rip_up_route(grid, &old_a);
+                rip_up_route(grid, &old_b);
+
+                let new_a = route_single_task_viaopt(
+                    board,
+                    grid,
+                    plan,
+                    scratch,
+                    &tasks[ti_a],
+                    1e6,
+                    params[ti_a].in2_cost_mult as f64,
+                    4.5,
+                    static_fast,
+                    180_000,
+                    false,
+                );
+                stamp_route(grid, &new_a);
+                let a_ok = new_a.complete
+                    && new_a
+                        .stamped
+                        .iter()
+                        .all(|&li| !cell_has_real_conflict(grid, li, diff_pair_partners))
+                    && route_in2_mm(&new_a) <= lim_a
+                    && new_a.vias.len() < old_a.vias.len();
+                if !a_ok {
+                    rip_up_route(grid, &new_a);
+                    stamp_route(grid, &old_a);
+                    stamp_route(grid, &old_b);
+                    routes[ti_a] = Some(old_a);
+                    routes[ti_b] = Some(old_b);
+                    continue;
+                }
+
+                let new_b = route_single_task_viaopt(
+                    board,
+                    grid,
+                    plan,
+                    scratch,
+                    &tasks[ti_b],
+                    1e6,
+                    params[ti_b].in2_cost_mult as f64,
+                    3.0,
+                    static_fast,
+                    180_000,
+                    false,
+                );
+                stamp_route(grid, &new_b);
+                let b_ok = new_b.complete
+                    && new_b
+                        .stamped
+                        .iter()
+                        .all(|&li| !cell_has_real_conflict(grid, li, diff_pair_partners))
+                    && route_in2_mm(&new_b) <= lim_b
+                    && (new_a.vias.len() + new_b.vias.len()) < old_sum;
+                if b_ok {
+                    routes[ti_a] = Some(new_a);
+                    routes[ti_b] = Some(new_b);
+                    sig_acc += 1;
+                    break;
+                } else {
+                    rip_up_route(grid, &new_b);
+                    rip_up_route(grid, &new_a);
+                    stamp_route(grid, &old_a);
+                    stamp_route(grid, &old_b);
+                    routes[ti_a] = Some(old_a);
+                    routes[ti_b] = Some(old_b);
+                }
+            }
+        }
+    }
 
     for (li, h) in saved_hist {
         grid.hist[li] = h;
