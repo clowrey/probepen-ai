@@ -8,10 +8,17 @@ use crate::clusters;
 use crate::diffpair;
 use crate::drc;
 use crate::geom::{dist, in_poly, pt_poly_signed_dist, pt_seg_dist, seg_cross, seg_seg_dist, BBox, Pt};
+use crate::gpu::{
+    GpuEngine, GpuPlacerBarrier, GpuPlacerDomain, GpuPlacerFp, GpuPlacerHole, GpuPlacerInput,
+    GpuPlacerMaxDist, GpuPlacerNet, GpuPlacerPad, GpuPlacerParams, GpuPlacerPin, GpuPlacerPreSeg,
+    GpuPlacerSwapSlot, PT_MAX_FP, PT_MAX_NETS, PT_MAX_SWAPS,
+};
 use crate::grid::RoutingGrid;
 use crate::json::{parse_json, Json};
-use crate::kicad_pcb::{apply_footprint_poses_to_board, parse_footprints_from_kicad_pcb, FootprintInfo};
-use crate::model::{BoardModel, NetRole, Seg, LAYER_F};
+use crate::kicad_pcb::{
+    apply_footprint_poses_and_swaps_to_board, parse_footprints_from_kicad_pcb, FootprintInfo,
+};
+use crate::model::{BoardModel, NetRole, Seg, LAYER_F, LAYER_IN1};
 use crate::plan::RoutingPlan;
 use crate::polygons;
 use crate::rubberband;
@@ -39,6 +46,27 @@ pub struct MaxDistConstraint {
 }
 
 #[derive(Debug, Clone)]
+pub struct PinSubsetRule {
+    pub nets: Vec<String>,
+    pub allowed_pins: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PinSwapDomain {
+    pub name: String,
+    pub ref_name: String,
+    pub pins: Vec<String>,
+    pub net_subsets: Vec<PinSubsetRule>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RegionBoxConstraint {
+    pub refs: Vec<String>,
+    pub x_range: [f64; 2],
+    pub y_range: [f64; 2],
+}
+
+#[derive(Debug, Clone)]
 pub struct PlaceConfig {
     pub movable_region_x: Option<[f64; 2]>,
     pub movable_region_y: Option<[f64; 2]>,
@@ -46,6 +74,10 @@ pub struct PlaceConfig {
     pub locked_refs: Vec<String>,
     pub rail_constraints: Vec<RailConstraint>,
     pub max_dist_constraints: Vec<MaxDistConstraint>,
+    pub pin_swap_domains: Vec<PinSwapDomain>,
+    pub region_boxes: Vec<RegionBoxConstraint>,
+    pub keepout_rects: Vec<[f64; 4]>,
+    pub auto_ground_domain: bool,
     pub courtyard_margin_mm: f64,
     pub edge_margin_mm: f64,
     pub hole_margin_mm: f64,
@@ -65,6 +97,10 @@ impl Default for PlaceConfig {
             locked_refs: Vec::new(),
             rail_constraints: Vec::new(),
             max_dist_constraints: Vec::new(),
+            pin_swap_domains: Vec::new(),
+            region_boxes: Vec::new(),
+            keepout_rects: Vec::new(),
+            auto_ground_domain: true,
             courtyard_margin_mm: 0.15,
             edge_margin_mm: 0.35,
             hole_margin_mm: 0.45,
@@ -151,6 +187,91 @@ impl PlaceConfig {
                     weight,
                 });
             }
+        }
+        if let Some(a) = root.get("pin_swap_domains").and_then(|v| v.as_arr()) {
+            for item in a {
+                let Some(ref_name) = item.get("ref").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let name = item
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(ref_name)
+                    .to_string();
+                let pins: Vec<String> = item
+                    .get("pins")
+                    .and_then(|v| v.as_arr())
+                    .map(|p| p.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
+                let mut net_subsets = Vec::new();
+                if let Some(subs) = item.get("net_subsets").and_then(|v| v.as_arr()) {
+                    for sr in subs {
+                        let nets: Vec<String> = sr
+                            .get("nets")
+                            .and_then(|v| v.as_arr())
+                            .map(|v| v.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                            .unwrap_or_default();
+                        let allowed_pins: Vec<String> = sr
+                            .get("allowed_pins")
+                            .and_then(|v| v.as_arr())
+                            .map(|v| v.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                            .unwrap_or_default();
+                        if !nets.is_empty() && !allowed_pins.is_empty() {
+                            net_subsets.push(PinSubsetRule { nets, allowed_pins });
+                        }
+                    }
+                }
+                if !pins.is_empty() {
+                    cfg.pin_swap_domains.push(PinSwapDomain {
+                        name,
+                        ref_name: ref_name.to_string(),
+                        pins,
+                        net_subsets,
+                    });
+                }
+            }
+        }
+        if let Some(a) = root.get("region_boxes").and_then(|v| v.as_arr()) {
+            for item in a {
+                let refs: Vec<String> = item
+                    .get("refs")
+                    .and_then(|v| v.as_arr())
+                    .map(|v| v.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
+                let xr = item
+                    .get("x")
+                    .and_then(|v| v.as_arr())
+                    .and_then(|a| parse_pair(a))
+                    .unwrap_or([0.0, 200.0]);
+                let yr = item
+                    .get("y")
+                    .and_then(|v| v.as_arr())
+                    .and_then(|a| parse_pair(a))
+                    .unwrap_or([-20.0, 20.0]);
+                if !refs.is_empty() {
+                    cfg.region_boxes.push(RegionBoxConstraint {
+                        refs,
+                        x_range: xr,
+                        y_range: yr,
+                    });
+                }
+            }
+        }
+        if let Some(a) = root.get("keepout_rects").and_then(|v| v.as_arr()) {
+            for item in a {
+                if let Some(vals) = item.as_arr() {
+                    if vals.len() >= 4 {
+                        let x0 = vals[0].as_f64().unwrap_or(0.0);
+                        let y0 = vals[1].as_f64().unwrap_or(0.0);
+                        let x1 = vals[2].as_f64().unwrap_or(0.0);
+                        let y1 = vals[3].as_f64().unwrap_or(0.0);
+                        cfg.keepout_rects.push([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]);
+                    }
+                }
+            }
+        }
+        if let Some(v) = root.get("auto_ground_domain").and_then(|x| x.as_bool()) {
+            cfg.auto_ground_domain = v;
         }
         if let Some(v) = root.get("courtyard_margin_mm").and_then(|x| x.as_f64()) {
             cfg.courtyard_margin_mm = v;
@@ -239,6 +360,13 @@ impl Rng {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GroundDomain {
+    NeedsAgnd,
+    NeedsGnd,
+    Neutral,
+}
+
 #[derive(Debug, Clone)]
 struct ActivePin {
     fp_idx: usize,
@@ -246,6 +374,35 @@ struct ActivePin {
     ly: f64,
     is_fcu: bool,
     has_inner_body: bool,
+}
+
+#[derive(Debug, Clone)]
+struct SwapSlot {
+    fp_idx: usize,
+    pad_num: String,
+    lx: f64,
+    ly: f64,
+    is_fcu: bool,
+    has_inner_body: bool,
+}
+
+#[derive(Debug, Clone)]
+struct SwapNetEntry {
+    name: String,
+    active_net_idx: Option<usize>,
+    allowed_slots: Vec<bool>,
+}
+
+#[derive(Debug, Clone)]
+struct CompiledSwapDomain {
+    #[allow(dead_code)]
+    name: String,
+    #[allow(dead_code)]
+    fp_idx: usize,
+    ref_name: String,
+    slots: Vec<SwapSlot>,
+    swap_nets: Vec<SwapNetEntry>,
+    init_state: Vec<Option<usize>>,
 }
 
 #[derive(Debug, Clone)]
@@ -275,11 +432,22 @@ struct PreSegObs {
 }
 
 #[derive(Debug, Clone)]
+pub struct BarrierRect {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+    pub penalty: f64,
+    pub exempt_net_ids: Vec<usize>,
+}
+
+#[derive(Debug, Clone)]
 pub struct ScoreBreakdown {
     pub total: f64,
     pub mst_mm: f64,
     pub crossings: usize,
     pub fixed_crossings: usize,
+    pub barrier_crossings: usize,
     pub orient_hits: usize,
     pub congestion: f64,
     pub max_dist_pen: f64,
@@ -296,6 +464,12 @@ pub struct PlacerContext {
     allowed_rots: Vec<Vec<f64>>,
     rails: Vec<Option<RailConstraint>>,
     compat_group: Vec<String>,
+    fp_ground_domain: Vec<GroundDomain>,
+    fp_region_box: Vec<Option<BBox>>,
+    agnd_zones: Vec<(BBox, Vec<Pt>)>,
+    keepout_bboxes: Vec<BBox>,
+    barriers: Vec<BarrierRect>,
+    domains: Vec<CompiledSwapDomain>,
     active_nets: Vec<ActiveNet>,
     fp_nets: Vec<Vec<usize>>, // for each fp_idx -> indices into active_nets
     holes: Vec<StaticHoleObs>,
@@ -324,6 +498,18 @@ impl PlacerContext {
         for rc in &cfg.rail_constraints {
             rail_map.insert(rc.ref_name.as_str(), rc);
         }
+        let mut reg_box_map: HashMap<&str, BBox> = HashMap::new();
+        for rb in &cfg.region_boxes {
+            let bb = BBox {
+                x0: rb.x_range[0].min(rb.x_range[1]),
+                y0: rb.y_range[0].min(rb.y_range[1]),
+                x1: rb.x_range[0].max(rb.x_range[1]),
+                y1: rb.y_range[0].max(rb.y_range[1]),
+            };
+            for r in &rb.refs {
+                reg_box_map.insert(r.as_str(), bb);
+            }
+        }
 
         let n_fps = fps.len();
         let mut is_movable = vec![false; n_fps];
@@ -332,9 +518,46 @@ impl PlacerContext {
         let mut rails = vec![None; n_fps];
         let mut compat_group = vec![String::new(); n_fps];
         let mut fp_inner_body_local = vec![None; n_fps];
+        let mut fp_ground_domain = vec![GroundDomain::Neutral; n_fps];
+        let mut fp_region_box = vec![None; n_fps];
+
+        let agnd_zones: Vec<(BBox, Vec<Pt>)> = board
+            .zones
+            .iter()
+            .filter(|z| z.layers[LAYER_IN1] && z.priority > 0 && z.net_name == "AGND")
+            .flat_map(|z| z.polys.iter().map(|poly| (BBox::from_pts(poly), poly.clone())))
+            .collect();
+
+        let keepout_bboxes: Vec<BBox> = cfg
+            .keepout_rects
+            .iter()
+            .map(|r| BBox {
+                x0: r[0].min(r[2]),
+                y0: r[1].min(r[3]),
+                x1: r[0].max(r[2]),
+                y1: r[1].max(r[3]),
+            })
+            .collect();
 
         for (i, fp) in fps.iter().enumerate() {
             compat_group[i] = format!("{}:{}", fp.side, fp.fp_id);
+            fp_region_box[i] = reg_box_map.get(fp.ref_name.as_str()).copied();
+
+            let mut has_agnd = false;
+            let mut has_gnd = false;
+            for lp in &fp.pads {
+                if lp.net_name == "AGND" {
+                    has_agnd = true;
+                } else if lp.net_name == "GND" {
+                    has_gnd = true;
+                }
+            }
+            fp_ground_domain[i] = match (has_agnd, has_gnd) {
+                (true, false) => GroundDomain::NeedsAgnd,
+                (false, true) => GroundDomain::NeedsGnd,
+                _ => GroundDomain::Neutral,
+            };
+
             if fp.pads.len() >= 2 {
                 let c = fp.courtyard_local;
                 let cx = 0.5 * (c.x0 + c.x1);
@@ -391,6 +614,93 @@ impl PlacerContext {
             .map(|(i, f)| (f.ref_name.as_str(), i))
             .collect();
 
+        // Compile pin-swap domains and track which (fp_idx, pad_num) belong to domains
+        let mut domains = Vec::new();
+        let mut swapped_slot_set: HashSet<(usize, String)> = HashSet::new();
+        let mut touched_by_domain_nids: HashSet<usize> = HashSet::new();
+        let mut domain_pin_fps_by_nid: HashMap<usize, HashSet<usize>> = HashMap::new();
+
+        for dcfg in &cfg.pin_swap_domains {
+            let Some(&fi) = ref_to_fp.get(dcfg.ref_name.as_str()) else {
+                eprintln!("[rroute-place] warning: swap domain {} ref '{}' not found", dcfg.name, dcfg.ref_name);
+                continue;
+            };
+            let fp = &fps[fi];
+            let mut slots = Vec::new();
+            let mut init_names = Vec::new();
+            let mut domain_pad_nums = Vec::new();
+            for pin_num in &dcfg.pins {
+                let Some(lp) = fp.pads.iter().find(|p| &p.pad_num == pin_num && !p.is_npth) else {
+                    eprintln!("[rroute-place] warning: swap domain {} pad '{}.{}' not found", dcfg.name, dcfg.ref_name, pin_num);
+                    continue;
+                };
+                swapped_slot_set.insert((fi, lp.pad_num.clone()));
+                domain_pad_nums.push(lp.pad_num.clone());
+                let net_clean = if lp.net_name.is_empty() || lp.net_name.starts_with("unconnected-") {
+                    "NC".to_string()
+                } else {
+                    if let Some(&nid) = board.net_by_name.get(&lp.net_name) {
+                        touched_by_domain_nids.insert(nid);
+                        domain_pin_fps_by_nid.entry(nid).or_default().insert(fi);
+                    }
+                    lp.net_name.clone()
+                };
+                init_names.push(net_clean);
+                slots.push(SwapSlot {
+                    fp_idx: fi,
+                    pad_num: lp.pad_num.clone(),
+                    lx: lp.lx,
+                    ly: lp.ly,
+                    is_fcu: lp.layers.contains(&LAYER_F),
+                    has_inner_body: fp_inner_body_local[fi].is_some(),
+                });
+            }
+            if slots.len() < 2 {
+                continue;
+            }
+            let n_slots = slots.len();
+            let mut swap_nets: Vec<SwapNetEntry> = Vec::new();
+            let mut sym_by_name: HashMap<String, usize> = HashMap::new();
+            let mut init_state = Vec::with_capacity(n_slots);
+            for (sidx, nname) in init_names.iter().enumerate() {
+                if nname == "NC" {
+                    init_state.push(None);
+                    continue;
+                }
+                let sym = if let Some(&id) = sym_by_name.get(nname) {
+                    id
+                } else {
+                    let mut allowed = vec![true; n_slots];
+                    for sr in &dcfg.net_subsets {
+                        if sr.nets.iter().any(|n| n == nname) {
+                            for k in 0..n_slots {
+                                allowed[k] = sr.allowed_pins.iter().any(|ap| ap == &domain_pad_nums[k]);
+                            }
+                        }
+                    }
+                    // Ensure initial slot is always marked legal even if config omitted it accidentally
+                    allowed[sidx] = true;
+                    let id = swap_nets.len();
+                    sym_by_name.insert(nname.clone(), id);
+                    swap_nets.push(SwapNetEntry {
+                        name: nname.clone(),
+                        active_net_idx: None,
+                        allowed_slots: allowed,
+                    });
+                    id
+                };
+                init_state.push(Some(sym));
+            }
+            domains.push(CompiledSwapDomain {
+                name: dcfg.name.clone(),
+                fp_idx: fi,
+                ref_name: dcfg.ref_name.clone(),
+                slots,
+                swap_nets,
+                init_state,
+            });
+        }
+
         // Holes obstacle list (tagged with owner footprint if part of movable/locked footprint)
         let holes: Vec<StaticHoleObs> = board
             .holes
@@ -431,8 +741,13 @@ impl PlacerContext {
             }
         }
 
-        // Build active non-plane nets touching at least 1 movable footprint
-        let mut net_pins_map: BTreeMap<usize, Vec<ActivePin>> = BTreeMap::new();
+        // Build active non-plane nets touching >=1 movable footprint OR >=1 pin-swap domain
+        let mut net_static_pins: BTreeMap<usize, Vec<ActivePin>> = BTreeMap::new();
+        let mut net_all_fps: HashMap<usize, HashSet<usize>> = HashMap::new();
+        for (nid, fp_set) in &domain_pin_fps_by_nid {
+            net_all_fps.entry(*nid).or_default().extend(fp_set.iter().copied());
+        }
+
         for (fi, fp) in fps.iter().enumerate() {
             for lp in &fp.pads {
                 if lp.is_npth || lp.net_name.is_empty() || lp.net_name.starts_with("unconnected-") {
@@ -445,7 +760,11 @@ impl PlacerContext {
                 if matches!(net.role, NetRole::GroundPlane | NetRole::UnusedNc) {
                     continue;
                 }
-                net_pins_map.entry(nid).or_default().push(ActivePin {
+                if swapped_slot_set.contains(&(fi, lp.pad_num.clone())) {
+                    continue;
+                }
+                net_all_fps.entry(nid).or_default().insert(fi);
+                net_static_pins.entry(nid).or_default().push(ActivePin {
                     fp_idx: fi,
                     lx: lp.lx,
                     ly: lp.ly,
@@ -455,35 +774,60 @@ impl PlacerContext {
             }
         }
 
+        let mut all_candidate_nids: BTreeMap<usize, Vec<ActivePin>> = net_static_pins;
+        for &nid in &touched_by_domain_nids {
+            all_candidate_nids.entry(nid).or_default();
+        }
+
         let mut active_nets = Vec::new();
+        let mut active_net_idx_by_name: HashMap<String, usize> = HashMap::new();
         let mut fp_nets_set: Vec<HashSet<usize>> = vec![HashSet::new(); n_fps];
-        for (nid, pins) in net_pins_map {
-            if pins.len() < 2 {
+        for (nid, pins) in all_candidate_nids {
+            let distinct_fps = net_all_fps.get(&nid).map(|s| s.len()).unwrap_or(0);
+            if distinct_fps < 2 {
                 continue;
             }
-            let touches_movable = pins.iter().any(|p| is_movable[p.fp_idx]);
-            if !touches_movable {
+            let touches_domain = touched_by_domain_nids.contains(&nid);
+            let touches_movable = net_all_fps
+                .get(&nid)
+                .map(|s| s.iter().any(|&fi| is_movable[fi]))
+                .unwrap_or(false);
+            if !touches_movable && !touches_domain {
                 continue;
             }
             let net = &board.nets[nid];
-            let is_in2_rail = net.role == NetRole::In2SupplyRail;
-            let distinct_fps: HashSet<usize> = pins.iter().map(|p| p.fp_idx).collect();
-            if distinct_fps.len() < 2 {
+            if matches!(
+                net.name.as_str(),
+                "GND" | "AGND" | "+3V3_DIG" | "+3V3_ANA" | "+5V_VBUS" | "+1V1_CORE" | "+3V0_REF"
+            ) {
                 continue;
             }
+            let is_in2_rail = net.role == NetRole::In2SupplyRail;
             let weight = if is_in2_rail {
                 0.35
-            } else if matches!(net.role, NetRole::UsbMcuPair | NetRole::UsbConnPair) {
-                2.0
-            } else if distinct_fps.len() == 2 {
-                1.35
             } else {
-                1.0
+                match net.role {
+                    NetRole::AfeSumming => 3.0,
+                    NetRole::Crystal => 2.5,
+                    NetRole::AfeSignal => 2.0,
+                    NetRole::UsbMcuPair | NetRole::UsbConnPair => 2.0,
+                    NetRole::PowerLocal => 1.4,
+                    _ => {
+                        if distinct_fps == 2 {
+                            1.35
+                        } else {
+                            1.0
+                        }
+                    }
+                }
             };
             let an_idx = active_nets.len();
-            for p in &pins {
-                fp_nets_set[p.fp_idx].insert(an_idx);
+            if let Some(fset) = net_all_fps.get(&nid) {
+                for &fi in fset {
+                    fp_nets_set[fi].insert(an_idx);
+                }
             }
+            active_net_idx_by_name.insert(net.name.clone(), an_idx);
             active_nets.push(ActiveNet {
                 net_id: nid,
                 name: net.name.clone(),
@@ -492,6 +836,14 @@ impl PlacerContext {
                 pins,
             });
         }
+
+        // Bind swap_nets -> active_net_idx
+        for dom in &mut domains {
+            for sn in &mut dom.swap_nets {
+                sn.active_net_idx = active_net_idx_by_name.get(&sn.name).copied();
+            }
+        }
+
         let fp_nets: Vec<Vec<usize>> = fp_nets_set
             .into_iter()
             .map(|s| {
@@ -513,29 +865,67 @@ impl PlacerContext {
         };
 
         let cong_res = 0.50;
-        let cong_x0 = (reg_bbox.x0 - 2.0).floor();
-        let cong_y0 = (reg_bbox.y0 - 0.5).floor();
-        let cong_nx = (((reg_bbox.x1 + 2.0) - cong_x0) / cong_res).ceil() as usize + 1;
-        let cong_ny = (((reg_bbox.y1 + 0.5) - cong_y0) / cong_res).ceil() as usize + 1;
+        let cong_x0 = 0.0;
+        let cong_y0 = (-board.width * 0.5 - 0.5).floor();
+        let cong_nx = (board.length / cong_res).ceil() as usize + 1;
+        let cong_ny = ((board.width + 1.0) / cong_res).ceil() as usize + 1;
         let mut cong_base_block = vec![0.0; cong_nx * cong_ny];
         for h in &holes {
             let hbb = BBox::from_pts(&[h.a, h.b]).expanded(h.r + 0.40);
-            if !hbb.overlaps(&BBox {
-                x0: cong_x0,
-                y0: cong_y0,
-                x1: cong_x0 + (cong_nx as f64) * cong_res,
-                y1: cong_y0 + (cong_ny as f64) * cong_res,
-            }) {
-                continue;
-            }
             let gx0 = ((hbb.x0 - cong_x0) / cong_res).floor().max(0.0) as usize;
             let gx1 = (((hbb.x1 - cong_x0) / cong_res).floor() as usize).min(cong_nx - 1);
             let gy0 = ((hbb.y0 - cong_y0) / cong_res).floor().max(0.0) as usize;
             let gy1 = (((hbb.y1 - cong_y0) / cong_res).floor() as usize).min(cong_ny - 1);
-            for iy in gy0..=gy1 {
-                for ix in gx0..=gx1 {
-                    cong_base_block[iy * cong_nx + ix] += 2.0;
+            if gx0 <= gx1 && gy0 <= gy1 {
+                for iy in gy0..=gy1 {
+                    for ix in gx0..=gx1 {
+                        cong_base_block[iy * cong_nx + ix] += 2.0;
+                    }
                 }
+            }
+        }
+
+        // Auto-extract F.Cu barriers: no_tracks rule areas + locked large IC inner cores
+        let mut barriers = Vec::new();
+        let mut area_exempt = Vec::new();
+        for name in ["GND", "AGND", "+3V3_DIG", "+1V1_CORE"] {
+            if let Some(&nid) = board.net_by_name.get(name) {
+                area_exempt.push(nid);
+            }
+        }
+        for area in &board.areas {
+            if area.no_tracks {
+                for poly in &area.polys {
+                    let bb = BBox::from_pts(poly);
+                    let w = bb.x1 - bb.x0;
+                    let h = bb.y1 - bb.y0;
+                    let shrink = 0.20f64.min(w * 0.2).min(h * 0.2);
+                    if w - 2.0 * shrink > 0.2 && h - 2.0 * shrink > 0.2 {
+                        barriers.push(BarrierRect {
+                            x0: bb.x0 + shrink,
+                            y0: bb.y0 + shrink,
+                            x1: bb.x1 - shrink,
+                            y1: bb.y1 - shrink,
+                            penalty: 12.0,
+                            exempt_net_ids: area_exempt.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        for (fi, fp) in fps.iter().enumerate() {
+            if !is_movable[fi] && fp.pads.len() >= 16 {
+                let bb = fp.rotated_courtyard_bbox(fp.pos, fp.rot_deg);
+                let sx = (bb.x1 - bb.x0) * 0.175;
+                let sy = (bb.y1 - bb.y0) * 0.175;
+                barriers.push(BarrierRect {
+                    x0: bb.x0 + sx,
+                    y0: bb.y0 + sy,
+                    x1: bb.x1 - sx,
+                    y1: bb.y1 - sy,
+                    penalty: 12.0,
+                    exempt_net_ids: Vec::new(),
+                });
             }
         }
 
@@ -548,6 +938,12 @@ impl PlacerContext {
             allowed_rots,
             rails,
             compat_group,
+            fp_ground_domain,
+            fp_region_box,
+            agnd_zones,
+            keepout_bboxes,
+            barriers,
+            domains,
             active_nets,
             fp_nets,
             holes,
@@ -563,8 +959,31 @@ impl PlacerContext {
         }
     }
 
+    pub fn with_corridor_barriers(mut self, corridor_barriers: Vec<BarrierRect>) -> Self {
+        self.barriers.extend(corridor_barriers);
+        self
+    }
+
     pub fn initial_poses(&self) -> Vec<(Pt, f64)> {
         self.fps.iter().map(|f| (f.pos, f.rot_deg)).collect()
+    }
+
+    pub fn initial_swap_state(&self) -> Vec<Vec<Option<usize>>> {
+        self.domains.iter().map(|d| d.init_state.clone()).collect()
+    }
+
+    pub fn swap_state_to_map(&self, swap_state: &[Vec<Option<usize>>]) -> HashMap<(String, String), String> {
+        let mut out = HashMap::new();
+        for (di, dom) in self.domains.iter().enumerate() {
+            for (slot_idx, slot) in dom.slots.iter().enumerate() {
+                let net_name = match swap_state[di][slot_idx] {
+                    Some(sym) => dom.swap_nets[sym].name.clone(),
+                    None => "NC".to_string(),
+                };
+                out.insert((dom.ref_name.clone(), slot.pad_num.clone()), net_name);
+            }
+        }
+        out
     }
 
     #[inline]
@@ -609,21 +1028,35 @@ impl PlacerContext {
 
         let bb = fp.rotated_courtyard_bbox(pos, rot_deg);
 
-        // Enforce movable region bounds if this footprint is movable (without rail override)
+        // Enforce per-part region box or global movable region bounds
         if self.is_movable[fi] && self.rails[fi].is_none() {
-            if let Some(rx) = self.cfg.movable_region_x {
-                if bb.x0 < rx[0] || bb.x1 > rx[1] {
+            if let Some(rbb) = self.fp_region_box[fi] {
+                if pos.x < rbb.x0 || pos.x > rbb.x1 || pos.y < rbb.y0 || pos.y > rbb.y1 {
                     return false;
                 }
+                if bb.x0 < rbb.x0 - 0.6 || bb.x1 > rbb.x1 + 0.6 || bb.y0 < rbb.y0 - 0.6 || bb.y1 > rbb.y1 + 0.6 {
+                    return false;
+                }
+            } else {
+                if let Some(rx) = self.cfg.movable_region_x {
+                    if bb.x0 < rx[0] || bb.x1 > rx[1] {
+                        return false;
+                    }
+                }
+                if let Some(ry) = self.cfg.movable_region_y {
+                    if bb.y0 < ry[0] || bb.y1 > ry[1] {
+                        return false;
+                    }
+                }
             }
-            if let Some(ry) = self.cfg.movable_region_y {
-                if bb.y0 < ry[0] || bb.y1 > ry[1] {
+            for kb in &self.keepout_bboxes {
+                if bb.overlaps(kb) {
                     return false;
                 }
             }
         }
 
-        // All 4 courtyard corners inside board outline by >= edge_margin_mm (skip for parts with rail overrides overhanging edge)
+        // All 4 courtyard corners inside board outline by >= edge_margin_mm
         let em = if self.rails[fi].is_some() {
             0.0
         } else {
@@ -639,6 +1072,59 @@ impl PlacerContext {
                 if !self.inside_board_with_margin(pt, em) {
                     return false;
                 }
+            }
+        }
+
+        // Split AGND / GND ground-domain legality (pad centers must sit over matching In1.Cu copper pour)
+        if self.is_movable[fi] && self.cfg.auto_ground_domain && !self.agnd_zones.is_empty() {
+            let rad = rot_deg.to_radians();
+            let cos_r = rad.cos();
+            let sin_r = rad.sin();
+            match self.fp_ground_domain[fi] {
+                GroundDomain::NeedsAgnd => {
+                    for lp in &fp.pads {
+                        if lp.is_npth {
+                            continue;
+                        }
+                        let pc = Pt::new(
+                            pos.x + lp.lx * cos_r + lp.ly * sin_r,
+                            pos.y - lp.lx * sin_r + lp.ly * cos_r,
+                        );
+                        let in_agnd = self.agnd_zones.iter().any(|(zbb, poly)| {
+                            pc.x >= zbb.x0
+                                && pc.x <= zbb.x1
+                                && pc.y >= zbb.y0
+                                && pc.y <= zbb.y1
+                                && pt_poly_signed_dist(pc, poly) >= 0.25
+                        });
+                        if !in_agnd {
+                            return false;
+                        }
+                    }
+                }
+                GroundDomain::NeedsGnd => {
+                    for lp in &fp.pads {
+                        if lp.is_npth {
+                            continue;
+                        }
+                        let pc = Pt::new(
+                            pos.x + lp.lx * cos_r + lp.ly * sin_r,
+                            pos.y - lp.lx * sin_r + lp.ly * cos_r,
+                        );
+                        let too_close_agnd = self.agnd_zones.iter().any(|(zbb, poly)| {
+                            let eb = zbb.expanded(0.25);
+                            pc.x >= eb.x0
+                                && pc.x <= eb.x1
+                                && pc.y >= eb.y0
+                                && pc.y <= eb.y1
+                                && pt_poly_signed_dist(pc, poly) > -0.20
+                        });
+                        if too_close_agnd {
+                            return false;
+                        }
+                    }
+                }
+                GroundDomain::Neutral => {}
             }
         }
 
@@ -673,10 +1159,7 @@ impl PlacerContext {
         // Same-side footprint courtyard-to-courtyard clearance
         let exp_bb = bb.expanded(self.cfg.courtyard_margin_mm * 0.5);
         for (oj, ofp) in self.fps.iter().enumerate() {
-            if oj == fi {
-                continue;
-            }
-            if ofp.side != fp.side {
+            if oj == fi || ofp.side != fp.side {
                 continue;
             }
             let (opos, orot) = poses[oj];
@@ -699,7 +1182,6 @@ impl PlacerContext {
             if !hbb.overlaps(&bb) {
                 continue;
             }
-            // Exact capsule-to-courtyard-box check
             if h.a.x >= bb.x0 && h.a.x <= bb.x1 && h.a.y >= bb.y0 && h.a.y <= bb.y1 {
                 return false;
             }
@@ -758,7 +1240,6 @@ impl PlacerContext {
                 continue;
             }
             let base_p = poses[fi].0;
-            let orig_r = poses[fi].1;
             let mut found = None;
             'search: for ring in 0..=80 {
                 let rad = (ring as f64) * 0.25;
@@ -774,9 +1255,8 @@ impl PlacerContext {
                         }
                     }
                     for &r in &self.allowed_rots[fi] {
-                        let rr = if (r - orig_r).abs() < 1e-3 { r } else { r };
-                        if self.is_legal_at(poses, fi, cand, rr) {
-                            found = Some((cand, rr));
+                        if self.is_legal_at(poses, fi, cand, r) {
+                            found = Some((cand, r));
                             break 'search;
                         }
                     }
@@ -791,25 +1271,72 @@ impl PlacerContext {
         true
     }
 
-    /// Evaluate the routability-oriented placement objective.
+    #[inline]
+    fn can_place_net_on_slot(&self, di: usize, sym_opt: Option<usize>, slot: usize) -> bool {
+        match sym_opt {
+            None => true,
+            Some(sym) => self.domains[di].swap_nets[sym].allowed_slots[slot],
+        }
+    }
+
+    #[allow(dead_code)]
     pub fn eval_cost(&self, poses: &[(Pt, f64)]) -> ScoreBreakdown {
+        let init_swaps = self.initial_swap_state();
+        self.eval_cost_joint(poses, &init_swaps)
+    }
+
+    /// Evaluate the joint placement + pin-swap routability objective.
+    pub fn eval_cost_joint(
+        &self,
+        poses: &[(Pt, f64)],
+        swap_state: &[Vec<Option<usize>>],
+    ) -> ScoreBreakdown {
+        let mut cong_grid = vec![0.0; self.cong_nx * self.cong_ny];
+        let mut domain_pins: Vec<Vec<(Pt, usize, bool, bool)>> = vec![Vec::new(); self.active_nets.len()];
+        self.eval_cost_joint_scratch(poses, swap_state, &mut cong_grid, &mut domain_pins)
+    }
+
+    fn eval_cost_joint_scratch(
+        &self,
+        poses: &[(Pt, f64)],
+        swap_state: &[Vec<Option<usize>>],
+        cong_grid: &mut [f64],
+        domain_pins: &mut [Vec<(Pt, usize, bool, bool)>],
+    ) -> ScoreBreakdown {
         let mut mst_mm = 0.0;
         let mut weighted_mst = 0.0;
-        let mut fcu_edges: Vec<(usize, Pt, Pt, usize, usize, bool, bool)> = Vec::with_capacity(64);
-        let mut cong_grid = self.cong_base_block.clone();
+        let mut fcu_edges: Vec<(usize, Pt, Pt, usize, usize, bool, bool)> = Vec::with_capacity(96);
+        cong_grid.copy_from_slice(&self.cong_base_block);
+        for v in domain_pins.iter_mut() {
+            v.clear();
+        }
+        for (di, dom) in self.domains.iter().enumerate() {
+            for (slot_idx, slot) in dom.slots.iter().enumerate() {
+                if let Some(sym) = swap_state[di][slot_idx] {
+                    if let Some(an_idx) = dom.swap_nets[sym].active_net_idx {
+                        let (pos, rot) = poses[slot.fp_idx];
+                        let wp = self.fps[slot.fp_idx].transform_local_pt(pos, rot, slot.lx, slot.ly);
+                        domain_pins[an_idx].push((wp, slot.fp_idx, slot.is_fcu, slot.has_inner_body));
+                    }
+                }
+            }
+        }
 
-        // Reusable Prim buffers (small, ~2-8 pins per net)
-        let mut pts_buf: Vec<(Pt, usize, bool, bool)> = Vec::with_capacity(16);
+        // Reusable Prim buffers
+        let mut pts_buf: Vec<(Pt, usize, bool, bool)> = Vec::with_capacity(24);
         let mut in_tree = [false; 64];
         let mut min_d = [0.0f64; 64];
         let mut parent = [0usize; 64];
 
-        for net in &self.active_nets {
+        for (an_idx, net) in self.active_nets.iter().enumerate() {
             pts_buf.clear();
             for p in &net.pins {
                 let (pos, rot) = poses[p.fp_idx];
                 let wp = self.fps[p.fp_idx].transform_local_pt(pos, rot, p.lx, p.ly);
                 pts_buf.push((wp, p.fp_idx, p.is_fcu, p.has_inner_body));
+            }
+            for &dp in &domain_pins[an_idx] {
+                pts_buf.push(dp);
             }
             let n = pts_buf.len();
             if n < 2 || n > 64 {
@@ -847,7 +1374,6 @@ impl PlacerContext {
                         fcu_edges.push((net.net_id, pa, pb, fa, fb, body_a, body_b));
                     }
                     if !net.is_in2_rail && best_d > 0.15 {
-                        // Rasterize edge onto coarse 0.5 mm channel congestion map
                         let steps = ((best_d / (self.cong_res * 0.85)).ceil() as usize).clamp(1, 48);
                         for s in 0..=steps {
                             let t = (s as f64) / (steps as f64);
@@ -917,6 +1443,42 @@ impl PlacerContext {
             }
         }
 
+        // Barrier / corridor & IC-core crossing check
+        let mut barrier_crossings = 0usize;
+        let mut barrier_pen = 0.0;
+        if !self.barriers.is_empty() {
+            for &(nid, a0, a1, _, _, _, _) in &fcu_edges {
+                for b in &self.barriers {
+                    if b.exempt_net_ids.contains(&nid) {
+                        continue;
+                    }
+                    let min_x = a0.x.min(a1.x);
+                    let max_x = a0.x.max(a1.x);
+                    let min_y = a0.y.min(a1.y);
+                    let max_y = a0.y.max(a1.y);
+                    if max_x < b.x0 || min_x > b.x1 || max_y < b.y0 || min_y > b.y1 {
+                        continue;
+                    }
+                    let hits = (a0.x >= b.x0 && a0.x <= b.x1 && a0.y >= b.y0 && a0.y <= b.y1)
+                        || (a1.x >= b.x0 && a1.x <= b.x1 && a1.y >= b.y0 && a1.y <= b.y1)
+                        || {
+                            let c0 = Pt::new(b.x0, b.y0);
+                            let c1 = Pt::new(b.x1, b.y0);
+                            let c2 = Pt::new(b.x1, b.y1);
+                            let c3 = Pt::new(b.x0, b.y1);
+                            seg_cross(a0, a1, c0, c1)
+                                || seg_cross(a0, a1, c1, c2)
+                                || seg_cross(a0, a1, c2, c3)
+                                || seg_cross(a0, a1, c3, c0)
+                        };
+                    if hits {
+                        barrier_crossings += 1;
+                        barrier_pen += b.penalty;
+                    }
+                }
+            }
+        }
+
         // Orientation / own-body self-blocking check for movable components
         let mut orient_hits = 0usize;
         for &(_, pa, pb, fa, fb, body_a, body_b) in &fcu_edges {
@@ -959,14 +1521,16 @@ impl PlacerContext {
             let gx1 = (((bb.x1 - self.cong_x0) / self.cong_res).floor() as usize).min(self.cong_nx - 1);
             let gy0 = ((bb.y0 - self.cong_y0) / self.cong_res).floor().max(0.0) as usize;
             let gy1 = (((bb.y1 - self.cong_y0) / self.cong_res).floor() as usize).min(self.cong_ny - 1);
-            for iy in gy0..=gy1 {
-                for ix in gx0..=gx1 {
-                    cong_grid[iy * self.cong_nx + ix] += 0.50;
+            if gx0 <= gx1 && gy0 <= gy1 {
+                for iy in gy0..=gy1 {
+                    for ix in gx0..=gx1 {
+                        cong_grid[iy * self.cong_nx + ix] += 0.50;
+                    }
                 }
             }
         }
         let mut congestion = 0.0;
-        for &val in &cong_grid {
+        for &val in cong_grid.iter() {
             let excess = val - 2.6;
             if excess > 0.0 {
                 congestion += excess * excess;
@@ -1010,9 +1574,10 @@ impl PlacerContext {
         let align_bonus = -0.06 * (aligned as f64);
 
         let total = weighted_mst
-            + 4.5 * (crossings as f64)
-            + 3.5 * (fixed_crossings as f64)
-            + 1.6 * (orient_hits as f64)
+            + 6.5 * (crossings as f64)
+            + 7.5 * (fixed_crossings as f64)
+            + barrier_pen
+            + 2.0 * (orient_hits as f64)
             + 0.35 * congestion
             + max_dist_pen
             + align_bonus;
@@ -1022,6 +1587,7 @@ impl PlacerContext {
             mst_mm,
             crossings,
             fixed_crossings,
+            barrier_crossings,
             orient_hits,
             congestion,
             max_dist_pen,
@@ -1029,10 +1595,21 @@ impl PlacerContext {
         }
     }
 
+    fn clamp_to_region(&self, fi: usize, p: Pt, pad: f64) -> Pt {
+        let bb = self.fp_region_box[fi].unwrap_or(self.reg_bbox);
+        let x0 = (bb.x0 + pad).min(0.5 * (bb.x0 + bb.x1));
+        let x1 = (bb.x1 - pad).max(0.5 * (bb.x0 + bb.x1));
+        let y0 = (bb.y0 + pad).min(0.5 * (bb.y0 + bb.y1));
+        let y1 = (bb.y1 - pad).max(0.5 * (bb.y0 + bb.y1));
+        Pt::new(p.x.clamp(x0, x1), p.y.clamp(y0, y1))
+    }
+
     /// Stage 1: Pin-accurate force-directed seed + greedy 4-way rotation + legalization.
-    pub fn force_directed_seed(&self, rng: &mut Rng) -> Vec<(Pt, f64)> {
+    pub fn force_directed_seed(&self, rng: &mut Rng, swap_state: &[Vec<Option<usize>>]) -> Vec<(Pt, f64)> {
         let mut poses = self.initial_poses();
-        // Start movable parts from slightly jittered force targets
+        if self.movable_indices.is_empty() {
+            return poses;
+        }
         for &fi in &self.movable_indices {
             if let Some(rc) = &self.rails[fi] {
                 if rc.axis == "x" {
@@ -1041,23 +1618,43 @@ impl PlacerContext {
                     poses[fi].0.x = rc.fixed_coord;
                 }
             } else {
-                poses[fi].0.x = (poses[fi].0.x + rng.range(-1.0, 1.0))
-                    .clamp(self.reg_bbox.x0 + 1.0, self.reg_bbox.x1 - 1.0);
-                poses[fi].0.y = (poses[fi].0.y + rng.range(-1.0, 1.0))
-                    .clamp(self.reg_bbox.y0 + 1.0, self.reg_bbox.y1 - 1.0);
+                let p = Pt::new(
+                    poses[fi].0.x + rng.range(-1.2, 1.2),
+                    poses[fi].0.y + rng.range(-1.2, 1.2),
+                );
+                poses[fi].0 = self.clamp_to_region(fi, p, 0.5);
             }
         }
 
         let n_fps = self.fps.len();
         let mut forces = vec![Pt::new(0.0, 0.0); n_fps];
+        let mut net_dyn_pts: Vec<Vec<(usize, Pt)>> = vec![Vec::new(); self.active_nets.len()];
+
         for iter in 0..140 {
             for f in &mut forces {
                 *f = Pt::new(0.0, 0.0);
             }
+            for v in &mut net_dyn_pts {
+                v.clear();
+            }
+            for (di, dom) in self.domains.iter().enumerate() {
+                for (slot_idx, slot) in dom.slots.iter().enumerate() {
+                    if let Some(sym) = swap_state[di][slot_idx] {
+                        if let Some(an_idx) = dom.swap_nets[sym].active_net_idx {
+                            let wp = self.fps[slot.fp_idx].transform_local_pt(
+                                poses[slot.fp_idx].0,
+                                poses[slot.fp_idx].1,
+                                slot.lx,
+                                slot.ly,
+                            );
+                            net_dyn_pts[an_idx].push((slot.fp_idx, wp));
+                        }
+                    }
+                }
+            }
             let step = 0.25 * (1.0 - (iter as f64) / 160.0);
 
-            // Pin-to-pin spring attraction toward net centroid
-            for net in &self.active_nets {
+            for (an_idx, net) in self.active_nets.iter().enumerate() {
                 let mut cx = 0.0;
                 let mut cy = 0.0;
                 let mut cnt = 0.0;
@@ -1068,6 +1665,11 @@ impl PlacerContext {
                         p.lx,
                         p.ly,
                     );
+                    cx += wp.x;
+                    cy += wp.y;
+                    cnt += 1.0;
+                }
+                for &(_dfi, wp) in &net_dyn_pts[an_idx] {
                     cx += wp.x;
                     cy += wp.y;
                     cnt += 1.0;
@@ -1134,10 +1736,8 @@ impl PlacerContext {
                         poses[fi].0.y = (poses[fi].0.y + fy * step).clamp(rc.min, rc.max);
                     }
                 } else {
-                    poses[fi].0.x = (poses[fi].0.x + fx * step)
-                        .clamp(self.reg_bbox.x0 + 0.6, self.reg_bbox.x1 - 0.6);
-                    poses[fi].0.y = (poses[fi].0.y + fy * step)
-                        .clamp(self.reg_bbox.y0 + 0.6, self.reg_bbox.y1 - 0.6);
+                    let next_p = Pt::new(poses[fi].0.x + fx * step, poses[fi].0.y + fy * step);
+                    poses[fi].0 = self.clamp_to_region(fi, next_p, 0.35);
                 }
             }
         }
@@ -1152,14 +1752,15 @@ impl PlacerContext {
         if !self.legalize_poses(&mut poses) {
             poses = self.initial_poses();
         }
-        // Greedy 4-way rotation polish
+        let mut cong_grid = vec![0.0; self.cong_nx * self.cong_ny];
+        let mut domain_pins = vec![Vec::new(); self.active_nets.len()];
         for &fi in &self.movable_indices {
             let mut best_r = poses[fi].1;
-            let mut best_c = self.eval_cost(&poses).total;
+            let mut best_c = self.eval_cost_joint_scratch(&poses, swap_state, &mut cong_grid, &mut domain_pins).total;
             for &r in &self.allowed_rots[fi] {
                 if self.is_legal_at(&poses, fi, poses[fi].0, r) {
                     poses[fi].1 = r;
-                    let c = self.eval_cost(&poses).total;
+                    let c = self.eval_cost_joint_scratch(&poses, swap_state, &mut cong_grid, &mut domain_pins).total;
                     if c < best_c {
                         best_c = c;
                         best_r = r;
@@ -1171,7 +1772,12 @@ impl PlacerContext {
         poses
     }
 
-    fn connected_centroid_for(&self, poses: &[(Pt, f64)], fi: usize) -> Pt {
+    fn connected_centroid_for(
+        &self,
+        poses: &[(Pt, f64)],
+        swap_state: &[Vec<Option<usize>>],
+        fi: usize,
+    ) -> Pt {
         let mut sx = 0.0;
         let mut sy = 0.0;
         let mut sw = 0.0;
@@ -1191,6 +1797,26 @@ impl PlacerContext {
                 sy += net.weight * wp.y;
                 sw += net.weight;
             }
+            for (di, dom) in self.domains.iter().enumerate() {
+                for (slot_idx, slot) in dom.slots.iter().enumerate() {
+                    if slot.fp_idx == fi {
+                        continue;
+                    }
+                    if let Some(sym) = swap_state[di][slot_idx] {
+                        if dom.swap_nets[sym].active_net_idx == Some(ni) {
+                            let wp = self.fps[slot.fp_idx].transform_local_pt(
+                                poses[slot.fp_idx].0,
+                                poses[slot.fp_idx].1,
+                                slot.lx,
+                                slot.ly,
+                            );
+                            sx += net.weight * wp.x;
+                            sy += net.weight * wp.y;
+                            sw += net.weight;
+                        }
+                    }
+                }
+            }
         }
         if sw > 1e-6 {
             Pt::new(sx / sw, sy / sw)
@@ -1199,14 +1825,30 @@ impl PlacerContext {
         }
     }
 
-    /// Stage 2: Single Simulated Annealing chain + deterministic local polish.
-    pub fn run_sa_chain(&self, start_id: usize) -> (ScoreBreakdown, Vec<(Pt, f64)>) {
+    /// Stage 2: Joint Simulated Annealing chain (placement + pin-swap co-optimization) + 2-opt & local polish.
+    pub fn run_sa_chain(&self, start_id: usize) -> (ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>) {
         let mut rng = Rng::new(self.cfg.seed.wrapping_add((start_id as u64) * 1_000_003));
-        let mut poses = if start_id % 2 == 0 {
+        let mut swap_state = self.initial_swap_state();
+        if !self.domains.is_empty() && start_id > 0 {
+            let n_rand = (start_id % 3) * 4 + 2;
+            for _ in 0..n_rand {
+                let di = rng.usize(self.domains.len());
+                let ns = self.domains[di].slots.len();
+                let a = rng.usize(ns);
+                let b = rng.usize(ns);
+                if a != b
+                    && self.can_place_net_on_slot(di, swap_state[di][a], b)
+                    && self.can_place_net_on_slot(di, swap_state[di][b], a)
+                {
+                    swap_state[di].swap(a, b);
+                }
+            }
+        }
+
+        let mut poses = if start_id % 2 == 0 || self.movable_indices.is_empty() {
             let mut p = self.initial_poses();
-            if start_id > 0 {
-                // Lightly perturb some movable parts
-                for _ in 0..8 {
+            if start_id > 0 && !self.movable_indices.is_empty() {
+                for _ in 0..10 {
                     let fi = self.movable_indices[rng.usize(self.movable_indices.len())];
                     let dx = snap05(rng.range(-1.5, 1.5));
                     let dy = snap05(rng.range(-1.5, 1.5));
@@ -1225,23 +1867,31 @@ impl PlacerContext {
                     }
                 }
             }
+            if !self.all_legal(&p) {
+                let _ = self.legalize_poses(&mut p);
+            }
             p
         } else {
-            self.force_directed_seed(&mut rng)
+            self.force_directed_seed(&mut rng, &swap_state)
         };
 
-        if self.movable_indices.is_empty() {
-            return (self.eval_cost(&poses), poses);
+        let mut cong_grid = vec![0.0; self.cong_nx * self.cong_ny];
+        let mut domain_pins = vec![Vec::new(); self.active_nets.len()];
+        let mut cur_score = self.eval_cost_joint_scratch(&poses, &swap_state, &mut cong_grid, &mut domain_pins);
+
+        if self.movable_indices.is_empty() && self.domains.is_empty() {
+            return (cur_score, poses, swap_state);
         }
 
-        let mut cur_score = self.eval_cost(&poses);
         let mut cur_cost = cur_score.total;
         let mut best_poses = poses.clone();
+        let mut best_swaps = swap_state.clone();
         let mut best_score = cur_score.clone();
 
         let nm = self.movable_indices.len();
-        let t_start = 6.0f64;
-        let t_end = 0.03f64;
+        let nd = self.domains.len();
+        let t_start = 6.5f64;
+        let t_end = 0.025f64;
         let steps = self.cfg.sa_steps.max(100);
 
         for step in 0..steps {
@@ -1250,7 +1900,42 @@ impl PlacerContext {
             let move_r = 4.5 * (0.12 / 4.5_f64).powf(frac);
             let roll = rng.f64();
 
-            if roll < 0.42 {
+            let do_pin_swap = if nm == 0 {
+                true
+            } else if nd > 0 {
+                roll >= 0.40 && roll < 0.60
+            } else {
+                false
+            };
+
+            if do_pin_swap {
+                let di = rng.usize(nd);
+                let ns = self.domains[di].slots.len();
+                let a = rng.usize(ns);
+                let b = rng.usize(ns);
+                if a == b {
+                    continue;
+                }
+                if !self.can_place_net_on_slot(di, swap_state[di][a], b)
+                    || !self.can_place_net_on_slot(di, swap_state[di][b], a)
+                {
+                    continue;
+                }
+                swap_state[di].swap(a, b);
+                let ns_sc = self.eval_cost_joint_scratch(&poses, &swap_state, &mut cong_grid, &mut domain_pins);
+                let dc = ns_sc.total - cur_cost;
+                if dc <= 0.0 || rng.f64() < (-dc / temp).exp() {
+                    cur_cost = ns_sc.total;
+                    cur_score = ns_sc;
+                    if cur_cost < best_score.total {
+                        best_score = cur_score.clone();
+                        best_poses = poses.clone();
+                        best_swaps = swap_state.clone();
+                    }
+                } else {
+                    swap_state[di].swap(a, b);
+                }
+            } else if roll < 0.40 {
                 // Move 1: shift (dx, dy) quantized to 0.05 mm
                 let fi = self.movable_indices[rng.usize(nm)];
                 let dx = snap05(rng.range(-move_r, move_r));
@@ -1272,7 +1957,7 @@ impl PlacerContext {
                 }
                 let old = poses[fi];
                 poses[fi].0 = np;
-                let ns = self.eval_cost(&poses);
+                let ns = self.eval_cost_joint_scratch(&poses, &swap_state, &mut cong_grid, &mut domain_pins);
                 let dc = ns.total - cur_cost;
                 if dc <= 0.0 || rng.f64() < (-dc / temp).exp() {
                     cur_cost = ns.total;
@@ -1280,68 +1965,54 @@ impl PlacerContext {
                     if cur_cost < best_score.total {
                         best_score = cur_score.clone();
                         best_poses = poses.clone();
+                        best_swaps = swap_state.clone();
                     }
                 } else {
                     poses[fi] = old;
                 }
-            } else if roll < 0.62 {
-                // Move 2: centroid jump + best rotation
+            } else if roll < 0.72 {
+                // Move 2: centroid jump or rotate
                 let fi = self.movable_indices[rng.usize(nm)];
-                let cen = self.connected_centroid_for(&poses, fi);
-                let np = if let Some(rc) = &self.rails[fi] {
-                    if rc.axis == "x" {
-                        Pt::new(snap05(cen.x + rng.range(-1.5, 1.5)).clamp(rc.min, rc.max), rc.fixed_coord)
+                let (np, nr) = if rng.f64() < 0.55 {
+                    let cen = self.connected_centroid_for(&poses, &swap_state, fi);
+                    let np = if let Some(rc) = &self.rails[fi] {
+                        if rc.axis == "x" {
+                            Pt::new(snap05(cen.x + rng.range(-1.5, 1.5)).clamp(rc.min, rc.max), rc.fixed_coord)
+                        } else {
+                            Pt::new(rc.fixed_coord, snap05(cen.y + rng.range(-1.5, 1.5)).clamp(rc.min, rc.max))
+                        }
                     } else {
-                        Pt::new(rc.fixed_coord, snap05(cen.y + rng.range(-1.5, 1.5)).clamp(rc.min, rc.max))
-                    }
+                        Pt::new(
+                            snap05(cen.x + rng.range(-1.5, 1.5)),
+                            snap05(cen.y + rng.range(-1.5, 1.5)),
+                        )
+                    };
+                    let nr = self.allowed_rots[fi][rng.usize(self.allowed_rots[fi].len())];
+                    (np, nr)
                 } else {
-                    Pt::new(
-                        snap05(cen.x + rng.range(-1.5, 1.5)),
-                        snap05(cen.y + rng.range(-1.5, 1.5)),
-                    )
-                };
-                let nr = self.allowed_rots[fi][rng.usize(self.allowed_rots[fi].len())];
-                if !self.is_legal_at(&poses, fi, np, nr) {
-                    continue;
-                }
-                let old = poses[fi];
-                poses[fi] = (np, nr);
-                let ns = self.eval_cost(&poses);
-                let dc = ns.total - cur_cost;
-                if dc <= 0.0 || rng.f64() < (-dc / temp).exp() {
-                    cur_cost = ns.total;
-                    cur_score = ns;
-                    if cur_cost < best_score.total {
-                        best_score = cur_score.clone();
-                        best_poses = poses.clone();
+                    if self.allowed_rots[fi].len() <= 1 {
+                        continue;
                     }
-                } else {
-                    poses[fi] = old;
-                }
-            } else if roll < 0.80 {
-                // Move 3: rotate (with tiny nudge)
-                let fi = self.movable_indices[rng.usize(nm)];
-                if self.allowed_rots[fi].len() <= 1 {
-                    continue;
-                }
-                let nr = self.allowed_rots[fi][rng.usize(self.allowed_rots[fi].len())];
-                let dx = if rng.f64() < 0.5 { 0.0 } else { snap05(rng.range(-0.45, 0.45)) };
-                let dy = if rng.f64() < 0.5 { 0.0 } else { snap05(rng.range(-0.45, 0.45)) };
-                let np = if let Some(rc) = &self.rails[fi] {
-                    if rc.axis == "x" {
-                        Pt::new((poses[fi].0.x + dx).clamp(rc.min, rc.max), rc.fixed_coord)
+                    let nr = self.allowed_rots[fi][rng.usize(self.allowed_rots[fi].len())];
+                    let dx = if rng.f64() < 0.5 { 0.0 } else { snap05(rng.range(-0.45, 0.45)) };
+                    let dy = if rng.f64() < 0.5 { 0.0 } else { snap05(rng.range(-0.45, 0.45)) };
+                    let np = if let Some(rc) = &self.rails[fi] {
+                        if rc.axis == "x" {
+                            Pt::new((poses[fi].0.x + dx).clamp(rc.min, rc.max), rc.fixed_coord)
+                        } else {
+                            Pt::new(rc.fixed_coord, (poses[fi].0.y + dy).clamp(rc.min, rc.max))
+                        }
                     } else {
-                        Pt::new(rc.fixed_coord, (poses[fi].0.y + dy).clamp(rc.min, rc.max))
-                    }
-                } else {
-                    Pt::new(poses[fi].0.x + dx, poses[fi].0.y + dy)
+                        Pt::new(poses[fi].0.x + dx, poses[fi].0.y + dy)
+                    };
+                    (np, nr)
                 };
                 if !self.is_legal_at(&poses, fi, np, nr) {
                     continue;
                 }
                 let old = poses[fi];
                 poses[fi] = (np, nr);
-                let ns = self.eval_cost(&poses);
+                let ns = self.eval_cost_joint_scratch(&poses, &swap_state, &mut cong_grid, &mut domain_pins);
                 let dc = ns.total - cur_cost;
                 if dc <= 0.0 || rng.f64() < (-dc / temp).exp() {
                     cur_cost = ns.total;
@@ -1349,12 +2020,13 @@ impl PlacerContext {
                     if cur_cost < best_score.total {
                         best_score = cur_score.clone();
                         best_poses = poses.clone();
+                        best_swaps = swap_state.clone();
                     }
                 } else {
                     poses[fi] = old;
                 }
-            } else if roll < 0.92 {
-                // Move 4: pairwise swap of two compatible movable parts
+            } else if roll < 0.86 {
+                // Move 3: pairwise swap of two compatible movable parts
                 if nm < 2 {
                     continue;
                 }
@@ -1387,7 +2059,7 @@ impl PlacerContext {
                     poses[ib] = old_b;
                     continue;
                 }
-                let ns = self.eval_cost(&poses);
+                let ns = self.eval_cost_joint_scratch(&poses, &swap_state, &mut cong_grid, &mut domain_pins);
                 let dc = ns.total - cur_cost;
                 if dc <= 0.0 || rng.f64() < (-dc / temp).exp() {
                     cur_cost = ns.total;
@@ -1395,15 +2067,16 @@ impl PlacerContext {
                     if cur_cost < best_score.total {
                         best_score = cur_score.clone();
                         best_poses = poses.clone();
+                        best_swaps = swap_state.clone();
                     }
                 } else {
                     poses[ia] = old_a;
                     poses[ib] = old_b;
                 }
             } else {
-                // Move 5: 1-hop cluster shift or row/col snap
+                // Move 4: 1-hop cluster shift or row/col snap
                 let fi = self.movable_indices[rng.usize(nm)];
-                if rng.f64() < 0.5 {
+                if rng.f64() < 0.65 {
                     let dx = snap05(rng.range(-1.2, 1.2));
                     let dy = snap05(rng.range(-1.2, 1.2));
                     let mut grp = vec![fi];
@@ -1434,7 +2107,7 @@ impl PlacerContext {
                         }
                         continue;
                     }
-                    let ns = self.eval_cost(&poses);
+                    let ns = self.eval_cost_joint_scratch(&poses, &swap_state, &mut cong_grid, &mut domain_pins);
                     let dc = ns.total - cur_cost;
                     if dc <= 0.0 || rng.f64() < (-dc / temp).exp() {
                         cur_cost = ns.total;
@@ -1442,6 +2115,7 @@ impl PlacerContext {
                         if cur_cost < best_score.total {
                             best_score = cur_score.clone();
                             best_poses = poses.clone();
+                            best_swaps = swap_state.clone();
                         }
                     } else {
                         for (idx, p) in saved {
@@ -1463,7 +2137,7 @@ impl PlacerContext {
                         continue;
                     }
                     poses[fi].0 = np;
-                    let ns = self.eval_cost(&poses);
+                    let ns = self.eval_cost_joint_scratch(&poses, &swap_state, &mut cong_grid, &mut domain_pins);
                     let dc = ns.total - cur_cost;
                     if dc <= 0.0 || rng.f64() < (-dc / temp).exp() {
                         cur_cost = ns.total;
@@ -1471,6 +2145,7 @@ impl PlacerContext {
                         if cur_cost < best_score.total {
                             best_score = cur_score.clone();
                             best_poses = poses.clone();
+                            best_swaps = swap_state.clone();
                         }
                     } else {
                         poses[fi] = old;
@@ -1479,9 +2154,23 @@ impl PlacerContext {
             }
         }
 
-        // Final deterministic coordinate-descent + rotation polish on best_poses
-        poses = best_poses;
-        cur_score = best_score;
+        // Interleaved 2-opt deterministic pin-swap polish + coordinate-descent placement polish
+        self.polish_solution(best_poses, best_swaps)
+    }
+
+    pub fn polish_solution(
+        &self,
+        mut poses: Vec<(Pt, f64)>,
+        mut swap_state: Vec<Vec<Option<usize>>>,
+    ) -> (ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>) {
+        if !self.all_legal(&poses) {
+            let _ = self.legalize_poses(&mut poses);
+        }
+        let mut cong_grid = vec![0.0; self.cong_nx * self.cong_ny];
+        let mut domain_pins = vec![Vec::new(); self.active_nets.len()];
+        let mut cur_score =
+            self.eval_cost_joint_scratch(&poses, &swap_state, &mut cong_grid, &mut domain_pins);
+        let nd = self.domains.len();
         let nudges = [
             Pt::new(0.0, 0.0),
             Pt::new(0.10, 0.0),
@@ -1497,7 +2186,45 @@ impl PlacerContext {
             Pt::new(0.0, 0.50),
             Pt::new(0.0, -0.50),
         ];
-        for _pass in 0..2 {
+
+        for _outer in 0..2 {
+            // Exact 2-opt pin-swap polish
+            for _sw_pass in 0..4 {
+                let mut sw_improved = false;
+                for di in 0..nd {
+                    let ns_len = self.domains[di].slots.len();
+                    for a in 0..ns_len {
+                        for b in (a + 1)..ns_len {
+                            if swap_state[di][a] == swap_state[di][b] {
+                                continue;
+                            }
+                            if !self.can_place_net_on_slot(di, swap_state[di][a], b)
+                                || !self.can_place_net_on_slot(di, swap_state[di][b], a)
+                            {
+                                continue;
+                            }
+                            swap_state[di].swap(a, b);
+                            let sc = self.eval_cost_joint_scratch(
+                                &poses,
+                                &swap_state,
+                                &mut cong_grid,
+                                &mut domain_pins,
+                            );
+                            if sc.total + 1e-6 < cur_score.total {
+                                cur_score = sc;
+                                sw_improved = true;
+                            } else {
+                                swap_state[di].swap(a, b);
+                            }
+                        }
+                    }
+                }
+                if !sw_improved {
+                    break;
+                }
+            }
+
+            // Coordinate-descent + rotation polish
             let mut improved = false;
             for &fi in &self.movable_indices {
                 let mut best_local = poses[fi];
@@ -1515,7 +2242,12 @@ impl PlacerContext {
                     for &r in &self.allowed_rots[fi] {
                         if self.is_legal_at(&poses, fi, np, r) {
                             poses[fi] = (np, r);
-                            let sc = self.eval_cost(&poses);
+                            let sc = self.eval_cost_joint_scratch(
+                                &poses,
+                                &swap_state,
+                                &mut cong_grid,
+                                &mut domain_pins,
+                            );
                             if sc.total + 1e-6 < best_local_score.total {
                                 best_local = (np, r);
                                 best_local_score = sc;
@@ -1531,7 +2263,548 @@ impl PlacerContext {
                 break;
             }
         }
-        (cur_score, poses)
+        (cur_score, poses, swap_state)
+    }
+
+    pub fn can_use_gpu_placer(&self) -> bool {
+        let total_slots: usize = self.domains.iter().map(|d| d.slots.len()).sum();
+        self.fps.len() <= PT_MAX_FP
+            && self.active_nets.len() <= PT_MAX_NETS
+            && total_slots <= PT_MAX_SWAPS
+            && self.domains.iter().all(|d| d.slots.len() <= 64)
+            && self.barriers.iter().all(|b| b.exempt_net_ids.len() <= 10)
+    }
+
+    pub fn run_pt_sa_gpu(
+        &self,
+        eng: &GpuEngine,
+        n_replicas: usize,
+        total_steps: usize,
+    ) -> Result<(Vec<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)>, usize, usize), String> {
+        if !self.can_use_gpu_placer() {
+            return Err("board exceeds GPU PT-SA static limits".to_string());
+        }
+        let n_fps = self.fps.len();
+        let n_mov = self.movable_indices.len();
+        let n_rep = n_replicas.max(16);
+
+        // Precompute 0.20 mm SDF & keepout grids across board
+        let grid_res = 0.20f64;
+        let grid_x0 = -1.0f64;
+        let grid_y0 = -(self.board.width * 0.5 + 1.0);
+        let grid_w = ((self.board.length + 2.0) / grid_res).ceil() as usize + 1;
+        let grid_h = ((self.board.width + 2.0) / grid_res).ceil() as usize + 1;
+        let has_agnd = self.cfg.auto_ground_domain && !self.agnd_zones.is_empty();
+
+        let rows: Vec<(Vec<f32>, Vec<f32>, Vec<u8>)> = (0..grid_h)
+            .into_par_iter()
+            .map(|iy| {
+                let y = grid_y0 + (iy as f64 + 0.5) * grid_res;
+                let mut er = Vec::with_capacity(grid_w);
+                let mut ar = Vec::with_capacity(grid_w);
+                let mut kr = Vec::with_capacity(grid_w);
+                for ix in 0..grid_w {
+                    let x = grid_x0 + (ix as f64 + 0.5) * grid_res;
+                    let p = Pt::new(x, y);
+                    let ed = self
+                        .board
+                        .edge
+                        .iter()
+                        .map(|ep| pt_poly_signed_dist(p, ep))
+                        .fold(-100.0f64, f64::max);
+                    er.push(ed as f32);
+
+                    let ad = if has_agnd {
+                        self.agnd_zones
+                            .iter()
+                            .map(|(_, poly)| pt_poly_signed_dist(p, poly))
+                            .fold(-100.0f64, f64::max)
+                    } else {
+                        0.0
+                    };
+                    ar.push(ad as f32);
+
+                    let mut mask = 0u8;
+                    for kb in &self.keepout_bboxes {
+                        let e = kb.expanded(0.08);
+                        if x >= e.x0 && x <= e.x1 && y >= e.y0 && y <= e.y1 {
+                            mask |= 3u8;
+                        }
+                    }
+                    for area in &self.board.areas {
+                        if area.no_tracks || area.no_pour {
+                            let sbit = if area.layers[0] { 1u8 } else { 0u8 }
+                                | if area.layers[3] { 2u8 } else { 0u8 };
+                            if sbit != 0 {
+                                for poly in &area.polys {
+                                    let pbb = BBox::from_pts(poly).expanded(0.10);
+                                    if x >= pbb.x0
+                                        && x <= pbb.x1
+                                        && y >= pbb.y0
+                                        && y <= pbb.y1
+                                        && pt_poly_signed_dist(p, poly) > -0.08
+                                    {
+                                        mask |= sbit;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    kr.push(mask);
+                }
+                (er, ar, kr)
+            })
+            .collect();
+
+        let mut edge_sdf = Vec::with_capacity(grid_w * grid_h);
+        let mut agnd_sdf = Vec::with_capacity(grid_w * grid_h);
+        let mut keepout_mask = Vec::with_capacity(grid_w * grid_h);
+        for (er, ar, kr) in rows {
+            edge_sdf.extend(er);
+            agnd_sdf.extend(ar);
+            keepout_mask.extend(kr);
+        }
+
+        // Encode footprints & local pads
+        let mut compat_id_map: HashMap<&str, u32> = HashMap::new();
+        let mut gpu_fps = Vec::with_capacity(n_fps);
+        let mut fp_rots: Vec<[f64; 4]> = Vec::with_capacity(n_fps);
+        let mut gpu_pads = Vec::new();
+        for (fi, fp) in self.fps.iter().enumerate() {
+            let next_cid = compat_id_map.len() as u32;
+            let cid = *compat_id_map.entry(self.compat_group[fi].as_str()).or_insert(next_cid);
+            let pad_start = gpu_pads.len() as u32;
+            for lp in &fp.pads {
+                let net_id = self
+                    .board
+                    .net_by_name
+                    .get(&lp.net_name)
+                    .copied()
+                    .map(|id| id as i32)
+                    .unwrap_or(-1);
+                gpu_pads.push(GpuPlacerPad {
+                    lx: lp.lx as f32,
+                    ly: lp.ly as f32,
+                    radius: (0.5 * lp.w.max(lp.h)) as f32,
+                    net_id,
+                    is_npth: if lp.is_npth { 1 } else { 0 },
+                    is_fcu: if lp.layers.contains(&LAYER_F) { 1 } else { 0 },
+                    _p0: 0,
+                    _p1: 0,
+                });
+            }
+            let pad_count = gpu_pads.len() as u32 - pad_start;
+            let mut rots = [rot_mod360(fp.rot_deg); 4];
+            let mut rot_mask = 0u8;
+            for (k, &r) in self.allowed_rots[fi].iter().take(4).enumerate() {
+                rots[k] = rot_mod360(r);
+                rot_mask |= 1u8 << k;
+            }
+            if rot_mask == 0 {
+                rot_mask = 1;
+            }
+            let mut cos_r = [1.0f32; 4];
+            let mut sin_r = [0.0f32; 4];
+            for k in 0..4 {
+                let rad = rots[k].to_radians();
+                cos_r[k] = rad.cos() as f32;
+                sin_r[k] = rad.sin() as f32;
+            }
+            fp_rots.push(rots);
+
+            let (ib_x0, ib_y0, ib_x1, ib_y1, has_ib) = match self.fp_inner_body_local[fi] {
+                Some(b) => (b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32, 1u8),
+                None => (0.0, 0.0, 0.0, 0.0, 0u8),
+            };
+            let (reg_x0, reg_y0, reg_x1, reg_y1, has_rb) = match self.fp_region_box[fi] {
+                Some(rb) => (rb.x0 as f32, rb.y0 as f32, rb.x1 as f32, rb.y1 as f32, 1u8),
+                None => (
+                    self.reg_bbox.x0 as f32,
+                    self.reg_bbox.y0 as f32,
+                    self.reg_bbox.x1 as f32,
+                    self.reg_bbox.y1 as f32,
+                    0u8,
+                ),
+            };
+            let (rail_min, rail_max, rail_fixed, rail_axis) = match &self.rails[fi] {
+                Some(rc) => (
+                    rc.min as f32,
+                    rc.max as f32,
+                    rc.fixed_coord as f32,
+                    if rc.axis == "x" { 0 } else { 1 },
+                ),
+                None => (0.0, 0.0, 0.0, -1),
+            };
+            let gdom = match self.fp_ground_domain[fi] {
+                GroundDomain::Neutral => 0u8,
+                GroundDomain::NeedsAgnd => 1u8,
+                GroundDomain::NeedsGnd => 2u8,
+            };
+            gpu_fps.push(GpuPlacerFp {
+                cr_x0: fp.courtyard_local.x0 as f32,
+                cr_y0: fp.courtyard_local.y0 as f32,
+                cr_x1: fp.courtyard_local.x1 as f32,
+                cr_y1: fp.courtyard_local.y1 as f32,
+                ib_x0,
+                ib_y0,
+                ib_x1,
+                ib_y1,
+                reg_x0,
+                reg_y0,
+                reg_x1,
+                reg_y1,
+                cos_r,
+                sin_r,
+                rail_min,
+                rail_max,
+                rail_fixed,
+                rail_axis,
+                pad_start,
+                pad_count,
+                compat_id: cid,
+                side: fp.side as u8,
+                is_movable: if self.is_movable[fi] { 1 } else { 0 },
+                ground_dom: gdom,
+                allowed_rot_mask: rot_mask,
+                has_inner_body: has_ib,
+                has_region_box: has_rb,
+                _p0: 0,
+                _p1: 0,
+            });
+        }
+
+        let mov_indices: Vec<u32> = self.movable_indices.iter().map(|&i| i as u32).collect();
+        let mut mov_cluster_nb = vec![-1i32; n_mov.max(1) * 4];
+        let mut mov_cluster_cnt = vec![0u8; n_mov.max(1)];
+        for (mi, &fi) in self.movable_indices.iter().enumerate() {
+            let mut nbs = Vec::new();
+            for &ni in &self.fp_nets[fi] {
+                for p in &self.active_nets[ni].pins {
+                    if p.fp_idx != fi
+                        && self.is_movable[p.fp_idx]
+                        && self.rails[p.fp_idx].is_none()
+                        && !nbs.contains(&p.fp_idx)
+                    {
+                        nbs.push(p.fp_idx);
+                    }
+                }
+            }
+            let c = nbs.len().min(3);
+            mov_cluster_cnt[mi] = c as u8;
+            for k in 0..c {
+                mov_cluster_nb[mi * 4 + k] = nbs[k] as i32;
+            }
+        }
+
+        // Pin-swap domains
+        let mut gpu_doms = Vec::with_capacity(self.domains.len());
+        let mut gpu_smeta = Vec::new();
+        let mut gpu_smask = Vec::new();
+        let mut net_to_dom_sym: HashMap<usize, (i32, i32)> = HashMap::new();
+        for (di, dom) in self.domains.iter().enumerate() {
+            let slot_start = gpu_smeta.len() as u32;
+            for sl in &dom.slots {
+                gpu_smeta.push(GpuPlacerSwapSlot {
+                    lx: sl.lx as f32,
+                    ly: sl.ly as f32,
+                    fp_idx: sl.fp_idx as u32,
+                    is_fcu: if sl.is_fcu { 1 } else { 0 },
+                    has_inner_body: if sl.has_inner_body { 1 } else { 0 },
+                    _p0: 0,
+                    _p1: 0,
+                });
+            }
+            let net_start = gpu_smask.len() as u32;
+            for (sym, sn) in dom.swap_nets.iter().enumerate() {
+                let mut mask = 0u64;
+                for (k, &ok) in sn.allowed_slots.iter().take(64).enumerate() {
+                    if ok {
+                        mask |= 1u64 << k;
+                    }
+                }
+                gpu_smask.push(mask);
+                if let Some(an_idx) = sn.active_net_idx {
+                    net_to_dom_sym.insert(an_idx, (di as i32, sym as i32));
+                }
+            }
+            gpu_doms.push(GpuPlacerDomain {
+                slot_start,
+                slot_count: dom.slots.len() as u32,
+                net_start,
+                net_count: dom.swap_nets.len() as u32,
+            });
+        }
+        let n_swaps_total = gpu_smeta.len();
+
+        let mut gpu_nets = Vec::with_capacity(self.active_nets.len());
+        let mut gpu_spins = Vec::new();
+        for (an_idx, net) in self.active_nets.iter().enumerate() {
+            let s0 = gpu_spins.len() as u32;
+            for p in &net.pins {
+                gpu_spins.push(GpuPlacerPin {
+                    lx: p.lx as f32,
+                    ly: p.ly as f32,
+                    fp_idx: p.fp_idx as u32,
+                    is_fcu: if p.is_fcu { 1 } else { 0 },
+                    has_inner_body: if p.has_inner_body { 1 } else { 0 },
+                    _p0: 0,
+                    _p1: 0,
+                });
+            }
+            let slen = gpu_spins.len() as u32 - s0;
+            let (dom_id, swap_sym) = net_to_dom_sym.get(&an_idx).copied().unwrap_or((-1, -1));
+            gpu_nets.push(GpuPlacerNet {
+                weight: net.weight as f32,
+                net_id: net.net_id as i32,
+                static_start: s0,
+                static_len: slen,
+                dom_id,
+                swap_sym,
+                is_in2_rail: if net.is_in2_rail { 1 } else { 0 },
+                _p0: 0,
+                _p1: 0,
+                _p2: 0,
+            });
+        }
+
+        let gpu_holes: Vec<GpuPlacerHole> = self
+            .holes
+            .iter()
+            .map(|h| GpuPlacerHole {
+                ax: h.a.x as f32,
+                ay: h.a.y as f32,
+                bx: h.b.x as f32,
+                by: h.b.y as f32,
+                r: h.r as f32,
+                owner_fp: h.owner_fp.map(|i| i as i32).unwrap_or(-1),
+            })
+            .collect();
+
+        let gpu_psegs: Vec<GpuPlacerPreSeg> = self
+            .fcu_pre_segs
+            .iter()
+            .map(|s| GpuPlacerPreSeg {
+                ax: s.a.x as f32,
+                ay: s.a.y as f32,
+                bx: s.b.x as f32,
+                by: s.b.y as f32,
+                half_w: s.half_w as f32,
+                net_id: s.net_id as i32,
+            })
+            .collect();
+
+        let gpu_barriers: Vec<GpuPlacerBarrier> = self
+            .barriers
+            .iter()
+            .map(|b| {
+                let mut ex = [-1i32; 10];
+                let n_ex = b.exempt_net_ids.len().min(10);
+                for k in 0..n_ex {
+                    ex[k] = b.exempt_net_ids[k] as i32;
+                }
+                GpuPlacerBarrier {
+                    x0: b.x0 as f32,
+                    y0: b.y0 as f32,
+                    x1: b.x1 as f32,
+                    y1: b.y1 as f32,
+                    penalty: b.penalty as f32,
+                    n_exempt: n_ex as u32,
+                    exempt: ex,
+                }
+            })
+            .collect();
+
+        let mut gpu_maxd = Vec::new();
+        for mdc in &self.cfg.max_dist_constraints {
+            if let (Some(i), Some(j)) = (
+                self.fps.iter().position(|f| f.ref_name == mdc.ref_name),
+                self.fps.iter().position(|f| f.ref_name == mdc.anchor_ref),
+            ) {
+                gpu_maxd.push(GpuPlacerMaxDist {
+                    fp_a: i as u32,
+                    fp_b: j as u32,
+                    max_mm: mdc.max_mm as f32,
+                    weight: mdc.weight as f32,
+                });
+            }
+        }
+
+        // Build diverse legalized replica initializations in parallel
+        let base_swaps = self.initial_swap_state();
+        let seeds: Vec<(Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>, u64)> = (0..n_rep)
+            .into_par_iter()
+            .map(|rid| {
+                let mut rng = Rng::new(self.cfg.seed.wrapping_add((rid as u64) * 1_000_003));
+                let mut sw = base_swaps.clone();
+                if rid > 0 && !self.domains.is_empty() {
+                    let n_rand = (rid % 4) * 3 + 2;
+                    for _ in 0..n_rand {
+                        let di = rng.usize(self.domains.len());
+                        let ns = self.domains[di].slots.len();
+                        let a = rng.usize(ns);
+                        let b = rng.usize(ns);
+                        if a != b
+                            && self.can_place_net_on_slot(di, sw[di][a], b)
+                            && self.can_place_net_on_slot(di, sw[di][b], a)
+                        {
+                            sw[di].swap(a, b);
+                        }
+                    }
+                }
+                let mut ps = if rid % 2 == 0 || self.movable_indices.is_empty() {
+                    let mut p = self.initial_poses();
+                    if rid > 0 && !self.movable_indices.is_empty() {
+                        for _ in 0..12 {
+                            let fi = self.movable_indices[rng.usize(self.movable_indices.len())];
+                            let dx = snap05(rng.range(-2.0, 2.0));
+                            let dy = snap05(rng.range(-2.0, 2.0));
+                            let np = if let Some(rc) = &self.rails[fi] {
+                                if rc.axis == "x" {
+                                    Pt::new((p[fi].0.x + dx).clamp(rc.min, rc.max), rc.fixed_coord)
+                                } else {
+                                    Pt::new(rc.fixed_coord, (p[fi].0.y + dy).clamp(rc.min, rc.max))
+                                }
+                            } else {
+                                Pt::new(p[fi].0.x + dx, p[fi].0.y + dy)
+                            };
+                            let nr = self.allowed_rots[fi][rng.usize(self.allowed_rots[fi].len())];
+                            if self.is_legal_at(&p, fi, np, nr) {
+                                p[fi] = (np, nr);
+                            }
+                        }
+                    }
+                    p
+                } else {
+                    self.force_directed_seed(&mut rng, &sw)
+                };
+                if !self.all_legal(&ps) {
+                    let _ = self.legalize_poses(&mut ps);
+                }
+                (ps, sw, rng.next_u64() | 1u64)
+            })
+            .collect();
+
+        let mut init_px = vec![0.0f32; n_rep * PT_MAX_FP];
+        let mut init_py = vec![0.0f32; n_rep * PT_MAX_FP];
+        let mut init_prot = vec![0u8; n_rep * PT_MAX_FP];
+        let mut init_swaps = vec![-1i16; n_rep * PT_MAX_SWAPS];
+        let mut init_rng = Vec::with_capacity(n_rep);
+
+        for (rid, (ps, sw, rseed)) in seeds.iter().enumerate() {
+            let f0 = rid * PT_MAX_FP;
+            for (fi, &(pt, rot)) in ps.iter().enumerate() {
+                init_px[f0 + fi] = pt.x as f32;
+                init_py[f0 + fi] = pt.y as f32;
+                let r_mod = rot_mod360(rot);
+                let ri = fp_rots[fi]
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, &cand)| ((rot_mod360(cand - r_mod)).min(360.0 - rot_mod360(cand - r_mod)) * 100.0) as i32)
+                    .map(|(idx, _)| idx as u8)
+                    .unwrap_or(0);
+                init_prot[f0 + fi] = ri;
+            }
+            let s0 = rid * PT_MAX_SWAPS;
+            let mut slot_g = 0usize;
+            for dom_sw in sw {
+                for &sym_opt in dom_sw {
+                    init_swaps[s0 + slot_g] = sym_opt.map(|x| x as i16).unwrap_or(-1);
+                    slot_g += 1;
+                }
+            }
+            init_rng.push(*rseed);
+        }
+
+        let total_epochs = 20u32;
+        let steps_per_epoch = ((total_steps as u32) / total_epochs).max(250);
+        let params = GpuPlacerParams {
+            n_fps: n_fps as u32,
+            n_mov: n_mov as u32,
+            n_nets: gpu_nets.len() as u32,
+            n_static_pins: gpu_spins.len() as u32,
+            n_doms: gpu_doms.len() as u32,
+            n_swaps: n_swaps_total as u32,
+            n_holes: gpu_holes.len() as u32,
+            n_pre_segs: gpu_psegs.len() as u32,
+            n_barriers: gpu_barriers.len() as u32,
+            n_max_dist: gpu_maxd.len() as u32,
+            n_pads: gpu_pads.len() as u32,
+            n_replicas: n_rep as u32,
+            steps_per_epoch,
+            epoch_id: 0,
+            total_epochs,
+            grid_w: grid_w as u32,
+            grid_h: grid_h as u32,
+            grid_x0: grid_x0 as f32,
+            grid_y0: grid_y0 as f32,
+            grid_res: grid_res as f32,
+            courtyard_margin: self.cfg.courtyard_margin_mm as f32,
+            edge_margin: self.cfg.edge_margin_mm as f32,
+            hole_margin: self.cfg.hole_margin_mm as f32,
+            diff_clearance: self.cfg.diff_clearance_mm as f32,
+            auto_ground_domain: if self.cfg.auto_ground_domain { 1 } else { 0 },
+            has_agnd_sdf: if has_agnd { 1 } else { 0 },
+            seed_lo: self.cfg.seed as u32,
+            seed_hi: (self.cfg.seed >> 32) as u32,
+        };
+
+        let gpu_inp = GpuPlacerInput {
+            params,
+            fps: gpu_fps,
+            mov_indices,
+            mov_cluster_nb,
+            mov_cluster_cnt,
+            pads: gpu_pads,
+            nets: gpu_nets,
+            static_pins: gpu_spins,
+            doms: gpu_doms,
+            swap_slots_meta: gpu_smeta,
+            swap_allowed_masks: gpu_smask,
+            holes: gpu_holes,
+            pre_segs: gpu_psegs,
+            barriers: gpu_barriers,
+            max_dists: gpu_maxd,
+            edge_sdf,
+            agnd_sdf,
+            keepout_mask,
+            init_px,
+            init_py,
+            init_prot,
+            init_swaps,
+            init_rng,
+        };
+
+        let (mut gpu_outs, sw_acc, sw_att) = eng.run_placer_pt_sa(&gpu_inp)?;
+        gpu_outs.sort_by(|a, b| a.best_cost.total_cmp(&b.best_cost));
+
+        // Decode top 32 replicas, legalize exact CPU polygons, and Rayon polish
+        let mut decoded: Vec<(Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> = Vec::new();
+        for out in gpu_outs.iter().take(32) {
+            let mut ps = Vec::with_capacity(n_fps);
+            for fi in 0..n_fps {
+                let ri = (out.prot[fi] as usize) & 3usize;
+                ps.push((Pt::new(snap05(out.px[fi] as f64), snap05(out.py[fi] as f64)), fp_rots[fi][ri]));
+            }
+            let mut sw = Vec::with_capacity(self.domains.len());
+            let mut slot_g = 0usize;
+            for dom in &self.domains {
+                let mut dvec = Vec::with_capacity(dom.slots.len());
+                for _ in 0..dom.slots.len() {
+                    let v = out.swaps[slot_g];
+                    dvec.push(if v < 0 { None } else { Some(v as usize) });
+                    slot_g += 1;
+                }
+                sw.push(dvec);
+            }
+            decoded.push((ps, sw));
+        }
+
+        let mut polished: Vec<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> = decoded
+            .into_par_iter()
+            .map(|(ps, sw)| self.polish_solution(ps, sw))
+            .collect();
+        polished.sort_by(|a, b| a.0.total.total_cmp(&b.0.total));
+        Ok((polished, sw_acc, sw_att))
     }
 
     pub fn poses_l1_diff(&self, a: &[(Pt, f64)], b: &[(Pt, f64)]) -> f64 {
@@ -1544,6 +2817,18 @@ impl PlacerContext {
         }
         s
     }
+
+    pub fn swaps_l1_diff(&self, a: &[Vec<Option<usize>>], b: &[Vec<Option<usize>>]) -> f64 {
+        let mut s = 0.0;
+        for di in 0..a.len() {
+            for k in 0..a[di].len() {
+                if a[di][k] != b[di][k] {
+                    s += 1.0;
+                }
+            }
+        }
+        s
+    }
 }
 
 pub struct RouteEvalResult {
@@ -1552,12 +2837,25 @@ pub struct RouteEvalResult {
     pub label: String,
     pub sa_score: ScoreBreakdown,
     pub poses: Vec<(Pt, f64)>,
+    pub swap_state: Vec<Vec<Option<usize>>>,
     pub converged: bool,
     pub total_vias: usize,
+    pub total_sig_vias: usize,
     pub region_vias: usize,
     pub region_sig_vias: usize,
     pub drc_viols: usize,
     pub unconn: usize,
+}
+
+#[inline]
+fn is_signal_via(board: &BoardModel, v: &crate::model::Via) -> bool {
+    !matches!(
+        board.nets[v.net_id].role,
+        NetRole::GroundPlane | NetRole::In2SupplyRail
+    ) && !matches!(
+        board.nets[v.net_id].name.as_str(),
+        "GND" | "AGND" | "+3V3_DIG" | "+3V3_ANA" | "+5V_VBUS" | "+1V1_CORE" | "+3V0_REF"
+    )
 }
 
 fn eval_candidate_with_router(
@@ -1565,11 +2863,13 @@ fn eval_candidate_with_router(
     label: &str,
     ctx: &PlacerContext,
     poses: &[(Pt, f64)],
+    swap_state: &[Vec<Option<usize>>],
     sa_score: &ScoreBreakdown,
     plan: Option<&Path>,
     rules: Option<&drc::DruRules>,
 ) -> RouteEvalResult {
-    let board_c = apply_footprint_poses_to_board(&ctx.board, &ctx.fps, poses);
+    let pin_swaps = ctx.swap_state_to_map(swap_state);
+    let board_c = apply_footprint_poses_and_swaps_to_board(&ctx.board, &ctx.fps, poses, &pin_swaps);
     let rplan = match plan {
         Some(p) => RoutingPlan::load_file(p, &board_c).unwrap_or_else(|_| RoutingPlan::empty(board_c.nets.len())),
         None => RoutingPlan::empty(board_c.nets.len()),
@@ -1579,7 +2879,7 @@ fn eval_candidate_with_router(
     let mut limits = SolverLimits::default();
     limits.max_iters = 55;
     limits.max_stagnant = 14;
-    limits.max_secs = 45.0;
+    limits.max_secs = 48.0;
     limits.stuck_dir = None;
     limits.fail_on_stall = false;
 
@@ -1597,25 +2897,29 @@ fn eval_candidate_with_router(
     tidy::tie_dangling_fixed_stubs(&board_c, &mut segs, &arcs, &vias);
 
     let (rep, _filled) = drc::run_full_drc_with_pour(&board_c, &segs, &arcs, &vias, &power_polys, rules);
+    if !rep.violations.is_empty() || !rep.unconnected.is_empty() {
+        eprintln!(
+            "[rroute-place]   {} diagnostics: drc={} unconn={}",
+            label,
+            rep.violations.len(),
+            rep.unconnected.len()
+        );
+        for v in rep.violations.iter().take(3) {
+            eprintln!("[rroute-place]     DRC: {}", v.format_line());
+        }
+        for u in rep.unconnected.iter().take(3) {
+            eprintln!("[rroute-place]     UNCONN: {}", u.format_line());
+        }
+    }
     let x_cut = ctx.reg_bbox.x0 - 3.0;
+    let total_sig_vias = vias.iter().filter(|v| is_signal_via(&board_c, v)).count();
     let region_vias = vias
         .iter()
         .filter(|v| v.xy.x >= x_cut && v.xy.x <= ctx.reg_bbox.x1 + 2.0)
         .count();
     let region_sig_vias = vias
         .iter()
-        .filter(|v| {
-            v.xy.x >= x_cut
-                && v.xy.x <= ctx.reg_bbox.x1 + 2.0
-                && !matches!(
-                    board_c.nets[v.net_id].role,
-                    crate::model::NetRole::GroundPlane | crate::model::NetRole::In2SupplyRail
-                )
-                && !matches!(
-                    board_c.nets[v.net_id].name.as_str(),
-                    "GND" | "AGND" | "+3V3_DIG" | "+3V3_ANA" | "+5V_VBUS" | "+1V1_CORE"
-                )
-        })
+        .filter(|v| v.xy.x >= x_cut && v.xy.x <= ctx.reg_bbox.x1 + 2.0 && is_signal_via(&board_c, v))
         .count();
 
     RouteEvalResult {
@@ -1623,13 +2927,67 @@ fn eval_candidate_with_router(
         label: label.to_string(),
         sa_score: sa_score.clone(),
         poses: poses.to_vec(),
+        swap_state: swap_state.to_vec(),
         converged,
         total_vias: vias.len(),
+        total_sig_vias,
         region_vias,
         region_sig_vias,
         drc_viols: rep.violations.len(),
         unconn: rep.unconnected.len(),
     }
+}
+
+pub fn parse_corridor_barriers(plan_path: &Path, board: &BoardModel) -> Vec<BarrierRect> {
+    let mut out = Vec::new();
+    let Ok(src) = fs::read_to_string(plan_path) else {
+        return out;
+    };
+    let Ok(root) = parse_json(&src) else {
+        return out;
+    };
+    let Some(arr) = root.get("corridors").and_then(|v| v.as_arr()) else {
+        return out;
+    };
+    for c in arr {
+        let has_f = c
+            .get("preferred_layers")
+            .and_then(|v| v.as_arr())
+            .map(|ls| ls.iter().any(|x| x.as_str() == Some("F")))
+            .unwrap_or(false);
+        if !has_f {
+            continue;
+        }
+        let Some(ra) = c.get("rect_mm").and_then(|v| v.as_arr()) else {
+            continue;
+        };
+        if ra.len() < 4 {
+            continue;
+        }
+        let x0 = ra[0].as_f64().unwrap_or(0.0);
+        let y0 = ra[1].as_f64().unwrap_or(0.0);
+        let x1 = ra[2].as_f64().unwrap_or(0.0);
+        let y1 = ra[3].as_f64().unwrap_or(0.0);
+        let mut exempt = Vec::new();
+        if let Some(nets_arr) = c.get("nets").and_then(|v| v.as_arr()) {
+            for nj in nets_arr {
+                if let Some(nname) = nj.as_str() {
+                    if let Some(&nid) = board.net_by_name.get(nname) {
+                        exempt.push(nid);
+                    }
+                }
+            }
+        }
+        out.push(BarrierRect {
+            x0: x0.min(x1),
+            y0: y0.min(y1),
+            x1: x0.max(x1),
+            y1: y0.max(y1),
+            penalty: 14.0,
+            exempt_net_ids: exempt,
+        });
+    }
+    out
 }
 
 pub fn run_place_cli(args: &[String]) {
@@ -1693,57 +3051,106 @@ pub fn run_place_cli(args: &[String]) {
         extra_arcs.extend_from_slice(a);
     }
 
-    let ctx = PlacerContext::new(board, fps, cfg, &extra_segs, &extra_arcs);
+    let corridor_barriers = plan_path
+        .as_deref()
+        .map(|p| parse_corridor_barriers(p, &board))
+        .unwrap_or_default();
+    let ctx = PlacerContext::new(board, fps, cfg, &extra_segs, &extra_arcs)
+        .with_corridor_barriers(corridor_barriers);
     let base_poses = ctx.initial_poses();
-    let base_score = ctx.eval_cost(&base_poses);
+    let base_swaps = ctx.initial_swap_state();
+    let base_score = ctx.eval_cost_joint(&base_poses, &base_swaps);
+    let swappable_pins: usize = ctx.domains.iter().map(|d| d.slots.len()).sum();
+    let illegal_refs: Vec<String> = ctx
+        .movable_indices
+        .iter()
+        .filter(|&&fi| !ctx.is_legal_at(&base_poses, fi, base_poses[fi].0, base_poses[fi].1))
+        .map(|&fi| ctx.fps[fi].ref_name.clone())
+        .collect();
     eprintln!(
-        "[rroute-place] {} total footprints, {} movable ({} active non-plane nets, {} F.Cu pre-seg obstacles)",
+        "[rroute-place] {} total footprints, {} movable, {} swap domains ({} pins), {} active nets, {} F.Cu pre-seg obstacles",
         ctx.fps.len(),
         ctx.movable_indices.len(),
+        ctx.domains.len(),
+        swappable_pins,
         ctx.active_nets.len(),
         ctx.fcu_pre_segs.len()
     );
     eprintln!(
-        "[rroute-place] baseline: total={:.2} mst={:.2}mm cross={} (fixed={}) orient={} cong={:.2} maxd={:.2} legal={}",
+        "[rroute-place] baseline: total={:.2} mst={:.2}mm cross={} (fixed={}, barrier={}) orient={} cong={:.2} maxd={:.2} legal={} (illegal={:?})",
         base_score.total,
         base_score.mst_mm,
         base_score.crossings,
         base_score.fixed_crossings,
+        base_score.barrier_crossings,
         base_score.orient_hits,
         base_score.congestion,
         base_score.max_dist_pen,
-        ctx.all_legal(&base_poses)
+        illegal_refs.is_empty(),
+        illegal_refs
     );
 
     let t_sa = Instant::now();
-    let mut chains: Vec<(ScoreBreakdown, Vec<(Pt, f64)>)> = (0..ctx.cfg.num_starts)
-        .into_par_iter()
-        .map(|s| ctx.run_sa_chain(s))
-        .collect();
-    chains.sort_by(|a, b| a.0.total.total_cmp(&b.0.total));
+    let mut used_gpu = false;
+    let mut pt_swaps = (0usize, 0usize);
+    let mut chains: Vec<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> =
+        if ctx.can_use_gpu_placer() {
+            if let Some(eng) = crate::gpu::global() {
+                let n_rep = ctx.cfg.num_starts.max(32);
+                match ctx.run_pt_sa_gpu(&eng, n_rep, ctx.cfg.sa_steps) {
+                    Ok((res, sa_acc, sa_att)) => {
+                        used_gpu = true;
+                        pt_swaps = (sa_acc, sa_att);
+                        res
+                    }
+                    Err(e) => {
+                        eprintln!("[rroute-place] GPU PT-SA fallback to CPU ({e})");
+                        Vec::new()
+                    }
+                }
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+    if !used_gpu {
+        chains = (0..ctx.cfg.num_starts)
+            .into_par_iter()
+            .map(|s| ctx.run_sa_chain(s))
+            .collect();
+        chains.sort_by(|a, b| a.0.total.total_cmp(&b.0.total));
+    }
     eprintln!(
-        "[rroute-place] Stage 2 ({} parallel SA starts x {} steps) in {:.2}s; best SA: total={:.2} mst={:.2}mm cross={} (fixed={}) orient={}",
-        ctx.cfg.num_starts,
+        "[rroute-place] Stage 2 ({} {} starts x {} steps{}) in {:.2}s; best SA: total={:.2} mst={:.2}mm cross={} (fixed={}, barrier={}) orient={}",
+        ctx.cfg.num_starts.max(if used_gpu { 32 } else { 1 }),
+        if used_gpu { "GPU PT-SA" } else { "CPU parallel SA" },
         ctx.cfg.sa_steps,
+        if used_gpu {
+            format!(", PT exchanges {}/{}", pt_swaps.0, pt_swaps.1)
+        } else {
+            String::new()
+        },
         t_sa.elapsed().as_secs_f64(),
         chains[0].0.total,
         chains[0].0.mst_mm,
         chains[0].0.crossings,
         chains[0].0.fixed_crossings,
+        chains[0].0.barrier_crossings,
         chains[0].0.orient_hits,
     );
 
     // Pick diverse top-K SA candidates for Stage 3 router-in-the-loop verification
-    let mut diverse: Vec<(ScoreBreakdown, Vec<(Pt, f64)>)> = Vec::new();
-    for (sc, ps) in chains {
+    let mut diverse: Vec<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> = Vec::new();
+    for (sc, ps, sw) in chains {
         if !ctx.all_legal(&ps) {
             continue;
         }
-        let dup = diverse
-            .iter()
-            .any(|(_, ops)| ctx.poses_l1_diff(&ps, ops) < 2.0);
+        let dup = diverse.iter().any(|(_, ops, osw)| {
+            ctx.poses_l1_diff(&ps, ops) + ctx.swaps_l1_diff(&sw, osw) * 1.5 < 2.5
+        });
         if !dup {
-            diverse.push((sc, ps));
+            diverse.push((sc, ps, sw));
             if diverse.len() >= ctx.cfg.route_top_k.max(1) {
                 break;
             }
@@ -1754,23 +3161,25 @@ pub fn run_place_cli(args: &[String]) {
         .as_deref()
         .and_then(|p| drc::DruRules::from_file(p).ok());
 
-    let (best_poses, best_label, best_eval_summary) = if ctx.cfg.route_top_k > 0 {
+    let (best_poses, best_swaps, best_label, best_eval_summary) = if ctx.cfg.route_top_k > 0 {
         let mut results = Vec::new();
         results.push(eval_candidate_with_router(
             0,
             "baseline",
             &ctx,
             &base_poses,
+            &base_swaps,
             &base_score,
             plan_path.as_deref(),
             rules.as_ref(),
         ));
-        for (idx, (sc, ps)) in diverse.iter().enumerate() {
+        for (idx, (sc, ps, sw)) in diverse.iter().enumerate() {
             results.push(eval_candidate_with_router(
                 idx + 1,
                 &format!("sa_cand_{}", idx + 1),
                 &ctx,
                 ps,
+                sw,
                 sc,
                 plan_path.as_deref(),
                 rules.as_ref(),
@@ -1779,7 +3188,7 @@ pub fn run_place_cli(args: &[String]) {
         eprintln!("[rroute-place] Stage 3 router-in-the-loop ranking:");
         for r in &results {
             eprintln!(
-                "  {:10} sa={:6.2} mst={:6.2}mm cross={:2} orient={:2} | conv={} total_vias={:3} region_vias={:2} sig_vias={:2} drc={} unconn={}",
+                "  {:10} sa={:6.2} mst={:6.2}mm cross={:2} orient={:2} | conv={} total_vias={:3} sig_vias={:3} reg_vias={:2} reg_sig={:2} drc={} unconn={}",
                 r.label,
                 r.sa_score.total,
                 r.sa_score.mst_mm,
@@ -1787,6 +3196,7 @@ pub fn run_place_cli(args: &[String]) {
                 r.sa_score.orient_hits,
                 r.converged,
                 r.total_vias,
+                r.total_sig_vias,
                 r.region_vias,
                 r.region_sig_vias,
                 r.drc_viols,
@@ -1801,27 +3211,28 @@ pub fn run_place_cli(args: &[String]) {
                 b_clean
                     .cmp(&a_clean)
                     .then_with(|| (a.drc_viols + a.unconn).cmp(&(b.drc_viols + b.unconn)))
-                    .then_with(|| a.region_sig_vias.cmp(&b.region_sig_vias))
-                    .then_with(|| a.region_vias.cmp(&b.region_vias))
+                    .then_with(|| a.total_sig_vias.cmp(&b.total_sig_vias))
                     .then_with(|| a.total_vias.cmp(&b.total_vias))
+                    .then_with(|| a.region_sig_vias.cmp(&b.region_sig_vias))
                     .then_with(|| a.sa_score.total.total_cmp(&b.sa_score.total))
             })
             .expect("at least baseline candidate");
         let summary = format!(
-            "winner={} region_sig_vias={} region_vias={} total_vias={} mst_mm={:.2} cross={} orient={} drc={} unconn={}",
+            "winner={} total_sig_vias={} total_vias={} region_sig_vias={} region_vias={} mst_mm={:.2} cross={} orient={} drc={} unconn={}",
             best.label,
+            best.total_sig_vias,
+            best.total_vias,
             best.region_sig_vias,
             best.region_vias,
-            best.total_vias,
             best.sa_score.mst_mm,
             best.sa_score.crossings + best.sa_score.fixed_crossings,
             best.sa_score.orient_hits,
             best.drc_viols,
             best.unconn
         );
-        (best.poses.clone(), best.label.clone(), summary)
+        (best.poses.clone(), best.swap_state.clone(), best.label.clone(), summary)
     } else {
-        let (sc, ps) = diverse.into_iter().next().unwrap_or((base_score, base_poses));
+        let (sc, ps, sw) = diverse.into_iter().next().unwrap_or((base_score, base_poses, base_swaps.clone()));
         let summary = format!(
             "winner=sa_only mst_mm={:.2} cross={} orient={} total={:.2}",
             sc.mst_mm,
@@ -1829,7 +3240,7 @@ pub fn run_place_cli(args: &[String]) {
             sc.orient_hits,
             sc.total
         );
-        (ps, "sa_only".to_string(), summary)
+        (ps, sw, "sa_only".to_string(), summary)
     };
 
     eprintln!(
@@ -1859,6 +3270,24 @@ pub fn run_place_cli(args: &[String]) {
             ));
         }
         s.push_str(&lines.join(",\n"));
+        s.push_str("\n  },\n  \"pin_swaps\": {\n");
+        let mut dom_blocks = Vec::new();
+        for (di, dom) in ctx.domains.iter().enumerate() {
+            let mut pin_lines = Vec::new();
+            for (slot_idx, slot) in dom.slots.iter().enumerate() {
+                let net_name = match best_swaps[di][slot_idx] {
+                    Some(sym) => dom.swap_nets[sym].name.as_str(),
+                    None => "NC",
+                };
+                pin_lines.push(format!("      \"{}\": \"{}\"", slot.pad_num, net_name));
+            }
+            dom_blocks.push(format!(
+                "    \"{}\": {{\n{}\n    }}",
+                dom.ref_name,
+                pin_lines.join(",\n")
+            ));
+        }
+        s.push_str(&dom_blocks.join(",\n"));
         s.push_str("\n  },\n");
         s.push_str(&format!(
             "  \"summary\": \"{}\"\n}}\n",
@@ -1906,81 +3335,30 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_placer_untangles_crossed_synthetic_layout() {
-        // Synthetic 30x20 mm board with 2 fixed anchors on West (x=4) and 2 fixed anchors on East (x=26),
-        // and 2 movable 2-pin resistors initially placed crossed + backwards at x=15.
-        let mut nets = Vec::new();
-        let mut net_by_name = HashMap::new();
-        for (idx, name) in ["SIG_TOP_A", "SIG_TOP_B", "SIG_BOT_A", "SIG_BOT_B"].iter().enumerate() {
-            let nc = infer_netclass(name).to_string();
-            let (role, ow, i2w) = classify_net(name, &nc);
-            net_by_name.insert(name.to_string(), idx);
-            nets.push(NetInfo {
-                id: idx,
-                name: name.to_string(),
-                netclass: nc,
-                role,
-                is_analog: false,
-                is_hv: false,
-                is_nose_ok: true,
-                is_supply_plane: false,
-                outer_width: ow,
-                in2_width: i2w,
-                pad_ids: Vec::new(),
-            });
+    fn make_synth_net(id: usize, name: &str) -> NetInfo {
+        let nc = infer_netclass(name).to_string();
+        let (role, ow, i2w) = classify_net(name, &nc);
+        NetInfo {
+            id,
+            name: name.to_string(),
+            netclass: nc,
+            role,
+            is_analog: false,
+            is_hv: false,
+            is_nose_ok: true,
+            is_supply_plane: false,
+            outer_width: ow,
+            in2_width: i2w,
+            pad_ids: Vec::new(),
         }
+    }
 
-        let make_pad = |num: &str, lx: f64, ly: f64, pos: Pt, net: &str| LocalPad {
-            pad_num: num.to_string(),
-            lx,
-            ly,
-            orig_center: Pt::new(pos.x + lx, pos.y + ly),
-            w: 0.5,
-            h: 0.6,
-            pad_rot_local: 0.0,
-            shape: "rect".to_string(),
-            rratio: 0.0,
-            layers: vec![0],
-            is_pth: false,
-            is_npth: false,
-            drill_dims: None,
-            drill_offset: (0.0, 0.0),
-            net_name: net.to_string(),
-        };
-        let fp_anchor = |ref_name: &str, x: f64, y: f64, net: &str| FootprintInfo {
-            ref_name: ref_name.to_string(),
-            fp_id: "Anchor".to_string(),
-            pos: Pt::new(x, y),
-            rot_deg: 0.0,
-            side: 0,
-            courtyard_local: BBox { x0: -0.6, y0: -0.6, x1: 0.6, y1: 0.6 },
-            pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
-        };
-        let fp_res = |ref_name: &str, x: f64, y: f64, net_l: &str, net_r: &str| FootprintInfo {
-            ref_name: ref_name.to_string(),
-            fp_id: "R_0402".to_string(),
-            pos: Pt::new(x, y),
-            rot_deg: 180.0, // deliberately backwards initially!
-            side: 0,
-            courtyard_local: BBox { x0: -0.95, y0: -0.48, x1: 0.95, y1: 0.48 },
-            pads: vec![
-                make_pad("1", -0.5, 0.0, Pt::new(x, y), net_l),
-                make_pad("2", 0.5, 0.0, Pt::new(x, y), net_r),
-            ],
-        };
-
-        // Top wires belong on y=-4, Bot wires on y=+4, but R_TOP starts at y=+4 backwards and R_BOT at y=-4 backwards
-        let fps = vec![
-            fp_anchor("A_NW", 4.0, -4.0, "SIG_TOP_A"),
-            fp_anchor("A_NE", 26.0, -4.0, "SIG_TOP_B"),
-            fp_anchor("A_SW", 4.0, 4.0, "SIG_BOT_A"),
-            fp_anchor("A_SE", 26.0, 4.0, "SIG_BOT_B"),
-            fp_res("R_TOP", 15.0, 4.0, "SIG_TOP_A", "SIG_TOP_B"),
-            fp_res("R_BOT", 15.0, -4.0, "SIG_BOT_A", "SIG_BOT_B"),
-        ];
-
-        let board = BoardModel {
+    fn make_synth_board(nets: Vec<NetInfo>) -> BoardModel {
+        let mut net_by_name = HashMap::new();
+        for (i, n) in nets.iter().enumerate() {
+            net_by_name.insert(n.name.clone(), i);
+        }
+        BoardModel {
             length: 30.0,
             width: 20.0,
             ux: 0.0,
@@ -2014,8 +3392,66 @@ mod tests {
                 SpatialGrid::new(1.0),
                 SpatialGrid::new(1.0),
             ],
+        }
+    }
+
+    #[test]
+    fn test_placer_untangles_crossed_synthetic_layout() {
+        let nets = ["SIG_TOP_A", "SIG_TOP_B", "SIG_BOT_A", "SIG_BOT_B"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| make_synth_net(i, n))
+            .collect();
+
+        let make_pad = |num: &str, lx: f64, ly: f64, pos: Pt, net: &str| LocalPad {
+            pad_num: num.to_string(),
+            lx,
+            ly,
+            orig_center: Pt::new(pos.x + lx, pos.y + ly),
+            w: 0.5,
+            h: 0.6,
+            pad_rot_local: 0.0,
+            shape: "rect".to_string(),
+            rratio: 0.0,
+            layers: vec![0],
+            is_pth: false,
+            is_npth: false,
+            drill_dims: None,
+            drill_offset: (0.0, 0.0),
+            net_name: net.to_string(),
+        };
+        let fp_anchor = |ref_name: &str, x: f64, y: f64, net: &str| FootprintInfo {
+            ref_name: ref_name.to_string(),
+            fp_id: "Anchor".to_string(),
+            pos: Pt::new(x, y),
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.6, y0: -0.6, x1: 0.6, y1: 0.6 },
+            pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
+        };
+        let fp_res = |ref_name: &str, x: f64, y: f64, net_l: &str, net_r: &str| FootprintInfo {
+            ref_name: ref_name.to_string(),
+            fp_id: "R_0402".to_string(),
+            pos: Pt::new(x, y),
+            rot_deg: 180.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.95, y0: -0.48, x1: 0.95, y1: 0.48 },
+            pads: vec![
+                make_pad("1", -0.5, 0.0, Pt::new(x, y), net_l),
+                make_pad("2", 0.5, 0.0, Pt::new(x, y), net_r),
+            ],
         };
 
+        let fps = vec![
+            fp_anchor("A_NW", 4.0, -4.0, "SIG_TOP_A"),
+            fp_anchor("A_NE", 26.0, -4.0, "SIG_TOP_B"),
+            fp_anchor("A_SW", 4.0, 4.0, "SIG_BOT_A"),
+            fp_anchor("A_SE", 26.0, 4.0, "SIG_BOT_B"),
+            fp_res("R_TOP", 15.0, 4.0, "SIG_TOP_A", "SIG_TOP_B"),
+            fp_res("R_BOT", 15.0, -4.0, "SIG_BOT_A", "SIG_BOT_B"),
+        ];
+
+        let board = make_synth_board(nets);
         let mut cfg = PlaceConfig::default();
         cfg.movable_refs = vec!["R_TOP".into(), "R_BOT".into()];
         cfg.locked_refs = vec!["A_NW".into(), "A_NE".into(), "A_SW".into(), "A_SE".into()];
@@ -2027,18 +3463,266 @@ mod tests {
         let base_sc = ctx.eval_cost(&ctx.initial_poses());
         assert!(base_sc.crossings > 0, "expected initial layout to have crossings");
 
-        let mut best = None;
+        let mut best: Option<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> = None;
         for s in 0..ctx.cfg.num_starts {
             let res = ctx.run_sa_chain(s);
-            if best.as_ref().map(|b: &(ScoreBreakdown, Vec<(Pt, f64)>)| res.0.total < b.0.total).unwrap_or(true) {
+            if best.as_ref().map(|b| res.0.total < b.0.total).unwrap_or(true) {
                 best = Some(res);
             }
         }
-        let (sc, ps) = best.unwrap();
+        let (sc, ps, _sw) = best.unwrap();
         assert_eq!(sc.crossings, 0, "expected 0 crossings after placement");
         assert_eq!(sc.orient_hits, 0, "expected 0 backwards orientations after placement");
         assert!(ctx.all_legal(&ps), "expected legal non-overlapping placement");
         assert!(ps[4].0.y < 0.0, "expected R_TOP moved to top half, got y={}", ps[4].0.y);
         assert!(ps[5].0.y > 0.0, "expected R_BOT moved to bottom half, got y={}", ps[5].0.y);
+    }
+
+    #[test]
+    fn test_placer_joint_pin_swap_and_placement() {
+        let nets = [
+            "S0", "S1", "S2", "S3",
+            "T0", "T1", "T2", "T3",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, n)| make_synth_net(i, n))
+        .collect();
+
+        let make_pad = |num: &str, lx: f64, ly: f64, pos: Pt, net: &str| LocalPad {
+            pad_num: num.to_string(),
+            lx,
+            ly,
+            orig_center: Pt::new(pos.x + lx, pos.y + ly),
+            w: 0.5,
+            h: 0.6,
+            pad_rot_local: 0.0,
+            shape: "rect".to_string(),
+            rratio: 0.0,
+            layers: vec![0],
+            is_pth: false,
+            is_npth: false,
+            drill_dims: None,
+            drill_offset: (0.0, 0.0),
+            net_name: net.to_string(),
+        };
+        let ic_pos = Pt::new(6.0, 0.0);
+        let fp_ic = FootprintInfo {
+            ref_name: "U_LOCKED".to_string(),
+            fp_id: "IC_4P".to_string(),
+            pos: ic_pos,
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -1.5, y0: -5.0, x1: 1.5, y1: 5.0 },
+            pads: vec![
+                make_pad("1", 1.0, -4.5, ic_pos, "S3"),
+                make_pad("2", 1.0, -1.5, ic_pos, "S2"),
+                make_pad("3", 1.0, 1.5, ic_pos, "S1"),
+                make_pad("4", 1.0, 4.5, ic_pos, "S0"),
+            ],
+        };
+        let fp_anchor = |ref_name: &str, x: f64, y: f64, net: &str| FootprintInfo {
+            ref_name: ref_name.to_string(),
+            fp_id: "Anchor".to_string(),
+            pos: Pt::new(x, y),
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.5, y0: -0.5, x1: 0.5, y1: 0.5 },
+            pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
+        };
+        let fp_res = |ref_name: &str, x: f64, y: f64, net_l: &str, net_r: &str| FootprintInfo {
+            ref_name: ref_name.to_string(),
+            fp_id: "R_0402".to_string(),
+            pos: Pt::new(x, y),
+            rot_deg: 180.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.95, y0: -0.48, x1: 0.95, y1: 0.48 },
+            pads: vec![
+                make_pad("1", -0.5, 0.0, Pt::new(x, y), net_l),
+                make_pad("2", 0.5, 0.0, Pt::new(x, y), net_r),
+            ],
+        };
+
+        let fps = vec![
+            fp_ic,
+            fp_anchor("E0", 25.0, -4.5, "T0"),
+            fp_anchor("E1", 25.0, -1.5, "T1"),
+            fp_anchor("E2", 25.0, 1.5, "T2"),
+            fp_anchor("E3", 25.0, 4.5, "T3"),
+            fp_res("R0", 15.0, 4.5, "S0", "T0"),
+            fp_res("R1", 15.0, 1.5, "S1", "T1"),
+            fp_res("R2", 15.0, -1.5, "S2", "T2"),
+            fp_res("R3", 15.0, -4.5, "S3", "T3"),
+        ];
+
+        let board = make_synth_board(nets);
+        let mut cfg = PlaceConfig::default();
+        cfg.movable_refs = vec!["R0".into(), "R1".into(), "R2".into(), "R3".into()];
+        cfg.locked_refs = vec!["U_LOCKED".into(), "E0".into(), "E1".into(), "E2".into(), "E3".into()];
+        cfg.pin_swap_domains = vec![PinSwapDomain {
+            name: "u_swap".into(),
+            ref_name: "U_LOCKED".into(),
+            pins: vec!["1".into(), "2".into(), "3".into(), "4".into()],
+            net_subsets: Vec::new(),
+        }];
+        cfg.num_starts = 6;
+        cfg.sa_steps = 8000;
+        cfg.route_top_k = 0;
+
+        let ctx = PlacerContext::new(board, fps, cfg, &[], &[]);
+        let base_sc = ctx.eval_cost(&ctx.initial_poses());
+        assert!(base_sc.crossings >= 4, "expected heavily crossed baseline");
+
+        let mut best: Option<(ScoreBreakdown, Vec<(Pt, f64)>, Vec<Vec<Option<usize>>>)> = None;
+        for s in 0..ctx.cfg.num_starts {
+            let res = ctx.run_sa_chain(s);
+            if best.as_ref().map(|b| res.0.total < b.0.total).unwrap_or(true) {
+                best = Some(res);
+            }
+        }
+        let (sc, ps, sw) = best.unwrap();
+        assert_eq!(sc.crossings, 0, "expected 0 crossings with joint pin-swap + placement");
+        assert_eq!(sc.orient_hits, 0, "expected 0 backwards orientations");
+        assert!(ctx.all_legal(&ps));
+        let swap_map = ctx.swap_state_to_map(&sw);
+        assert_eq!(swap_map[&("U_LOCKED".into(), "1".into())], "S0");
+        assert_eq!(swap_map[&("U_LOCKED".into(), "2".into())], "S1");
+        assert_eq!(swap_map[&("U_LOCKED".into(), "3".into())], "S2");
+        assert_eq!(swap_map[&("U_LOCKED".into(), "4".into())], "S3");
+    }
+
+    #[test]
+    fn test_placer_agnd_domain_legality() {
+        let pcb = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../probepen_ai.kicad_pcb"));
+        if !pcb.is_file() {
+            return;
+        }
+        let bm = BoardModel::load_auto(pcb).expect("load board");
+        let fps = parse_footprints_from_kicad_pcb(pcb).expect("parse footprints");
+        let mut cfg = PlaceConfig::default();
+        cfg.movable_refs = vec!["U7".into(), "U8".into(), "C38".into(), "U9".into(), "C2".into()];
+        cfg.courtyard_margin_mm = 0.0;
+        cfg.auto_ground_domain = true;
+        let ctx = PlacerContext::new(bm, fps, cfg, &[], &[]);
+        let poses = ctx.initial_poses();
+
+        let idx_of = |r: &str| ctx.fps.iter().position(|f| f.ref_name == r).unwrap();
+        let u7 = idx_of("U7");
+        let c38 = idx_of("C38");
+        let u9 = idx_of("U9");
+        let c2 = idx_of("C2");
+
+        // Baseline positions are legal inside their own ground domains
+        assert!(ctx.is_legal_at(&poses, u7, poses[u7].0, poses[u7].1));
+        assert!(ctx.is_legal_at(&poses, c38, poses[c38].0, poses[c38].1));
+        assert!(ctx.is_legal_at(&poses, u9, poses[u9].0, poses[u9].1));
+        assert!(ctx.is_legal_at(&poses, c2, poses[c2].0, poses[c2].1));
+
+        // AGND parts rejected in digital GND region (x=105, y=0)
+        assert!(!ctx.is_legal_at(&poses, u7, Pt::new(105.0, 0.0), 0.0));
+        assert!(!ctx.is_legal_at(&poses, c38, Pt::new(105.0, 0.0), 0.0));
+
+        // GND parts rejected inside AGND island (x=45, y=0)
+        assert!(!ctx.is_legal_at(&poses, u9, Pt::new(45.0, 0.0), 0.0));
+        assert!(!ctx.is_legal_at(&poses, c2, Pt::new(45.0, 0.0), 0.0));
+    }
+
+    #[test]
+    fn test_gpu_placer_untangles_joint_problem() {
+        let Some(eng) = crate::gpu::global() else {
+            return;
+        };
+        let nets = ["S0", "S1", "S2", "S3", "T0", "T1", "T2", "T3"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| make_synth_net(i, n))
+            .collect();
+        let make_pad = |num: &str, lx: f64, ly: f64, pos: Pt, net: &str| LocalPad {
+            pad_num: num.to_string(),
+            lx,
+            ly,
+            orig_center: Pt::new(pos.x + lx, pos.y + ly),
+            w: 0.5,
+            h: 0.6,
+            pad_rot_local: 0.0,
+            shape: "rect".to_string(),
+            rratio: 0.0,
+            layers: vec![0],
+            is_pth: false,
+            is_npth: false,
+            drill_dims: None,
+            drill_offset: (0.0, 0.0),
+            net_name: net.to_string(),
+        };
+        let ic_pos = Pt::new(6.0, 0.0);
+        let fp_ic = FootprintInfo {
+            ref_name: "U_LOCKED".to_string(),
+            fp_id: "IC_4P".to_string(),
+            pos: ic_pos,
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -1.5, y0: -5.0, x1: 1.5, y1: 5.0 },
+            pads: vec![
+                make_pad("1", 1.0, -4.5, ic_pos, "S3"),
+                make_pad("2", 1.0, -1.5, ic_pos, "S2"),
+                make_pad("3", 1.0, 1.5, ic_pos, "S1"),
+                make_pad("4", 1.0, 4.5, ic_pos, "S0"),
+            ],
+        };
+        let fp_anchor = |ref_name: &str, x: f64, y: f64, net: &str| FootprintInfo {
+            ref_name: ref_name.to_string(),
+            fp_id: "Anchor".to_string(),
+            pos: Pt::new(x, y),
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.5, y0: -0.5, x1: 0.5, y1: 0.5 },
+            pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
+        };
+        let fp_res = |ref_name: &str, x: f64, y: f64, net_l: &str, net_r: &str| FootprintInfo {
+            ref_name: ref_name.to_string(),
+            fp_id: "R_0402".to_string(),
+            pos: Pt::new(x, y),
+            rot_deg: 180.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.95, y0: -0.48, x1: 0.95, y1: 0.48 },
+            pads: vec![
+                make_pad("1", -0.5, 0.0, Pt::new(x, y), net_l),
+                make_pad("2", 0.5, 0.0, Pt::new(x, y), net_r),
+            ],
+        };
+        let fps = vec![
+            fp_ic,
+            fp_anchor("E0", 25.0, -4.5, "T0"),
+            fp_anchor("E1", 25.0, -1.5, "T1"),
+            fp_anchor("E2", 25.0, 1.5, "T2"),
+            fp_anchor("E3", 25.0, 4.5, "T3"),
+            fp_res("R0", 15.0, 4.5, "S0", "T0"),
+            fp_res("R1", 15.0, 1.5, "S1", "T1"),
+            fp_res("R2", 15.0, -1.5, "S2", "T2"),
+            fp_res("R3", 15.0, -4.5, "S3", "T3"),
+        ];
+        let board = make_synth_board(nets);
+        let mut cfg = PlaceConfig::default();
+        cfg.movable_refs = vec!["R0".into(), "R1".into(), "R2".into(), "R3".into()];
+        cfg.locked_refs = vec!["U_LOCKED".into(), "E0".into(), "E1".into(), "E2".into(), "E3".into()];
+        cfg.pin_swap_domains = vec![PinSwapDomain {
+            name: "u_swap".into(),
+            ref_name: "U_LOCKED".into(),
+            pins: vec!["1".into(), "2".into(), "3".into(), "4".into()],
+            net_subsets: Vec::new(),
+        }];
+        cfg.route_top_k = 0;
+
+        let ctx = PlacerContext::new(board, fps, cfg, &[], &[]);
+        let (res, _acc, _att) = ctx.run_pt_sa_gpu(&eng, 64, 15_000).expect("gpu pt-sa");
+        let (sc, ps, sw) = &res[0];
+        assert_eq!(sc.crossings, 0, "expected 0 crossings after GPU PT-SA");
+        assert_eq!(sc.orient_hits, 0, "expected 0 orient hits after GPU PT-SA");
+        assert!(ctx.all_legal(ps), "expected all legal after GPU PT-SA");
+        let swap_map = ctx.swap_state_to_map(sw);
+        assert_eq!(swap_map[&("U_LOCKED".into(), "1".into())], "S0");
+        assert_eq!(swap_map[&("U_LOCKED".into(), "2".into())], "S1");
+        assert_eq!(swap_map[&("U_LOCKED".into(), "3".into())], "S2");
+        assert_eq!(swap_map[&("U_LOCKED".into(), "4".into())], "S3");
     }
 }

@@ -1480,10 +1480,21 @@ pub fn parse_footprints_from_kicad_pcb(path: &Path) -> Result<Vec<FootprintInfo>
 }
 
 /// Produce a modified `BoardModel` with updated footprint poses `(pos, rot_deg)` for every entry in `fps`.
+#[allow(dead_code)]
 pub fn apply_footprint_poses_to_board(
     base: &BoardModel,
     fps: &[FootprintInfo],
     poses: &[(Pt, f64)],
+) -> BoardModel {
+    apply_footprint_poses_and_swaps_to_board(base, fps, poses, &HashMap::new())
+}
+
+/// Produce a modified `BoardModel` with updated footprint poses `(pos, rot_deg)` and `(ref, pad_num) -> net_name` pin swaps.
+pub fn apply_footprint_poses_and_swaps_to_board(
+    base: &BoardModel,
+    fps: &[FootprintInfo],
+    poses: &[(Pt, f64)],
+    pin_swaps: &HashMap<(String, String), String>,
 ) -> BoardModel {
     let mut out = base.clone();
     let mut used_pad = vec![false; out.pads.len()];
@@ -1491,21 +1502,31 @@ pub fn apply_footprint_poses_to_board(
 
     for (fi, fp) in fps.iter().enumerate() {
         let (new_pos, new_rot) = poses[fi];
-        if dist(new_pos, fp.pos) < 1e-6 && (new_rot - fp.rot_deg).abs() < 1e-6 {
-            continue;
-        }
+        let pose_changed = dist(new_pos, fp.pos) >= 1e-6 || (new_rot - fp.rot_deg).abs() >= 1e-6;
         let rad = new_rot.to_radians();
         let cos_r = rad.cos();
         let sin_r = rad.sin();
         for lp in &fp.pads {
-            let wx = round4(new_pos.x + lp.lx * cos_r + lp.ly * sin_r);
-            let wy = round4(new_pos.y - lp.lx * sin_r + lp.ly * cos_r);
-            let new_c = Pt::new(wx, wy);
-            let prot_new = new_rot + lp.pad_rot_local;
+            let swap_net = pin_swaps.get(&(fp.ref_name.clone(), lp.pad_num.clone()));
+            if !pose_changed && swap_net.is_none() {
+                continue;
+            }
+            let (wx, wy, new_c, prot_new) = if pose_changed {
+                let wx = round4(new_pos.x + lp.lx * cos_r + lp.ly * sin_r);
+                let wy = round4(new_pos.y - lp.lx * sin_r + lp.ly * cos_r);
+                (wx, wy, Pt::new(wx, wy), new_rot + lp.pad_rot_local)
+            } else {
+                (lp.orig_center.x, lp.orig_center.y, lp.orig_center, fp.rot_deg + lp.pad_rot_local)
+            };
 
             if !lp.is_npth {
-                let poly_new = build_pad_poly(wx, wy, lp.w, lp.h, prot_new, &lp.shape, lp.rratio);
-                let bb_new = BBox::from_pts(&poly_new);
+                let (poly_new, bb_new) = if pose_changed {
+                    let poly = build_pad_poly(wx, wy, lp.w, lp.h, prot_new, &lp.shape, lp.rratio);
+                    let bb = BBox::from_pts(&poly);
+                    (Some(poly), Some(bb))
+                } else {
+                    (None, None)
+                };
                 for &lay in &lp.layers {
                     if let Some((pid, pad)) = out.pads.iter_mut().enumerate().find(|(pid, p)| {
                         !used_pad[*pid]
@@ -1515,41 +1536,66 @@ pub fn apply_footprint_poses_to_board(
                             && dist(p.center, lp.orig_center) < 0.015
                     }) {
                         used_pad[pid] = true;
-                        pad.center = new_c;
-                        pad.poly = poly_new.clone();
-                        pad.bbox = bb_new;
+                        if let (Some(poly), Some(bb)) = (&poly_new, &bb_new) {
+                            pad.center = new_c;
+                            pad.poly = poly.clone();
+                            pad.bbox = *bb;
+                        }
+                        if let Some(new_net_raw) = swap_net {
+                            let target_net = if new_net_raw == "NC" || new_net_raw.starts_with("unconnected-") {
+                                format!("unconnected-({}-Pad{})", pad.ref_name, pad.pad_num)
+                            } else {
+                                clean_net_name(new_net_raw)
+                            };
+                            let nid = ensure_net(&target_net, &mut out.nets, &mut out.net_by_name);
+                            pad.net_id = nid;
+                            pad.net_name = target_net;
+                        }
                     }
                 }
             }
 
-            if let Some((dx, dy)) = lp.drill_dims {
-                let (ox, oy) = lp.drill_offset;
-                let hc_new = Pt::new(
-                    round4(wx + ox * cos_r + oy * sin_r),
-                    round4(wy - ox * sin_r + oy * cos_r),
-                );
-                let hc_orig = {
-                    let orad = fp.rot_deg.to_radians();
-                    let oc = orad.cos();
-                    let os = orad.sin();
-                    Pt::new(
-                        round4(lp.orig_center.x + ox * oc + oy * os),
-                        round4(lp.orig_center.y - ox * os + oy * oc),
-                    )
-                };
-                if let Some((hid, hole)) = out.holes.iter_mut().enumerate().find(|(hid, h)| {
-                    !used_hole[*hid]
-                        && h.ref_name == fp.ref_name
-                        && h.npth == lp.is_npth
-                        && dist(h.xy, hc_orig) < 0.015
-                }) {
-                    used_hole[hid] = true;
-                    let (a, b, r) = drill_capsule_from_dims(hc_new, dx, dy, prot_new);
-                    hole.xy = hc_new;
-                    hole.a = a;
-                    hole.b = b;
-                    hole.r = r;
+            if pose_changed {
+                if let Some((dx, dy)) = lp.drill_dims {
+                    let (ox, oy) = lp.drill_offset;
+                    let hc_new = Pt::new(
+                        round4(wx + ox * cos_r + oy * sin_r),
+                        round4(wy - ox * sin_r + oy * cos_r),
+                    );
+                    let hc_orig = {
+                        let orad = fp.rot_deg.to_radians();
+                        let oc = orad.cos();
+                        let os = orad.sin();
+                        Pt::new(
+                            round4(lp.orig_center.x + ox * oc + oy * os),
+                            round4(lp.orig_center.y - ox * os + oy * oc),
+                        )
+                    };
+                    if let Some((hid, hole)) = out.holes.iter_mut().enumerate().find(|(hid, h)| {
+                        !used_hole[*hid]
+                            && h.ref_name == fp.ref_name
+                            && h.npth == lp.is_npth
+                            && dist(h.xy, hc_orig) < 0.015
+                    }) {
+                        used_hole[hid] = true;
+                        let (a, b, r) = drill_capsule_from_dims(hc_new, dx, dy, prot_new);
+                        hole.xy = hc_new;
+                        hole.a = a;
+                        hole.b = b;
+                        hole.r = r;
+                    }
                 }
+            }
+        }
+    }
+
+    if !pin_swaps.is_empty() {
+        for n in &mut out.nets {
+            n.pad_ids.clear();
+        }
+        for (pid, p) in out.pads.iter().enumerate() {
+            if p.net_id < out.nets.len() {
+                out.nets[p.net_id].pad_ids.push(pid);
             }
         }
     }

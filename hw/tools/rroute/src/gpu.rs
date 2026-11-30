@@ -250,6 +250,252 @@ pub struct GpuStaticDist {
 unsafe impl DeviceRepr for GpuStaticDist {}
 unsafe impl ValidAsZeroBits for GpuStaticDist {}
 
+pub const PT_MAX_FP: usize = 256;
+pub const PT_MAX_NETS: usize = 128;
+pub const PT_MAX_SWAPS: usize = 64;
+#[allow(dead_code)]
+pub const PT_MAX_NETPINS: usize = 24;
+pub const PT_THREADS: u32 = 128;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPlacerParams {
+    pub n_fps: u32,
+    pub n_mov: u32,
+    pub n_nets: u32,
+    pub n_static_pins: u32,
+    pub n_doms: u32,
+    pub n_swaps: u32,
+    pub n_holes: u32,
+    pub n_pre_segs: u32,
+    pub n_barriers: u32,
+    pub n_max_dist: u32,
+    pub n_pads: u32,
+    pub n_replicas: u32,
+    pub steps_per_epoch: u32,
+    pub epoch_id: u32,
+    pub total_epochs: u32,
+    pub grid_w: u32,
+    pub grid_h: u32,
+    pub grid_x0: f32,
+    pub grid_y0: f32,
+    pub grid_res: f32,
+    pub courtyard_margin: f32,
+    pub edge_margin: f32,
+    pub hole_margin: f32,
+    pub diff_clearance: f32,
+    pub auto_ground_domain: u32,
+    pub has_agnd_sdf: u32,
+    pub seed_lo: u32,
+    pub seed_hi: u32,
+}
+
+unsafe impl DeviceRepr for GpuPlacerParams {}
+unsafe impl ValidAsZeroBits for GpuPlacerParams {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPlacerFp {
+    pub cr_x0: f32,
+    pub cr_y0: f32,
+    pub cr_x1: f32,
+    pub cr_y1: f32,
+    pub ib_x0: f32,
+    pub ib_y0: f32,
+    pub ib_x1: f32,
+    pub ib_y1: f32,
+    pub reg_x0: f32,
+    pub reg_y0: f32,
+    pub reg_x1: f32,
+    pub reg_y1: f32,
+    pub cos_r: [f32; 4],
+    pub sin_r: [f32; 4],
+    pub rail_min: f32,
+    pub rail_max: f32,
+    pub rail_fixed: f32,
+    pub rail_axis: i32,
+    pub pad_start: u32,
+    pub pad_count: u32,
+    pub compat_id: u32,
+    pub side: u8,
+    pub is_movable: u8,
+    pub ground_dom: u8,
+    pub allowed_rot_mask: u8,
+    pub has_inner_body: u8,
+    pub has_region_box: u8,
+    pub _p0: u8,
+    pub _p1: u8,
+}
+
+unsafe impl DeviceRepr for GpuPlacerFp {}
+unsafe impl ValidAsZeroBits for GpuPlacerFp {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPlacerPad {
+    pub lx: f32,
+    pub ly: f32,
+    pub radius: f32,
+    pub net_id: i32,
+    pub is_npth: u8,
+    pub is_fcu: u8,
+    pub _p0: u8,
+    pub _p1: u8,
+}
+
+unsafe impl DeviceRepr for GpuPlacerPad {}
+unsafe impl ValidAsZeroBits for GpuPlacerPad {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPlacerNet {
+    pub weight: f32,
+    pub net_id: i32,
+    pub static_start: u32,
+    pub static_len: u32,
+    pub dom_id: i32,
+    pub swap_sym: i32,
+    pub is_in2_rail: u8,
+    pub _p0: u8,
+    pub _p1: u8,
+    pub _p2: u8,
+}
+
+unsafe impl DeviceRepr for GpuPlacerNet {}
+unsafe impl ValidAsZeroBits for GpuPlacerNet {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPlacerPin {
+    pub lx: f32,
+    pub ly: f32,
+    pub fp_idx: u32,
+    pub is_fcu: u8,
+    pub has_inner_body: u8,
+    pub _p0: u8,
+    pub _p1: u8,
+}
+
+unsafe impl DeviceRepr for GpuPlacerPin {}
+unsafe impl ValidAsZeroBits for GpuPlacerPin {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPlacerDomain {
+    pub slot_start: u32,
+    pub slot_count: u32,
+    pub net_start: u32,
+    pub net_count: u32,
+}
+
+unsafe impl DeviceRepr for GpuPlacerDomain {}
+unsafe impl ValidAsZeroBits for GpuPlacerDomain {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPlacerSwapSlot {
+    pub lx: f32,
+    pub ly: f32,
+    pub fp_idx: u32,
+    pub is_fcu: u8,
+    pub has_inner_body: u8,
+    pub _p0: u8,
+    pub _p1: u8,
+}
+
+unsafe impl DeviceRepr for GpuPlacerSwapSlot {}
+unsafe impl ValidAsZeroBits for GpuPlacerSwapSlot {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPlacerHole {
+    pub ax: f32,
+    pub ay: f32,
+    pub bx: f32,
+    pub by: f32,
+    pub r: f32,
+    pub owner_fp: i32,
+}
+
+unsafe impl DeviceRepr for GpuPlacerHole {}
+unsafe impl ValidAsZeroBits for GpuPlacerHole {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPlacerPreSeg {
+    pub ax: f32,
+    pub ay: f32,
+    pub bx: f32,
+    pub by: f32,
+    pub half_w: f32,
+    pub net_id: i32,
+}
+
+unsafe impl DeviceRepr for GpuPlacerPreSeg {}
+unsafe impl ValidAsZeroBits for GpuPlacerPreSeg {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPlacerBarrier {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub penalty: f32,
+    pub n_exempt: u32,
+    pub exempt: [i32; 10],
+}
+
+unsafe impl DeviceRepr for GpuPlacerBarrier {}
+unsafe impl ValidAsZeroBits for GpuPlacerBarrier {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPlacerMaxDist {
+    pub fp_a: u32,
+    pub fp_b: u32,
+    pub max_mm: f32,
+    pub weight: f32,
+}
+
+unsafe impl DeviceRepr for GpuPlacerMaxDist {}
+unsafe impl ValidAsZeroBits for GpuPlacerMaxDist {}
+
+pub struct GpuPlacerInput {
+    pub params: GpuPlacerParams,
+    pub fps: Vec<GpuPlacerFp>,
+    pub mov_indices: Vec<u32>,
+    pub mov_cluster_nb: Vec<i32>,
+    pub mov_cluster_cnt: Vec<u8>,
+    pub pads: Vec<GpuPlacerPad>,
+    pub nets: Vec<GpuPlacerNet>,
+    pub static_pins: Vec<GpuPlacerPin>,
+    pub doms: Vec<GpuPlacerDomain>,
+    pub swap_slots_meta: Vec<GpuPlacerSwapSlot>,
+    pub swap_allowed_masks: Vec<u64>,
+    pub holes: Vec<GpuPlacerHole>,
+    pub pre_segs: Vec<GpuPlacerPreSeg>,
+    pub barriers: Vec<GpuPlacerBarrier>,
+    pub max_dists: Vec<GpuPlacerMaxDist>,
+    pub edge_sdf: Vec<f32>,
+    pub agnd_sdf: Vec<f32>,
+    pub keepout_mask: Vec<u8>,
+    pub init_px: Vec<f32>,
+    pub init_py: Vec<f32>,
+    pub init_prot: Vec<u8>,
+    pub init_swaps: Vec<i16>,
+    pub init_rng: Vec<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GpuPlacerReplicaOut {
+    pub px: Vec<f32>,
+    pub py: Vec<f32>,
+    pub prot: Vec<u8>,
+    pub swaps: Vec<i16>,
+    pub best_cost: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct PinSwapEval {
     pub candidate_id: usize,
@@ -305,6 +551,7 @@ pub struct GpuEngine {
     f_ex_via_cong: CudaFunction,
     f_ex_static_track: CudaFunction,
     f_ex_static_via: CudaFunction,
+    f_placer_pt_sa: CudaFunction,
     scratch: Mutex<GpuScratch>,
 }
 
@@ -363,6 +610,7 @@ impl GpuEngine {
             f_ex_via_cong: load("exact_max_filter_via")?,
             f_ex_static_track: load("exact_precompute_static_fast_track")?,
             f_ex_static_via: load("exact_precompute_static_fast_via")?,
+            f_placer_pt_sa: load("placer_pt_sa_epoch")?,
             ctx,
             stream,
             module,
@@ -2063,5 +2311,184 @@ impl GpuSolverSession {
         s.synchronize().map_err(|e| format!("{:?}", e))?;
         out.pres_factor = pres_factor;
         Ok(())
+    }
+}
+
+impl GpuEngine {
+    pub fn run_placer_pt_sa(
+        &self,
+        inp: &GpuPlacerInput,
+    ) -> Result<(Vec<GpuPlacerReplicaOut>, usize, usize), String> {
+        let s = &self.stream;
+        let non_empty = |v: &[u32]| if v.is_empty() { vec![0u32] } else { v.to_vec() };
+        let non_empty_i32 = |v: &[i32]| if v.is_empty() { vec![0i32] } else { v.to_vec() };
+        let non_empty_u8 = |v: &[u8]| if v.is_empty() { vec![0u8] } else { v.to_vec() };
+        let non_empty_u64 = |v: &[u64]| if v.is_empty() { vec![0u64] } else { v.to_vec() };
+        let non_empty_f32 = |v: &[f32]| if v.is_empty() { vec![0.0f32] } else { v.to_vec() };
+        fn non_empty_t<T: Clone + Default>(v: &[T]) -> Vec<T> {
+            if v.is_empty() { vec![T::default()] } else { v.to_vec() }
+        }
+
+        let d_fps = s.clone_htod(&non_empty_t(&inp.fps)).map_err(|e| format!("{:?}", e))?;
+        let d_mov = s.clone_htod(&non_empty(&inp.mov_indices)).map_err(|e| format!("{:?}", e))?;
+        let d_cnb = s.clone_htod(&non_empty_i32(&inp.mov_cluster_nb)).map_err(|e| format!("{:?}", e))?;
+        let d_ccnt = s.clone_htod(&non_empty_u8(&inp.mov_cluster_cnt)).map_err(|e| format!("{:?}", e))?;
+        let d_pads = s.clone_htod(&non_empty_t(&inp.pads)).map_err(|e| format!("{:?}", e))?;
+        let d_nets = s.clone_htod(&non_empty_t(&inp.nets)).map_err(|e| format!("{:?}", e))?;
+        let d_spins = s.clone_htod(&non_empty_t(&inp.static_pins)).map_err(|e| format!("{:?}", e))?;
+        let d_doms = s.clone_htod(&non_empty_t(&inp.doms)).map_err(|e| format!("{:?}", e))?;
+        let d_smeta = s.clone_htod(&non_empty_t(&inp.swap_slots_meta)).map_err(|e| format!("{:?}", e))?;
+        let d_smask = s.clone_htod(&non_empty_u64(&inp.swap_allowed_masks)).map_err(|e| format!("{:?}", e))?;
+        let d_holes = s.clone_htod(&non_empty_t(&inp.holes)).map_err(|e| format!("{:?}", e))?;
+        let d_psegs = s.clone_htod(&non_empty_t(&inp.pre_segs)).map_err(|e| format!("{:?}", e))?;
+        let d_barriers = s.clone_htod(&non_empty_t(&inp.barriers)).map_err(|e| format!("{:?}", e))?;
+        let d_maxd = s.clone_htod(&non_empty_t(&inp.max_dists)).map_err(|e| format!("{:?}", e))?;
+        let d_edge_sdf = s.clone_htod(&non_empty_f32(&inp.edge_sdf)).map_err(|e| format!("{:?}", e))?;
+        let d_agnd_sdf = s.clone_htod(&non_empty_f32(&inp.agnd_sdf)).map_err(|e| format!("{:?}", e))?;
+        let d_ko = s.clone_htod(&non_empty_u8(&inp.keepout_mask)).map_err(|e| format!("{:?}", e))?;
+
+        let n_rep = inp.params.n_replicas as usize;
+        let mut d_rep_px = s.clone_htod(&inp.init_px).map_err(|e| format!("{:?}", e))?;
+        let mut d_rep_py = s.clone_htod(&inp.init_py).map_err(|e| format!("{:?}", e))?;
+        let mut d_rep_prot = s.clone_htod(&inp.init_prot).map_err(|e| format!("{:?}", e))?;
+        let mut d_rep_swaps = s.clone_htod(&inp.init_swaps).map_err(|e| format!("{:?}", e))?;
+        let mut d_best_px = s.clone_htod(&inp.init_px).map_err(|e| format!("{:?}", e))?;
+        let mut d_best_py = s.clone_htod(&inp.init_py).map_err(|e| format!("{:?}", e))?;
+        let mut d_best_prot = s.clone_htod(&inp.init_prot).map_err(|e| format!("{:?}", e))?;
+        let mut d_best_swaps = s.clone_htod(&inp.init_swaps).map_err(|e| format!("{:?}", e))?;
+
+        let init_costs = vec![1e30f32; n_rep];
+        let mut d_cur_cost = s.clone_htod(&init_costs).map_err(|e| format!("{:?}", e))?;
+        let mut d_best_cost = s.clone_htod(&init_costs).map_err(|e| format!("{:?}", e))?;
+        let mut d_rng = s.clone_htod(&inp.init_rng).map_err(|e| format!("{:?}", e))?;
+
+        // Geometric Parallel Tempering temperature ladder T_min=0.04 .. T_max=18.0
+        let t_min = 0.04f32;
+        let t_max = 18.0f32;
+        let ladder: Vec<f32> = (0..n_rep)
+            .map(|i| {
+                if n_rep <= 1 {
+                    t_min
+                } else {
+                    let frac = (i as f32) / ((n_rep - 1) as f32);
+                    t_min * (t_max / t_min).powf(frac)
+                }
+            })
+            .collect();
+        let mut temp_to_rep: Vec<usize> = (0..n_rep).collect();
+        let mut rep_temps = ladder.clone();
+        let mut d_temps = s.clone_htod(&rep_temps).map_err(|e| format!("{:?}", e))?;
+
+        let cfg = LaunchConfig {
+            grid_dim: (n_rep as u32, 1, 1),
+            block_dim: (PT_THREADS, 1, 1),
+            shared_mem_bytes: 0,
+        };
+
+        let mut h_cur_cost = vec![0.0f32; n_rep];
+        let mut swap_attempts = 0usize;
+        let mut swap_accepts = 0usize;
+        let mut pt_rng = ((inp.params.seed_hi as u64) << 32) | (inp.params.seed_lo as u64) | 1u64;
+        let mut next_f64 = || -> f64 {
+            pt_rng ^= pt_rng << 13;
+            pt_rng ^= pt_rng >> 7;
+            pt_rng ^= pt_rng << 17;
+            ((pt_rng >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+        };
+
+        let n_epochs = inp.params.total_epochs.max(1);
+        for epoch in 0..n_epochs {
+            let mut pr = inp.params;
+            pr.epoch_id = epoch;
+            unsafe {
+                s.launch_builder(&self.f_placer_pt_sa)
+                    .arg(&pr)
+                    .arg(&d_fps)
+                    .arg(&d_mov)
+                    .arg(&d_cnb)
+                    .arg(&d_ccnt)
+                    .arg(&d_pads)
+                    .arg(&d_nets)
+                    .arg(&d_spins)
+                    .arg(&d_doms)
+                    .arg(&d_smeta)
+                    .arg(&d_smask)
+                    .arg(&d_holes)
+                    .arg(&d_psegs)
+                    .arg(&d_barriers)
+                    .arg(&d_maxd)
+                    .arg(&d_edge_sdf)
+                    .arg(&d_agnd_sdf)
+                    .arg(&d_ko)
+                    .arg(&mut d_rep_px)
+                    .arg(&mut d_rep_py)
+                    .arg(&mut d_rep_prot)
+                    .arg(&mut d_rep_swaps)
+                    .arg(&mut d_best_px)
+                    .arg(&mut d_best_py)
+                    .arg(&mut d_best_prot)
+                    .arg(&mut d_best_swaps)
+                    .arg(&mut d_cur_cost)
+                    .arg(&mut d_best_cost)
+                    .arg(&d_temps)
+                    .arg(&mut d_rng)
+                    .launch(cfg)
+                    .map_err(|e| format!("placer_pt_sa_epoch: {:?}", e))?;
+            }
+
+            if epoch + 1 < n_epochs && n_rep >= 2 {
+                s.memcpy_dtoh(&d_cur_cost, &mut h_cur_cost).map_err(|e| format!("{:?}", e))?;
+                s.synchronize().map_err(|e| format!("{:?}", e))?;
+                let start_k = (epoch as usize) & 1usize;
+                let mut k = start_k;
+                while k + 1 < n_rep {
+                    let ri = temp_to_rep[k];
+                    let rj = temp_to_rep[k + 1];
+                    let ti = ladder[k] as f64;
+                    let tj = ladder[k + 1] as f64;
+                    let ei = h_cur_cost[ri] as f64;
+                    let ej = h_cur_cost[rj] as f64;
+                    let delta = (1.0 / ti - 1.0 / tj) * (ei - ej);
+                    swap_attempts += 1;
+                    if delta >= 0.0 || next_f64() < delta.exp() {
+                        temp_to_rep.swap(k, k + 1);
+                        rep_temps[ri] = tj as f32;
+                        rep_temps[rj] = ti as f32;
+                        swap_accepts += 1;
+                    }
+                    k += 2;
+                }
+                s.memcpy_htod(&rep_temps, &mut d_temps).map_err(|e| format!("{:?}", e))?;
+            }
+        }
+
+        let mut out_px = vec![0.0f32; n_rep * PT_MAX_FP];
+        let mut out_py = vec![0.0f32; n_rep * PT_MAX_FP];
+        let mut out_prot = vec![0u8; n_rep * PT_MAX_FP];
+        let mut out_swaps = vec![0i16; n_rep * PT_MAX_SWAPS];
+        let mut out_cost = vec![0.0f32; n_rep];
+
+        s.memcpy_dtoh(&d_best_px, &mut out_px).map_err(|e| format!("{:?}", e))?;
+        s.memcpy_dtoh(&d_best_py, &mut out_py).map_err(|e| format!("{:?}", e))?;
+        s.memcpy_dtoh(&d_best_prot, &mut out_prot).map_err(|e| format!("{:?}", e))?;
+        s.memcpy_dtoh(&d_best_swaps, &mut out_swaps).map_err(|e| format!("{:?}", e))?;
+        s.memcpy_dtoh(&d_best_cost, &mut out_cost).map_err(|e| format!("{:?}", e))?;
+        s.synchronize().map_err(|e| format!("{:?}", e))?;
+
+        let n_fps = inp.params.n_fps as usize;
+        let n_swaps = inp.params.n_swaps as usize;
+        let mut results = Vec::with_capacity(n_rep);
+        for r in 0..n_rep {
+            let f0 = r * PT_MAX_FP;
+            let s0 = r * PT_MAX_SWAPS;
+            results.push(GpuPlacerReplicaOut {
+                px: out_px[f0..f0 + n_fps].to_vec(),
+                py: out_py[f0..f0 + n_fps].to_vec(),
+                prot: out_prot[f0..f0 + n_fps].to_vec(),
+                swaps: out_swaps[s0..s0 + n_swaps].to_vec(),
+                best_cost: out_cost[r],
+            });
+        }
+        Ok((results, swap_accepts, swap_attempts))
     }
 }

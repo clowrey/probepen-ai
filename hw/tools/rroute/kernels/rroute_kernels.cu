@@ -1646,3 +1646,894 @@ extern "C" __global__ void exact_precompute_static_fast_via(
     out_via[c] = out;
 }
 
+
+// ============================================================================
+// Parallel Tempering GPU Auto-Placer + Pin-Swap Co-Optimizer (FP32)
+// ============================================================================
+
+#define PT_MAX_FP      256
+#define PT_MAX_NETS    128
+#define PT_MAX_EDGES   192
+#define PT_MAX_SWAPS   64
+#define PT_MAX_NETPINS 24
+#define PT_THREADS     128
+
+struct GpuPlacerParams {
+    uint32_t n_fps;
+    uint32_t n_mov;
+    uint32_t n_nets;
+    uint32_t n_static_pins;
+    uint32_t n_doms;
+    uint32_t n_swaps;
+    uint32_t n_holes;
+    uint32_t n_pre_segs;
+    uint32_t n_barriers;
+    uint32_t n_max_dist;
+    uint32_t n_pads;
+    uint32_t n_replicas;
+    uint32_t steps_per_epoch;
+    uint32_t epoch_id;
+    uint32_t total_epochs;
+    uint32_t grid_w;
+    uint32_t grid_h;
+    float grid_x0;
+    float grid_y0;
+    float grid_res;
+    float courtyard_margin;
+    float edge_margin;
+    float hole_margin;
+    float diff_clearance;
+    uint32_t auto_ground_domain;
+    uint32_t has_agnd_sdf;
+    uint32_t seed_lo;
+    uint32_t seed_hi;
+};
+
+struct GpuPlacerFp {
+    float cr_x0, cr_y0, cr_x1, cr_y1;
+    float ib_x0, ib_y0, ib_x1, ib_y1;
+    float reg_x0, reg_y0, reg_x1, reg_y1;
+    float cos_r[4];
+    float sin_r[4];
+    float rail_min, rail_max, rail_fixed;
+    int32_t rail_axis; // -1 none, 0 x, 1 y
+    uint32_t pad_start;
+    uint32_t pad_count;
+    uint32_t compat_id;
+    uint8_t side; // 0 = F, 3 = B
+    uint8_t is_movable;
+    uint8_t ground_dom; // 0 Neutral, 1 NeedsAgnd, 2 NeedsGnd
+    uint8_t allowed_rot_mask;
+    uint8_t has_inner_body;
+    uint8_t has_region_box;
+    uint8_t _p0;
+    uint8_t _p1;
+};
+
+struct GpuPlacerPad {
+    float lx;
+    float ly;
+    float radius;
+    int32_t net_id;
+    uint8_t is_npth;
+    uint8_t is_fcu;
+    uint8_t _p0;
+    uint8_t _p1;
+};
+
+struct GpuPlacerNet {
+    float weight;
+    int32_t net_id;
+    uint32_t static_start;
+    uint32_t static_len;
+    int32_t dom_id;
+    int32_t swap_sym;
+    uint8_t is_in2_rail;
+    uint8_t _p0;
+    uint8_t _p1;
+    uint8_t _p2;
+};
+
+struct GpuPlacerPin {
+    float lx;
+    float ly;
+    uint32_t fp_idx;
+    uint8_t is_fcu;
+    uint8_t has_inner_body;
+    uint8_t _p0;
+    uint8_t _p1;
+};
+
+struct GpuPlacerDomain {
+    uint32_t slot_start;
+    uint32_t slot_count;
+    uint32_t net_start;
+    uint32_t net_count;
+};
+
+struct GpuPlacerSwapSlot {
+    float lx;
+    float ly;
+    uint32_t fp_idx;
+    uint8_t is_fcu;
+    uint8_t has_inner_body;
+    uint8_t _p0;
+    uint8_t _p1;
+};
+
+struct GpuPlacerHole {
+    float ax, ay, bx, by, r;
+    int32_t owner_fp;
+};
+
+struct GpuPlacerPreSeg {
+    float ax, ay, bx, by, half_w;
+    int32_t net_id;
+};
+
+struct GpuPlacerBarrier {
+    float x0, y0, x1, y1, penalty;
+    uint32_t n_exempt;
+    int32_t exempt[10];
+};
+
+struct GpuPlacerMaxDist {
+    uint32_t fp_a;
+    uint32_t fp_b;
+    float max_mm;
+    float weight;
+};
+
+__device__ __forceinline__ uint64_t pt_xorshift64(uint64_t* st) {
+    uint64_t x = *st;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *st = x;
+    return x;
+}
+
+__device__ __forceinline__ float pt_rand01(uint64_t* st) {
+    return (float)(pt_xorshift64(st) >> 40) * (1.0f / 16777216.0f);
+}
+
+__device__ __forceinline__ uint32_t pt_rand_u(uint64_t* st, uint32_t n) {
+    return (n <= 1u) ? 0u : (uint32_t)(pt_xorshift64(st) % (uint64_t)n);
+}
+
+__device__ __forceinline__ float pt_snap05(float v) {
+    return roundf(v * 20.0f) * 0.05f;
+}
+
+__device__ __forceinline__ void pt_crtyd_bbox(
+    const GpuPlacerFp& fp,
+    float px,
+    float py,
+    uint8_t ri,
+    float& out_x0,
+    float& out_y0,
+    float& out_x1,
+    float& out_y1
+) {
+    float c = fp.cos_r[ri & 3u];
+    float s = fp.sin_r[ri & 3u];
+    float x[4], y[4];
+    x[0] = px + fp.cr_x0 * c + fp.cr_y0 * s; y[0] = py - fp.cr_x0 * s + fp.cr_y0 * c;
+    x[1] = px + fp.cr_x1 * c + fp.cr_y0 * s; y[1] = py - fp.cr_x1 * s + fp.cr_y0 * c;
+    x[2] = px + fp.cr_x1 * c + fp.cr_y1 * s; y[2] = py - fp.cr_x1 * s + fp.cr_y1 * c;
+    x[3] = px + fp.cr_x0 * c + fp.cr_y1 * s; y[3] = py - fp.cr_x0 * s + fp.cr_y1 * c;
+    out_x0 = fminf(fminf(x[0], x[1]), fminf(x[2], x[3]));
+    out_x1 = fmaxf(fmaxf(x[0], x[1]), fmaxf(x[2], x[3]));
+    out_y0 = fminf(fminf(y[0], y[1]), fminf(y[2], y[3]));
+    out_y1 = fmaxf(fmaxf(y[0], y[1]), fmaxf(y[2], y[3]));
+}
+
+__device__ __forceinline__ void pt_inner_bbox(
+    const GpuPlacerFp& fp,
+    float px,
+    float py,
+    uint8_t ri,
+    float& out_x0,
+    float& out_y0,
+    float& out_x1,
+    float& out_y1
+) {
+    float c = fp.cos_r[ri & 3u];
+    float s = fp.sin_r[ri & 3u];
+    float x[4], y[4];
+    x[0] = px + fp.ib_x0 * c + fp.ib_y0 * s; y[0] = py - fp.ib_x0 * s + fp.ib_y0 * c;
+    x[1] = px + fp.ib_x1 * c + fp.ib_y0 * s; y[1] = py - fp.ib_x1 * s + fp.ib_y0 * c;
+    x[2] = px + fp.ib_x1 * c + fp.ib_y1 * s; y[2] = py - fp.ib_x1 * s + fp.ib_y1 * c;
+    x[3] = px + fp.ib_x0 * c + fp.ib_y1 * s; y[3] = py - fp.ib_x0 * s + fp.ib_y1 * c;
+    out_x0 = fminf(fminf(x[0], x[1]), fminf(x[2], x[3]));
+    out_x1 = fmaxf(fmaxf(x[0], x[1]), fmaxf(x[2], x[3]));
+    out_y0 = fminf(fminf(y[0], y[1]), fminf(y[2], y[3]));
+    out_y1 = fmaxf(fmaxf(y[0], y[1]), fmaxf(y[2], y[3]));
+}
+
+__device__ __forceinline__ float pt_sample_sdf(
+    const float* __restrict__ sdf,
+    const GpuPlacerParams& pr,
+    float x,
+    float y
+) {
+    float fx = (x - pr.grid_x0) / pr.grid_res - 0.5f;
+    float fy = (y - pr.grid_y0) / pr.grid_res - 0.5f;
+    int ix = (int)floorf(fx);
+    int iy = (int)floorf(fy);
+    if (ix < 0 || iy < 0 || ix + 1 >= (int)pr.grid_w || iy + 1 >= (int)pr.grid_h) return -10.0f;
+    float tx = fx - (float)ix;
+    float ty = fy - (float)iy;
+    uint32_t row0 = (uint32_t)iy * pr.grid_w + (uint32_t)ix;
+    uint32_t row1 = row0 + pr.grid_w;
+    float v00 = sdf[row0];
+    float v10 = sdf[row0 + 1u];
+    float v01 = sdf[row1];
+    float v11 = sdf[row1 + 1u];
+    return (v00 * (1.0f - tx) + v10 * tx) * (1.0f - ty) + (v01 * (1.0f - tx) + v11 * tx) * ty;
+}
+
+__device__ __forceinline__ uint8_t pt_sample_keepout(
+    const uint8_t* __restrict__ ko,
+    const GpuPlacerParams& pr,
+    float x,
+    float y
+) {
+    int ix = (int)floorf((x - pr.grid_x0) / pr.grid_res);
+    int iy = (int)floorf((y - pr.grid_y0) / pr.grid_res);
+    if (ix < 0 || iy < 0 || ix >= (int)pr.grid_w || iy >= (int)pr.grid_h) return 0xFFu;
+    return ko[(uint32_t)iy * pr.grid_w + (uint32_t)ix];
+}
+
+__device__ __forceinline__ float pt_seg_dist_f(float px, float py, float ax, float ay, float bx, float by) {
+    float vx = bx - ax;
+    float vy = by - ay;
+    float d2 = vx * vx + vy * vy;
+    if (d2 < 1e-10f) return hypotf(px - ax, py - ay);
+    float t = fminf(1.0f, fmaxf(0.0f, ((px - ax) * vx + (py - ay) * vy) / d2));
+    return hypotf(px - (ax + t * vx), py - (ay + t * vy));
+}
+
+__device__ __forceinline__ float pt_cross_o(float ox, float oy, float ax, float ay, float bx, float by) {
+    return (ax - ox) * (by - oy) - (ay - oy) * (bx - ox);
+}
+
+__device__ __forceinline__ bool pt_seg_cross_f(
+    float ax, float ay, float bx, float by,
+    float cx, float cy, float dx, float dy
+) {
+    float minax = fminf(ax, bx), maxax = fmaxf(ax, bx);
+    float mincx = fminf(cx, dx), maxcx = fmaxf(cx, dx);
+    if (maxax < mincx || maxcx < minax) return false;
+    float minay = fminf(ay, by), maxay = fmaxf(ay, by);
+    float mincy = fminf(cy, dy), maxcy = fmaxf(cy, dy);
+    if (maxay < mincy || maxcy < minay) return false;
+    float o1 = pt_cross_o(ax, ay, bx, by, cx, cy);
+    float o2 = pt_cross_o(ax, ay, bx, by, dx, dy);
+    float o3 = pt_cross_o(cx, cy, dx, dy, ax, ay);
+    float o4 = pt_cross_o(cx, cy, dx, dy, bx, by);
+    return ((o1 > 1e-6f && o2 < -1e-6f) || (o1 < -1e-6f && o2 > 1e-6f))
+        && ((o3 > 1e-6f && o4 < -1e-6f) || (o3 < -1e-6f && o4 > 1e-6f));
+}
+
+__device__ __forceinline__ float pt_seg_seg_dist_f(
+    float ax, float ay, float bx, float by,
+    float cx, float cy, float dx, float dy
+) {
+    if (pt_seg_cross_f(ax, ay, bx, by, cx, cy, dx, dy)) return 0.0f;
+    float d1 = pt_seg_dist_f(ax, ay, cx, cy, dx, dy);
+    float d2 = pt_seg_dist_f(bx, by, cx, cy, dx, dy);
+    float d3 = pt_seg_dist_f(cx, cy, ax, ay, bx, by);
+    float d4 = pt_seg_dist_f(dx, dy, ax, ay, bx, by);
+    return fminf(fminf(d1, d2), fminf(d3, d4));
+}
+
+__device__ __forceinline__ uint8_t pt_pick_allowed_rot(uint8_t mask, uint64_t* st) {
+    uint8_t cand[4];
+    uint32_t cnt = 0u;
+    for (uint8_t k = 0u; k < 4u; ++k) {
+        if ((mask & (1u << k)) != 0u) cand[cnt++] = k;
+    }
+    return (cnt == 0u) ? 0u : cand[pt_rand_u(st, cnt)];
+}
+
+extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
+    const GpuPlacerParams pr,
+    const GpuPlacerFp* __restrict__ fps,
+    const uint32_t* __restrict__ mov_indices,
+    const int32_t* __restrict__ mov_cluster_nb,
+    const uint8_t* __restrict__ mov_cluster_cnt,
+    const GpuPlacerPad* __restrict__ pads,
+    const GpuPlacerNet* __restrict__ nets,
+    const GpuPlacerPin* __restrict__ static_pins,
+    const GpuPlacerDomain* __restrict__ doms,
+    const GpuPlacerSwapSlot* __restrict__ swap_slots_meta,
+    const uint64_t* __restrict__ swap_allowed_masks,
+    const GpuPlacerHole* __restrict__ holes,
+    const GpuPlacerPreSeg* __restrict__ pre_segs,
+    const GpuPlacerBarrier* __restrict__ barriers,
+    const GpuPlacerMaxDist* __restrict__ max_dists,
+    const float* __restrict__ edge_sdf,
+    const float* __restrict__ agnd_sdf,
+    const uint8_t* __restrict__ keepout_mask,
+    float* __restrict__ rep_px,
+    float* __restrict__ rep_py,
+    uint8_t* __restrict__ rep_prot,
+    int16_t* __restrict__ rep_swaps,
+    float* __restrict__ rep_best_px,
+    float* __restrict__ rep_best_py,
+    uint8_t* __restrict__ rep_best_prot,
+    int16_t* __restrict__ rep_best_swaps,
+    float* __restrict__ rep_cur_cost,
+    float* __restrict__ rep_best_cost,
+    const float* __restrict__ rep_temps,
+    uint64_t* __restrict__ rep_rng
+) {
+    uint32_t rid = blockIdx.x;
+    if (rid >= pr.n_replicas) return;
+    uint32_t tid = threadIdx.x;
+
+    __shared__ float sh_px[PT_MAX_FP];
+    __shared__ float sh_py[PT_MAX_FP];
+    __shared__ uint8_t sh_prot[PT_MAX_FP];
+    __shared__ int16_t sh_swaps[PT_MAX_SWAPS];
+
+    __shared__ uint32_t sh_n_edges;
+    __shared__ float sh_ex0[PT_MAX_EDGES], sh_ey0[PT_MAX_EDGES], sh_ex1[PT_MAX_EDGES], sh_ey1[PT_MAX_EDGES];
+    __shared__ uint16_t sh_efa[PT_MAX_EDGES], sh_efb[PT_MAX_EDGES];
+    __shared__ int32_t sh_enid[PT_MAX_EDGES];
+    __shared__ uint8_t sh_eba[PT_MAX_EDGES], sh_ebb[PT_MAX_EDGES];
+
+    __shared__ uint32_t sh_mv_cnt;
+    __shared__ uint32_t sh_mv_fi[4];
+    __shared__ float sh_old_x[4], sh_old_y[4];
+    __shared__ uint8_t sh_old_r[4];
+    __shared__ uint32_t sh_do_swap, sh_sw_dom, sh_sw_a, sh_sw_b;
+    __shared__ uint8_t sh_skip_step;
+
+    __shared__ float sh_cur_cost, sh_best_cost;
+    __shared__ float sh_red[PT_THREADS];
+
+    // Load replica state into shared memory
+    uint32_t fp_base = rid * PT_MAX_FP;
+    for (uint32_t i = tid; i < pr.n_fps; i += PT_THREADS) {
+        sh_px[i] = rep_px[fp_base + i];
+        sh_py[i] = rep_py[fp_base + i];
+        sh_prot[i] = rep_prot[fp_base + i];
+    }
+    uint32_t sw_base = rid * PT_MAX_SWAPS;
+    if (tid < pr.n_swaps) {
+        sh_swaps[tid] = rep_swaps[sw_base + tid];
+    }
+    uint64_t rng = 0ull;
+    float temp = 1.0f;
+    if (tid == 0u) {
+        rng = rep_rng[rid];
+        temp = fmaxf(0.01f, rep_temps[rid]);
+        sh_cur_cost = rep_cur_cost[rid];
+        sh_best_cost = rep_best_cost[rid];
+    }
+    __syncthreads();
+
+    uint32_t start_step = (pr.epoch_id == 0u) ? 0u : 1u;
+    for (uint32_t step = start_step; step <= pr.steps_per_epoch; ++step) {
+        bool is_init_eval = (step == 0u);
+        if (tid == 0u) {
+            sh_skip_step = 0u;
+            sh_mv_cnt = 0u;
+            sh_do_swap = 0u;
+            if (!is_init_eval) {
+                float global_frac = ((float)pr.epoch_id + (float)step / (float)pr.steps_per_epoch) / fmaxf(1.0f, (float)pr.total_epochs);
+                float move_r = 4.5f * powf(0.15f / 4.5f, fminf(1.0f, global_frac * 0.85f));
+                if (temp > 1.0f) move_r = fmaxf(move_r, fminf(5.5f, 1.2f * sqrtf(temp)));
+                float roll = pt_rand01(&rng);
+
+                if (pr.n_mov == 0u && pr.n_doms > 0u) {
+                    sh_do_swap = 1u;
+                } else if (pr.n_doms > 0u && roll >= 0.40f && roll < 0.60f) {
+                    sh_do_swap = 1u;
+                }
+
+                if (sh_do_swap != 0u) {
+                    uint32_t di = pt_rand_u(&rng, pr.n_doms);
+                    GpuPlacerDomain dm = doms[di];
+                    if (dm.slot_count >= 2u) {
+                        uint32_t a = dm.slot_start + pt_rand_u(&rng, dm.slot_count);
+                        uint32_t b = dm.slot_start + pt_rand_u(&rng, dm.slot_count);
+                        if (a != b) {
+                            int16_t sa = sh_swaps[a];
+                            int16_t sb = sh_swaps[b];
+                            uint32_t la = a - dm.slot_start;
+                            uint32_t lb = b - dm.slot_start;
+                            bool ok_a = (sa < 0) || (((swap_allowed_masks[dm.net_start + (uint32_t)sa] >> lb) & 1ull) != 0ull);
+                            bool ok_b = (sb < 0) || (((swap_allowed_masks[dm.net_start + (uint32_t)sb] >> la) & 1ull) != 0ull);
+                            if (ok_a && ok_b) {
+                                sh_sw_dom = di;
+                                sh_sw_a = a;
+                                sh_sw_b = b;
+                                sh_swaps[a] = sb;
+                                sh_swaps[b] = sa;
+                            } else {
+                                sh_skip_step = 1u;
+                            }
+                        } else {
+                            sh_skip_step = 1u;
+                        }
+                    } else {
+                        sh_skip_step = 1u;
+                    }
+                } else if (pr.n_mov > 0u) {
+                    if (roll < 0.40f) {
+                        uint32_t mi = pt_rand_u(&rng, pr.n_mov);
+                        uint32_t fi = mov_indices[mi];
+                        const GpuPlacerFp& fp = fps[fi];
+                        float dx = pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * move_r);
+                        float dy = pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * move_r);
+                        if (fabsf(dx) < 1e-4f && fabsf(dy) < 1e-4f) {
+                            sh_skip_step = 1u;
+                        } else {
+                            float nx = sh_px[fi] + dx;
+                            float ny = sh_py[fi] + dy;
+                            if (fp.rail_axis == 0) {
+                                nx = fminf(fp.rail_max, fmaxf(fp.rail_min, nx));
+                                ny = fp.rail_fixed;
+                            } else if (fp.rail_axis == 1) {
+                                nx = fp.rail_fixed;
+                                ny = fminf(fp.rail_max, fmaxf(fp.rail_min, ny));
+                            }
+                            sh_mv_cnt = 1u;
+                            sh_mv_fi[0] = fi;
+                            sh_old_x[0] = sh_px[fi]; sh_old_y[0] = sh_py[fi]; sh_old_r[0] = sh_prot[fi];
+                            sh_px[fi] = nx; sh_py[fi] = ny;
+                        }
+                    } else if (roll < 0.78f) {
+                        uint32_t mi = pt_rand_u(&rng, pr.n_mov);
+                        uint32_t fi = mov_indices[mi];
+                        const GpuPlacerFp& fp = fps[fi];
+                        uint8_t nr = pt_pick_allowed_rot(fp.allowed_rot_mask, &rng);
+                        float dx = (pt_rand01(&rng) < 0.5f) ? 0.0f : pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * 0.45f);
+                        float dy = (pt_rand01(&rng) < 0.5f) ? 0.0f : pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * 0.45f);
+                        float nx = sh_px[fi] + dx;
+                        float ny = sh_py[fi] + dy;
+                        if (fp.rail_axis == 0) {
+                            nx = fminf(fp.rail_max, fmaxf(fp.rail_min, nx));
+                            ny = fp.rail_fixed;
+                        } else if (fp.rail_axis == 1) {
+                            nx = fp.rail_fixed;
+                            ny = fminf(fp.rail_max, fmaxf(fp.rail_min, ny));
+                        }
+                        if (nr == sh_prot[fi] && fabsf(nx - sh_px[fi]) < 1e-4f && fabsf(ny - sh_py[fi]) < 1e-4f) {
+                            sh_skip_step = 1u;
+                        } else {
+                            sh_mv_cnt = 1u;
+                            sh_mv_fi[0] = fi;
+                            sh_old_x[0] = sh_px[fi]; sh_old_y[0] = sh_py[fi]; sh_old_r[0] = sh_prot[fi];
+                            sh_px[fi] = nx; sh_py[fi] = ny; sh_prot[fi] = nr;
+                        }
+                    } else if (roll < 0.90f && pr.n_mov >= 2u) {
+                        uint32_t ma = pt_rand_u(&rng, pr.n_mov);
+                        uint32_t mb = pt_rand_u(&rng, pr.n_mov);
+                        uint32_t ia = mov_indices[ma];
+                        uint32_t ib = mov_indices[mb];
+                        if (ia != ib && fps[ia].compat_id == fps[ib].compat_id && fps[ia].rail_axis < 0 && fps[ib].rail_axis < 0) {
+                            sh_mv_cnt = 2u;
+                            sh_mv_fi[0] = ia; sh_old_x[0] = sh_px[ia]; sh_old_y[0] = sh_py[ia]; sh_old_r[0] = sh_prot[ia];
+                            sh_mv_fi[1] = ib; sh_old_x[1] = sh_px[ib]; sh_old_y[1] = sh_py[ib]; sh_old_r[1] = sh_prot[ib];
+                            sh_px[ia] = sh_old_x[1]; sh_py[ia] = sh_old_y[1];
+                            sh_px[ib] = sh_old_x[0]; sh_py[ib] = sh_old_y[0];
+                            sh_prot[ia] = pt_pick_allowed_rot(fps[ia].allowed_rot_mask, &rng);
+                            sh_prot[ib] = pt_pick_allowed_rot(fps[ib].allowed_rot_mask, &rng);
+                        } else {
+                            sh_skip_step = 1u;
+                        }
+                    } else {
+                        uint32_t mi = pt_rand_u(&rng, pr.n_mov);
+                        uint32_t fi = mov_indices[mi];
+                        float dx = pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * 1.2f);
+                        float dy = pt_snap05((pt_rand01(&rng) * 2.0f - 1.0f) * 1.2f);
+                        if (fps[fi].rail_axis >= 0 || (fabsf(dx) < 1e-4f && fabsf(dy) < 1e-4f)) {
+                            sh_skip_step = 1u;
+                        } else {
+                            uint32_t cnt = 1u;
+                            sh_mv_fi[0] = fi;
+                            uint8_t nc = mov_cluster_cnt[mi];
+                            for (uint8_t k = 0u; k < nc && cnt < 4u; ++k) {
+                                int32_t nfi = mov_cluster_nb[mi * 4u + k];
+                                if (nfi >= 0 && fps[nfi].rail_axis < 0) {
+                                    sh_mv_fi[cnt++] = (uint32_t)nfi;
+                                }
+                            }
+                            sh_mv_cnt = cnt;
+                            for (uint32_t k = 0u; k < cnt; ++k) {
+                                uint32_t idx = sh_mv_fi[k];
+                                sh_old_x[k] = sh_px[idx]; sh_old_y[k] = sh_py[idx]; sh_old_r[k] = sh_prot[idx];
+                                sh_px[idx] += dx;
+                                sh_py[idx] += dy;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        __syncthreads();
+
+        if (sh_skip_step != 0u) {
+            continue;
+        }
+
+        bool local_bad = false;
+        if (!is_init_eval && sh_mv_cnt > 0u) {
+            for (uint32_t k = 0u; k < sh_mv_cnt; ++k) {
+                uint32_t fi = sh_mv_fi[k];
+                const GpuPlacerFp& fp = fps[fi];
+                float px = sh_px[fi];
+                float py = sh_py[fi];
+                uint8_t ri = sh_prot[fi];
+                float bx0, by0, bx1, by1;
+                pt_crtyd_bbox(fp, px, py, ri, bx0, by0, bx1, by1);
+
+                if (tid == 0u) {
+                    if (fp.rail_axis < 0) {
+                        if (fp.has_region_box) {
+                            if (px < fp.reg_x0 || px > fp.reg_x1 || py < fp.reg_y0 || py > fp.reg_y1 ||
+                                bx0 < fp.reg_x0 - 0.6f || bx1 > fp.reg_x1 + 0.6f ||
+                                by0 < fp.reg_y0 - 0.6f || by1 > fp.reg_y1 + 0.6f) {
+                                local_bad = true;
+                            }
+                        } else {
+                            if (bx0 < fp.reg_x0 || bx1 > fp.reg_x1 || by0 < fp.reg_y0 || by1 > fp.reg_y1) {
+                                local_bad = true;
+                            }
+                        }
+                        if (pr.edge_margin > 0.0f && !local_bad) {
+                            float req = pr.edge_margin + 0.02f;
+                            if (pt_sample_sdf(edge_sdf, pr, bx0, by0) < req ||
+                                pt_sample_sdf(edge_sdf, pr, bx1, by0) < req ||
+                                pt_sample_sdf(edge_sdf, pr, bx1, by1) < req ||
+                                pt_sample_sdf(edge_sdf, pr, bx0, by1) < req) {
+                                local_bad = true;
+                            }
+                        }
+                    }
+                    if (!local_bad) {
+                        uint8_t sbit = (fp.side == 3u) ? 2u : 1u;
+                        if ((pt_sample_keepout(keepout_mask, pr, px, py) & sbit) != 0u ||
+                            (pt_sample_keepout(keepout_mask, pr, bx0, by0) & sbit) != 0u ||
+                            (pt_sample_keepout(keepout_mask, pr, bx1, by0) & sbit) != 0u ||
+                            (pt_sample_keepout(keepout_mask, pr, bx1, by1) & sbit) != 0u ||
+                            (pt_sample_keepout(keepout_mask, pr, bx0, by1) & sbit) != 0u) {
+                            local_bad = true;
+                        }
+                    }
+                    if (!local_bad && pr.auto_ground_domain && pr.has_agnd_sdf && fp.ground_dom != 0u) {
+                        float cs = fp.cos_r[ri & 3u];
+                        float sn = fp.sin_r[ri & 3u];
+                        for (uint32_t pi = 0u; pi < fp.pad_count && !local_bad; ++pi) {
+                            const GpuPlacerPad& gp = pads[fp.pad_start + pi];
+                            if (gp.is_npth) continue;
+                            float wpx = px + gp.lx * cs + gp.ly * sn;
+                            float wpy = py - gp.lx * sn + gp.ly * cs;
+                            float sd = pt_sample_sdf(agnd_sdf, pr, wpx, wpy);
+                            if (fp.ground_dom == 1u && sd < 0.27f) local_bad = true;
+                            if (fp.ground_dom == 2u && sd > -0.22f) local_bad = true;
+                        }
+                    }
+                    if (!local_bad && fp.side == 0u && pr.n_pre_segs > 0u) {
+                        float cs = fp.cos_r[ri & 3u];
+                        float sn = fp.sin_r[ri & 3u];
+                        for (uint32_t pi = 0u; pi < fp.pad_count && !local_bad; ++pi) {
+                            const GpuPlacerPad& gp = pads[fp.pad_start + pi];
+                            if (gp.is_npth || !gp.is_fcu) continue;
+                            float wpx = px + gp.lx * cs + gp.ly * sn;
+                            float wpy = py - gp.lx * sn + gp.ly * cs;
+                            for (uint32_t si = 0u; si < pr.n_pre_segs; ++si) {
+                                const GpuPlacerPreSeg& sg = pre_segs[si];
+                                if (sg.net_id == gp.net_id) continue;
+                                float req = gp.radius + sg.half_w + pr.diff_clearance;
+                                if (pt_seg_dist_f(wpx, wpy, sg.ax, sg.ay, sg.bx, sg.by) < req) {
+                                    local_bad = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                float ebx0 = bx0 - pr.courtyard_margin * 0.5f;
+                float eby0 = by0 - pr.courtyard_margin * 0.5f;
+                float ebx1 = bx1 + pr.courtyard_margin * 0.5f;
+                float eby1 = by1 + pr.courtyard_margin * 0.5f;
+                for (uint32_t j = tid; j < pr.n_fps && !local_bad; j += PT_THREADS) {
+                    if (j == fi || fps[j].side != fp.side) continue;
+                    float obx0, oby0, obx1, oby1;
+                    pt_crtyd_bbox(fps[j], sh_px[j], sh_py[j], sh_prot[j], obx0, oby0, obx1, oby1);
+                    float hm = pr.courtyard_margin * 0.5f;
+                    if (ebx0 <= obx1 + hm && ebx1 >= obx0 - hm && eby0 <= oby1 + hm && eby1 >= oby0 - hm) {
+                        local_bad = true;
+                    }
+                }
+
+                for (uint32_t h = tid; h < pr.n_holes && !local_bad; h += PT_THREADS) {
+                    const GpuPlacerHole& hl = holes[h];
+                    if (hl.owner_fp == (int32_t)fi) continue;
+                    float r_tot = hl.r + pr.hole_margin;
+                    float hx0 = fminf(hl.ax, hl.bx) - r_tot;
+                    float hy0 = fminf(hl.ay, hl.by) - r_tot;
+                    float hx1 = fmaxf(hl.ax, hl.bx) + r_tot;
+                    float hy1 = fmaxf(hl.ay, hl.by) + r_tot;
+                    if (hx1 < bx0 || hx0 > bx1 || hy1 < by0 || hy0 > by1) continue;
+                    if (hl.ax >= bx0 && hl.ax <= bx1 && hl.ay >= by0 && hl.ay <= by1) {
+                        local_bad = true;
+                        break;
+                    }
+                    float cx[4] = {bx0, bx1, bx1, bx0};
+                    float cy[4] = {by0, by0, by1, by1};
+                    for (int e = 0; e < 4; ++e) {
+                        int ne = (e + 1) & 3;
+                        if (pt_seg_seg_dist_f(hl.ax, hl.ay, hl.bx, hl.by, cx[e], cy[e], cx[ne], cy[ne]) < r_tot) {
+                            local_bad = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        unsigned any_bad = __syncthreads_or(local_bad ? 1u : 0u);
+
+        if (any_bad != 0u) {
+            if (tid == 0u) {
+                for (uint32_t k = 0u; k < sh_mv_cnt; ++k) {
+                    uint32_t idx = sh_mv_fi[k];
+                    sh_px[idx] = sh_old_x[k];
+                    sh_py[idx] = sh_old_y[k];
+                    sh_prot[idx] = sh_old_r[k];
+                }
+                if (sh_do_swap != 0u) {
+                    int16_t tmp = sh_swaps[sh_sw_a];
+                    sh_swaps[sh_sw_a] = sh_swaps[sh_sw_b];
+                    sh_swaps[sh_sw_b] = tmp;
+                }
+            }
+            __syncthreads();
+            continue;
+        }
+
+        if (tid == 0u) sh_n_edges = 0u;
+        __syncthreads();
+
+        float my_wmst = 0.0f;
+        if (tid < pr.n_nets) {
+            const GpuPlacerNet& net = nets[tid];
+            float wx[PT_MAX_NETPINS], wy[PT_MAX_NETPINS];
+            uint16_t wfp[PT_MAX_NETPINS];
+            uint8_t wfcu[PT_MAX_NETPINS], wbody[PT_MAX_NETPINS];
+            uint32_t np = 0u;
+
+            for (uint32_t k = 0u; k < net.static_len && np < PT_MAX_NETPINS; ++k) {
+                const GpuPlacerPin& sp = static_pins[net.static_start + k];
+                uint32_t fi = sp.fp_idx;
+                uint8_t ri = sh_prot[fi] & 3u;
+                float cs = fps[fi].cos_r[ri];
+                float sn = fps[fi].sin_r[ri];
+                wx[np] = sh_px[fi] + sp.lx * cs + sp.ly * sn;
+                wy[np] = sh_py[fi] - sp.lx * sn + sp.ly * cs;
+                wfp[np] = (uint16_t)fi;
+                wfcu[np] = sp.is_fcu;
+                wbody[np] = sp.has_inner_body;
+                ++np;
+            }
+            if (net.dom_id >= 0) {
+                GpuPlacerDomain dm = doms[net.dom_id];
+                for (uint32_t s = dm.slot_start; s < dm.slot_start + dm.slot_count && np < PT_MAX_NETPINS; ++s) {
+                    if (sh_swaps[s] == (int16_t)net.swap_sym) {
+                        const GpuPlacerSwapSlot& sl = swap_slots_meta[s];
+                        uint32_t fi = sl.fp_idx;
+                        uint8_t ri = sh_prot[fi] & 3u;
+                        float cs = fps[fi].cos_r[ri];
+                        float sn = fps[fi].sin_r[ri];
+                        wx[np] = sh_px[fi] + sl.lx * cs + sl.ly * sn;
+                        wy[np] = sh_py[fi] - sl.lx * sn + sl.ly * cs;
+                        wfp[np] = (uint16_t)fi;
+                        wfcu[np] = sl.is_fcu;
+                        wbody[np] = sl.has_inner_body;
+                        ++np;
+                    }
+                }
+            }
+
+            if (np >= 2u) {
+                float min_d[PT_MAX_NETPINS];
+                uint8_t parent[PT_MAX_NETPINS];
+                uint32_t vis = 1u;
+                min_d[0] = 0.0f;
+                parent[0] = 0u;
+                for (uint32_t k = 1u; k < np; ++k) {
+                    min_d[k] = hypotf(wx[0] - wx[k], wy[0] - wy[k]);
+                    parent[k] = 0u;
+                }
+                float net_len = 0.0f;
+                for (uint32_t it = 1u; it < np; ++it) {
+                    uint32_t best_u = 255u;
+                    float best_d = 1e20f;
+                    for (uint32_t k = 1u; k < np; ++k) {
+                        if (((vis >> k) & 1u) == 0u && min_d[k] < best_d) {
+                            best_d = min_d[k];
+                            best_u = k;
+                        }
+                    }
+                    if (best_u >= np) break;
+                    vis |= (1u << best_u);
+                    uint32_t pu = parent[best_u];
+                    uint16_t fa = wfp[pu], fb = wfp[best_u];
+                    if (fa != fb) {
+                        net_len += best_d;
+                        if (wfcu[pu] && wfcu[best_u] && !net.is_in2_rail && best_d > 0.05f) {
+                            uint32_t eidx = atomicAdd(&sh_n_edges, 1u);
+                            if (eidx < PT_MAX_EDGES) {
+                                sh_ex0[eidx] = wx[pu]; sh_ey0[eidx] = wy[pu];
+                                sh_ex1[eidx] = wx[best_u]; sh_ey1[eidx] = wy[best_u];
+                                sh_efa[eidx] = fa; sh_efb[eidx] = fb;
+                                sh_enid[eidx] = net.net_id;
+                                sh_eba[eidx] = wbody[pu]; sh_ebb[eidx] = wbody[best_u];
+                            }
+                        }
+                    }
+                    for (uint32_t k = 1u; k < np; ++k) {
+                        if (((vis >> k) & 1u) == 0u) {
+                            float d = hypotf(wx[best_u] - wx[k], wy[best_u] - wy[k]);
+                            if (d < min_d[k]) {
+                                min_d[k] = d;
+                                parent[k] = (uint8_t)best_u;
+                            }
+                        }
+                    }
+                }
+                my_wmst = net.weight * net_len;
+            }
+        }
+        __syncthreads();
+
+        uint32_t ne = (sh_n_edges < PT_MAX_EDGES) ? sh_n_edges : PT_MAX_EDGES;
+        float my_pen = my_wmst;
+
+        for (uint32_t i = tid; i < ne; i += PT_THREADS) {
+            float ax = sh_ex0[i], ay = sh_ey0[i], bx = sh_ex1[i], by = sh_ey1[i];
+            int32_t nid_a = sh_enid[i];
+
+            for (uint32_t j = i + 1u; j < ne; ++j) {
+                if (sh_enid[j] == nid_a) continue;
+                float cx = sh_ex0[j], cy = sh_ey0[j], dx = sh_ex1[j], dy = sh_ey1[j];
+                if ((fabsf(ax - cx) + fabsf(ay - cy) < 0.04f) ||
+                    (fabsf(ax - dx) + fabsf(ay - dy) < 0.04f) ||
+                    (fabsf(bx - cx) + fabsf(by - cy) < 0.04f) ||
+                    (fabsf(bx - dx) + fabsf(by - dy) < 0.04f)) continue;
+                if (pt_seg_cross_f(ax, ay, bx, by, cx, cy, dx, dy)) {
+                    my_pen += 6.5f;
+                }
+            }
+
+            for (uint32_t fs = 0u; fs < pr.n_pre_segs; ++fs) {
+                if (pre_segs[fs].net_id == nid_a) continue;
+                if (pt_seg_cross_f(ax, ay, bx, by, pre_segs[fs].ax, pre_segs[fs].ay, pre_segs[fs].bx, pre_segs[fs].by)) {
+                    my_pen += 7.5f;
+                }
+            }
+
+            float min_ex = fminf(ax, bx), max_ex = fmaxf(ax, bx);
+            float min_ey = fminf(ay, by), max_ey = fmaxf(ay, by);
+            for (uint32_t bi = 0u; bi < pr.n_barriers; ++bi) {
+                const GpuPlacerBarrier& br = barriers[bi];
+                if (max_ex < br.x0 || min_ex > br.x1 || max_ey < br.y0 || min_ey > br.y1) continue;
+                bool ex_hit = false;
+                for (uint32_t e = 0u; e < br.n_exempt; ++e) {
+                    if (br.exempt[e] == nid_a) { ex_hit = true; break; }
+                }
+                if (ex_hit) continue;
+                bool bhit = (ax >= br.x0 && ax <= br.x1 && ay >= br.y0 && ay <= br.y1) ||
+                            (bx >= br.x0 && bx <= br.x1 && by >= br.y0 && by <= br.y1) ||
+                            pt_seg_cross_f(ax, ay, bx, by, br.x0, br.y0, br.x1, br.y0) ||
+                            pt_seg_cross_f(ax, ay, bx, by, br.x1, br.y0, br.x1, br.y1) ||
+                            pt_seg_cross_f(ax, ay, bx, by, br.x1, br.y1, br.x0, br.y1) ||
+                            pt_seg_cross_f(ax, ay, bx, by, br.x0, br.y1, br.x0, br.y0);
+                if (bhit) my_pen += br.penalty;
+            }
+
+            uint16_t fa = sh_efa[i], fb = sh_efb[i];
+            if (fps[fa].is_movable && sh_eba[i]) {
+                float ix0, iy0, ix1, iy1;
+                pt_inner_bbox(fps[fa], sh_px[fa], sh_py[fa], sh_prot[fa], ix0, iy0, ix1, iy1);
+                if (!(ax >= ix0 && ax <= ix1 && ay >= iy0 && ay <= iy1)) {
+                    if (pt_seg_cross_f(ax, ay, bx, by, ix0, iy0, ix1, iy0) ||
+                        pt_seg_cross_f(ax, ay, bx, by, ix1, iy0, ix1, iy1) ||
+                        pt_seg_cross_f(ax, ay, bx, by, ix1, iy1, ix0, iy1) ||
+                        pt_seg_cross_f(ax, ay, bx, by, ix0, iy1, ix0, iy0)) {
+                        my_pen += 2.0f;
+                    }
+                }
+            }
+            if (fps[fb].is_movable && sh_ebb[i]) {
+                float ix0, iy0, ix1, iy1;
+                pt_inner_bbox(fps[fb], sh_px[fb], sh_py[fb], sh_prot[fb], ix0, iy0, ix1, iy1);
+                if (!(bx >= ix0 && bx <= ix1 && by >= iy0 && by <= iy1)) {
+                    if (pt_seg_cross_f(ax, ay, bx, by, ix0, iy0, ix1, iy0) ||
+                        pt_seg_cross_f(ax, ay, bx, by, ix1, iy0, ix1, iy1) ||
+                        pt_seg_cross_f(ax, ay, bx, by, ix1, iy1, ix0, iy1) ||
+                        pt_seg_cross_f(ax, ay, bx, by, ix0, iy1, ix0, iy0)) {
+                        my_pen += 2.0f;
+                    }
+                }
+            }
+        }
+
+        for (uint32_t mi = tid; mi < pr.n_max_dist; mi += PT_THREADS) {
+            const GpuPlacerMaxDist& md = max_dists[mi];
+            float d = hypotf(sh_px[md.fp_a] - sh_px[md.fp_b], sh_py[md.fp_a] - sh_py[md.fp_b]);
+            if (d > md.max_mm) {
+                float ex = d - md.max_mm;
+                my_pen += md.weight * ex * ex;
+            }
+        }
+
+        sh_red[tid] = my_pen;
+        __syncthreads();
+
+        for (uint32_t s = PT_THREADS >> 1; s > 0u; s >>= 1) {
+            if (tid < s) sh_red[tid] += sh_red[tid + s];
+            __syncthreads();
+        }
+
+        if (tid == 0u) {
+            float new_cost = sh_red[0];
+            if (is_init_eval) {
+                sh_cur_cost = new_cost;
+                if (new_cost < sh_best_cost) {
+                    sh_best_cost = new_cost;
+                }
+            } else {
+                float dc = new_cost - sh_cur_cost;
+                if (dc <= 0.0f || pt_rand01(&rng) < expf(-dc / temp)) {
+                    sh_cur_cost = new_cost;
+                    if (new_cost < sh_best_cost) {
+                        sh_best_cost = new_cost;
+                        for (uint32_t k = 0u; k < pr.n_mov; ++k) {
+                            uint32_t fi = mov_indices[k];
+                            rep_best_px[fp_base + fi] = sh_px[fi];
+                            rep_best_py[fp_base + fi] = sh_py[fi];
+                            rep_best_prot[fp_base + fi] = sh_prot[fi];
+                        }
+                        for (uint32_t k = 0u; k < pr.n_swaps; ++k) {
+                            rep_best_swaps[sw_base + k] = sh_swaps[k];
+                        }
+                    }
+                } else {
+                    for (uint32_t k = 0u; k < sh_mv_cnt; ++k) {
+                        uint32_t idx = sh_mv_fi[k];
+                        sh_px[idx] = sh_old_x[k];
+                        sh_py[idx] = sh_old_y[k];
+                        sh_prot[idx] = sh_old_r[k];
+                    }
+                    if (sh_do_swap != 0u) {
+                        int16_t tmp = sh_swaps[sh_sw_a];
+                        sh_swaps[sh_sw_a] = sh_swaps[sh_sw_b];
+                        sh_swaps[sh_sw_b] = tmp;
+                    }
+                }
+            }
+        }
+        __syncthreads();
+    }
+
+    for (uint32_t i = tid; i < pr.n_fps; i += PT_THREADS) {
+        rep_px[fp_base + i] = sh_px[i];
+        rep_py[fp_base + i] = sh_py[i];
+        rep_prot[fp_base + i] = sh_prot[i];
+    }
+    if (tid < pr.n_swaps) {
+        rep_swaps[sw_base + tid] = sh_swaps[tid];
+    }
+    if (tid == 0u) {
+        rep_cur_cost[rid] = sh_cur_cost;
+        rep_best_cost[rid] = sh_best_cost;
+        rep_rng[rid] = rng;
+    }
+}

@@ -13,8 +13,15 @@
         "ADCA_D7",
         "ADC_CLK_MCU"
       ],
-      "preferred_layers": ["F"],
-      "rect_mm": [69.85, -8.55, 86.0, -5.05],
+      "preferred_layers": [
+        "F"
+      ],
+      "rect_mm": [
+        69.85,
+        -8.55,
+        86.0,
+        -5.05
+      ],
       "outside_penalty_mult": 1.0,
       "repel_foreign_step_mult": 25.0,
       "repel_foreign_via_mm": 250.0
@@ -32,35 +39,69 @@
         "ADCB_D7",
         "ADC_CLKB_MCU"
       ],
-      "preferred_layers": ["F"],
-      "rect_mm": [69.85, 4.55, 89.05, 8.55],
+      "preferred_layers": [
+        "F"
+      ],
+      "rect_mm": [
+        69.85,
+        4.55,
+        89.05,
+        8.55
+      ],
       "outside_penalty_mult": 1.0,
       "repel_foreign_step_mult": 25.0,
       "repel_foreign_via_mm": 200.0
     },
     {
       "id": "adc_clk_north_edge",
-      "nets": ["ADC_CLK_MCU"],
-      "preferred_layers": ["F"],
-      "rect_mm": [69.0, -8.55, 87.35, -8.05],
+      "nets": [
+        "ADC_CLK_MCU"
+      ],
+      "preferred_layers": [
+        "F"
+      ],
+      "rect_mm": [
+        69.0,
+        -8.55,
+        87.35,
+        -8.05
+      ],
       "outside_penalty_mult": 1.6,
       "repel_foreign_step_mult": 20.0,
       "repel_foreign_via_mm": 150.0
     },
     {
       "id": "adc_clkb_south_edge",
-      "nets": ["ADC_CLKB_MCU"],
-      "preferred_layers": ["F"],
-      "rect_mm": [69.0, 8.05, 89.0, 8.55],
+      "nets": [
+        "ADC_CLKB_MCU"
+      ],
+      "preferred_layers": [
+        "F"
+      ],
+      "rect_mm": [
+        69.0,
+        8.05,
+        89.0,
+        8.55
+      ],
       "outside_penalty_mult": 1.6,
       "repel_foreign_step_mult": 20.0,
       "repel_foreign_via_mm": 150.0
     },
     {
       "id": "vbus_north_in2",
-      "nets": ["+5V_VBUS"],
-      "preferred_layers": ["In2"],
-      "rect_mm": [38.5, -8.55, 120.0, -7.85],
+      "nets": [
+        "+5V_VBUS"
+      ],
+      "preferred_layers": [
+        "In2"
+      ],
+      "rect_mm": [
+        38.5,
+        -8.55,
+        120.0,
+        -7.85
+      ],
       "outside_penalty_mult": 1.0,
       "repel_foreign_step_mult": 4.0,
       "repel_foreign_via_mm": 60.0
@@ -70,28 +111,44 @@
   "pin_swap_groups": [
     {
       "name": "pod",
-      "nets": ["POD_CH0", "POD_CH1", "POD_CH2", "POD_CH3"]
+      "nets": [
+        "POD_CH0",
+        "POD_CH1",
+        "POD_CH2",
+        "POD_CH3"
+      ]
     },
     {
       "name": "north_ctrl",
       "nets": [
         "ADC_S2",
+        "BTN_MODE_N",
+        "CH1_OFS_PWM",
         "ADC_S1",
-        "CH2_GAIN_LO",
         "CH1_GAIN_LO",
-        "LCD_BLK_GATE_N",
-        "BTN_ASK_AI_N"
+        "CH2_OFS_PWM",
+        "CH2_RNG_X3",
+        "CH2_RNG_DIV",
+        "CH2_GAIN_LO",
+        "CH1_RNG_X3",
+        "CH1_RNG_DIV"
       ]
     },
     {
-      "name": "south_adc_btn",
+      "name": "south_adc",
       "nets": [
-        "CH1_DC_SENSE",
         "CH2_DC_SENSE",
-        "BTN_DOWN_N",
-        "BTN_UP_N",
-        "BTN_MODE_N",
+        "CH1_DC_SENSE",
         "VBUS_SENSE"
+      ]
+    },
+    {
+      "name": "south_ctrl",
+      "nets": [
+        "BTN_ASK_AI_N",
+        "BTN_UP_N",
+        "BTN_DOWN_N",
+        "LCD_BLK_GATE_N"
       ]
     }
   ]
