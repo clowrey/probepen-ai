@@ -2252,6 +2252,49 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                                         ++cnt;
                                     }
                                 }
+                            } else {
+                                float nx0, ny0, nx1, ny1;
+                                pt_crtyd_bbox(fp, nx, ny, sh_prot[fi], nx0, ny0, nx1, ny1);
+                                float em = pr.courtyard_margin;
+                                float ex0 = nx0 - em, ey0 = ny0 - em, ex1 = nx1 + em, ey1 = ny1 + em;
+                                bool abort_disp = false;
+                                for (uint32_t m = 0u; m < pr.n_mov; ++m) {
+                                    uint32_t fj = mov_indices[m];
+                                    if (fj == fi || fps[fj].side != fp.side) continue;
+                                    float jx0, jy0, jx1, jy1;
+                                    pt_crtyd_bbox(fps[fj], sh_px[fj], sh_py[fj], sh_prot[fj], jx0, jy0, jx1, jy1);
+                                    if (ex0 < jx1 && ex1 > jx0 && ey0 < jy1 && ey1 > jy0) {
+                                        if (fps[fj].rail_axis >= 0 || cnt >= 3u) {
+                                            abort_disp = true;
+                                            break;
+                                        }
+                                        sh_mv_fi[cnt] = fj;
+                                        sh_old_x[cnt] = sh_px[fj];
+                                        sh_old_y[cnt] = sh_py[fj];
+                                        sh_old_r[cnt] = sh_prot[fj];
+                                        ++cnt;
+                                    }
+                                }
+                                if (!abort_disp) {
+                                    if (cnt == 2u) {
+                                        uint32_t fj = sh_mv_fi[1];
+                                        sh_px[fj] = sh_old_x[0];
+                                        sh_py[fj] = sh_old_y[0];
+                                        sh_prot[fj] = pt_pick_allowed_rot(fps[fj].allowed_rot_mask, &rng);
+                                    } else if (cnt == 3u) {
+                                        bool wide_x = (nx1 - nx0) >= (ny1 - ny0);
+                                        uint32_t fa = sh_mv_fi[1];
+                                        uint32_t fb = sh_mv_fi[2];
+                                        float ox = wide_x ? 0.65f : 0.0f;
+                                        float oy = wide_x ? 0.0f : 0.65f;
+                                        sh_px[fa] = pt_snap05(sh_old_x[0] - ox);
+                                        sh_py[fa] = pt_snap05(sh_old_y[0] - oy);
+                                        sh_prot[fa] = pt_pick_allowed_rot(fps[fa].allowed_rot_mask, &rng);
+                                        sh_px[fb] = pt_snap05(sh_old_x[0] + ox);
+                                        sh_py[fb] = pt_snap05(sh_old_y[0] + oy);
+                                        sh_prot[fb] = pt_pick_allowed_rot(fps[fb].allowed_rot_mask, &rng);
+                                    }
+                                }
                             }
                             sh_mv_cnt = cnt;
                         }

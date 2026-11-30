@@ -143,5 +143,5 @@
   "num_starts": 256,
   "sa_steps": 300000,
   "route_top_k": 12,
-  "seed": 811
+  "seed": 947
 }

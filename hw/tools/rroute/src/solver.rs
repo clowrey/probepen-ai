@@ -2624,6 +2624,11 @@ fn viaopt_single_sweep(
         let old_in2 = route_in2_mm(&old);
         rip_up_route(grid, &old);
 
+        let eff_in2_mult = if old_vias >= 3 && old_in2 > 0.5 {
+            (params[ti].in2_cost_mult as f64) * 2.2
+        } else {
+            params[ti].in2_cost_mult as f64
+        };
         let new_r = route_single_task_viaopt(
             board,
             grid,
@@ -2631,7 +2636,7 @@ fn viaopt_single_sweep(
             scratch,
             &tasks[ti],
             1e6,
-            params[ti].in2_cost_mult as f64,
+            eff_in2_mult,
             via_cost_mult,
             static_fast,
             450_000,
@@ -2673,7 +2678,8 @@ fn find_top_via_blockers(
     vias_a: &[(usize, usize)],
     max_blockers: usize,
 ) -> Vec<usize> {
-    let max_pair_d2 = 4.5f64 * 4.5f64 + 1e-9;
+    let max_pair_mm = if vias_a.len() >= 3 { 8.5f64 } else { 4.5f64 };
+    let max_pair_d2 = max_pair_mm * max_pair_mm + 1e-9;
     let pad_pair = (0.5 / RES).ceil() as isize;
     let pad_single = (0.8 / RES).ceil() as isize;
 
@@ -2842,7 +2848,7 @@ fn minimize_vias_post_converge(
                 &ti_by_net,
                 net_a,
                 &vias_a,
-                3,
+                if vias_a.len() >= 3 { 4 } else { 3 },
             );
             if blockers.is_empty() {
                 continue;
@@ -2854,8 +2860,14 @@ fn minimize_vias_post_converge(
                 };
                 let old_a_vias = old_a.vias.len();
                 let old_sum_vias = old_a_vias + old_b.vias.len();
-                let old_a_in2 = route_in2_mm(&old_a) + 0.5;
+                let old_a_in2_raw = route_in2_mm(&old_a);
+                let old_a_in2 = old_a_in2_raw + 0.5;
                 let old_b_in2 = route_in2_mm(&old_b) + 0.5;
+                let eff_a_in2 = if old_a_vias >= 3 && old_a_in2_raw > 0.5 {
+                    (params[ti_a].in2_cost_mult as f64) * 2.2
+                } else {
+                    params[ti_a].in2_cost_mult as f64
+                };
                 rip_up_route(grid, &old_a);
                 rip_up_route(grid, &old_b);
 
@@ -2866,7 +2878,7 @@ fn minimize_vias_post_converge(
                     scratch,
                     &tasks[ti_a],
                     1e6,
-                    params[ti_a].in2_cost_mult as f64,
+                    eff_a_in2,
                     4.0,
                     static_fast,
                     220_000,
@@ -2981,13 +2993,21 @@ fn minimize_vias_post_converge(
         let mut old_sum_hops = 0usize;
         let mut old_sum_len = 0.0;
         let mut in2_limits: HashMap<usize, f64> = HashMap::with_capacity(group.len());
+        let mut eff_in2_mults: HashMap<usize, f64> = HashMap::with_capacity(group.len());
         let mut all_present = true;
         for &gti in &group {
             if let Some(r) = routes[gti].take() {
+                let r_in2 = route_in2_mm(&r);
+                let mult = if r.vias.len() >= 3 && r_in2 > 0.5 {
+                    (params[gti].in2_cost_mult as f64) * 2.2
+                } else {
+                    params[gti].in2_cost_mult as f64
+                };
                 old_sum_vias += r.vias.len();
                 old_sum_hops += count_short_via_hops(&r.vias, 3.0);
                 old_sum_len += route_wirelength_mm(&r);
-                in2_limits.insert(gti, route_in2_mm(&r) + 0.5);
+                in2_limits.insert(gti, r_in2 + 0.5);
+                eff_in2_mults.insert(gti, mult);
                 old_routes.push((gti, r));
             } else {
                 all_present = false;
@@ -3024,7 +3044,7 @@ fn minimize_vias_post_converge(
                     scratch,
                     &tasks[gti],
                     1e6,
-                    params[gti].in2_cost_mult as f64,
+                    eff_in2_mults[&gti],
                     3.5,
                     static_fast,
                     180_000,
@@ -3160,41 +3180,52 @@ fn consolidate_supply_vias_post_converge(
     grid.hist.fill(0.0);
 
     let mut via_saved = 0usize;
-    for (ti, _) in supply_tis {
-        let Some(old) = routes[ti].take() else {
-            continue;
-        };
-        let old_vias = old.vias.len();
-        rip_up_route(grid, &old);
+    let supply_ids: Vec<usize> = supply_tis.iter().map(|&(ti, _)| ti).collect();
+    for &supply_via_mult in &[4.0f64, 7.0f64] {
+        let mut pass_tis: Vec<(usize, usize)> = supply_ids
+            .iter()
+            .filter_map(|&ti| {
+                let v = routes[ti].as_ref()?.vias.len();
+                if v > 1 { Some((ti, v)) } else { None }
+            })
+            .collect();
+        pass_tis.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        for (ti, _) in pass_tis {
+            let Some(old) = routes[ti].take() else {
+                continue;
+            };
+            let old_vias = old.vias.len();
+            rip_up_route(grid, &old);
 
-        let new_r = route_single_task_viaopt(
-            board,
-            grid,
-            plan,
-            scratch,
-            &tasks[ti],
-            1e6,
-            params[ti].in2_cost_mult as f64,
-            2.6,
-            static_fast,
-            450_000,
-        );
-        stamp_route(grid, &new_r);
-        let conflict_free = new_r.complete
-            && new_r
-                .stamped
-                .iter()
-                .all(|&li| !cell_has_real_conflict(grid, li, diff_pair_partners));
-        let fewer_vias = new_r.vias.len() < old_vias;
-        let pour_ok = fewer_vias && conflict_free && backend.check_pour_connectivity(board, grid).ok;
+            let new_r = route_single_task_viaopt(
+                board,
+                grid,
+                plan,
+                scratch,
+                &tasks[ti],
+                1e6,
+                params[ti].in2_cost_mult as f64,
+                supply_via_mult,
+                static_fast,
+                450_000,
+            );
+            stamp_route(grid, &new_r);
+            let conflict_free = new_r.complete
+                && new_r
+                    .stamped
+                    .iter()
+                    .all(|&li| !cell_has_real_conflict(grid, li, diff_pair_partners));
+            let fewer_vias = new_r.vias.len() < old_vias;
+            let pour_ok = fewer_vias && conflict_free && backend.check_pour_connectivity(board, grid).ok;
 
-        if conflict_free && fewer_vias && pour_ok {
-            via_saved += old_vias - new_r.vias.len();
-            routes[ti] = Some(new_r);
-        } else {
-            rip_up_route(grid, &new_r);
-            stamp_route(grid, &old);
-            routes[ti] = Some(old);
+            if conflict_free && fewer_vias && pour_ok {
+                via_saved += old_vias - new_r.vias.len();
+                routes[ti] = Some(new_r);
+            } else {
+                rip_up_route(grid, &new_r);
+                stamp_route(grid, &old);
+                routes[ti] = Some(old);
+            }
         }
     }
 
