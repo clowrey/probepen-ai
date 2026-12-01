@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from build123d import Axis, Box, Color, Compound, Cylinder, Location, export_step, fillet
+from build123d import Axis, Box, Color, Compound, Cylinder, Location, Plane, Polygon, export_step, extrude, fillet
 
 ROOT = Path(__file__).resolve().parents[1]
 GEOM = ROOT / "hw" / "out" / "fp_geometry.json"
@@ -190,8 +190,9 @@ def usb_c_hro(pads):
     From the HRO drawing: steel shell 8.94 wide, 7.35 long, 3.26 tall on the board; opening 8.34 x 2.56;
     tongue 0.70 thick; two 0.50 locating pegs 5.78 apart; shell legs 1.10 (pin end) and 0.80 wide reaching 1.01
     below the seating plane, at the footprint's 8.64-apart slots; 16 SMD tails 0.20 wide reaching 0.40 past the
-    shell (two per VBUS/GND pad). Not on the drawing, so taken from the vendor model this replaces: 0.3 walls, the
-    ~1.0 outer corner radius, the 6.6 tongue width, the cavity depth (4.0; the black body fills the rear) and the
+    shell (two per VBUS/GND pad), gold flashed. Not on the drawing, so taken from the vendor model this replaces:
+    0.3 walls, the ~1.0 outer corner radius, the side walls' raised bottom edge with the legs folded down out of
+    them between relief slots, the 6.6 tongue width, the cavity depth (4.0; the black body fills the rear) and the
     peg length.
     """
     length, height = 7.35, 3.26
@@ -199,6 +200,16 @@ def usb_c_hro(pads):
     z_in, h_in = (height - 2.56) / 2, 2.56          # opening floor and height
     shell = rounded_tube(8.94, height, 1.0, y_back, y_front, 0.0, SILVER, "shell")
     shell = shell - rounded_tube(8.34, h_in, 0.7, y_back - 0.1, y_front + 0.1, z_in, SILVER, "opening")
+    # Side walls: the bottom edge stands 0.55 off the board; the legs are tabs of the wall folded down, each beside
+    # 0.4 relief slots up to 1.4. Rear leg (1.10) straight down at the pin end; front leg (0.80) the narrow end of a
+    # 1.54 tab between two slots, narrowing along the fold.
+    edge, slot_top = 0.55, 1.4
+    rear = (y_back, y_back + 1.10)                  # footprint y extents of the legs
+    front = (0.65, 1.45)
+    for sx in (-1, 1):
+        shell = shell - fbox(sx * 4.05, y_back - 0.1, sx * 4.6, y_front + 0.1, -0.1, edge, SILVER, "edge")
+        for ya, yb in ((rear[1], rear[1] + 0.4), (front[1], front[1] + 0.4), (-0.5, -0.1)):
+            shell = shell - fbox(sx * 4.05, ya, sx * 4.6, yb, edge - 0.05, slot_top, SILVER, "slot")
     shell.color = Color(*SILVER)
     shell.label = "shell"
     t0, t1 = height / 2 - 0.35, height / 2 + 0.35   # tongue faces
@@ -211,16 +222,25 @@ def usb_c_hro(pads):
         x = -2.75 + 0.5 * k
         parts.append(fbox(x - 0.125, body_y, x + 0.125, y_front - 0.75, t1, t1 + 0.02, gold, "contact"))
         parts.append(fbox(x - 0.125, body_y, x + 0.125, y_front - 0.75, t0 - 0.02, t0, gold, "contact"))
-    for sx in (-1, 1):                              # shell legs in line with the side walls, and the pegs
-        for yc, w in ((-3.125, 1.10), (1.05, 0.80)):
-            parts.append(fbox(sx * 4.17, yc - w / 2, sx * 4.47, yc + w / 2, -1.01, 0.0, SILVER, "leg"))
+    for sx in (-1, 1):                              # the folded-down tabs, in line with the side walls; the pegs
+        x0 = 4.17 if sx > 0 else -4.47
+        rear_tab = [(rear[0], edge + 0.05), (rear[1], edge + 0.05), (rear[1], -0.81), (rear[0], -0.81)]
+        front_tab = [(-0.1, edge + 0.05), (front[1], edge + 0.05), (front[1], -0.81), (front[0], -0.81),
+                     (front[0], 0.0), (-0.1, edge - 0.1)]                         # the fold's diagonal
+        for outline in (rear_tab, front_tab):
+            tab = extrude(Plane.YZ.offset(x0) * Polygon(*[(-y, z) for y, z in outline], align=None), 0.3)
+            tab.color = Color(*SILVER)
+            tab.label = "leg"
+            parts.append(tab)
+        for ya, yb in (rear, front):                # tapered tips, for the slotted holes
+            parts.append(fbox(sx * 4.22, ya + 0.1, sx * 4.42, yb - 0.1, -1.01, -0.81, SILVER, "leg tip"))
         parts.append(fcyl(sx * 2.89, -2.6, -0.6, 0.0, 0.50, BLACK, "peg"))
     tails = []
     for p in pads:                                  # VBUS/GND pads carry two tails, signal pads one
         if p["smd"]:
             tails += [p["x"] - 0.15, p["x"] + 0.15] if p["w"] > 0.5 else [p["x"]]
-    for x in sorted({round(x, 3) for x in tails}):
-        parts.append(fbox(x - 0.10, y_back - 0.40, x + 0.10, y_back + 0.4, 0.0, 0.2, TIN, "term"))
+    for x in sorted({round(x, 3) for x in tails}):  # gold flash on the solder area (HRO note 2-1)
+        parts.append(fbox(x - 0.10, y_back - 0.40, x + 0.10, y_back + 0.4, 0.0, 0.2, gold, "term"))
     return parts
 
 
