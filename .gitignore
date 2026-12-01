@@ -8,6 +8,9 @@ __pycache__/
 .venv/
 hw/datasheets/
 *.step
+# ...except the 3D model library: every model on the board lives in hw/lib/ppa.3dshapes (vendor STEPs at the
+# top, build123d models from hw/gen_3d.py in gen/), so a fresh clone renders the whole board
+!hw/lib/ppa.3dshapes/**/*.step
 *.stl
 build/
 

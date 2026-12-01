@@ -327,9 +327,11 @@ Screws self-tap into pilot holes in the plastic; there are no heat-set inserts.
 
 ![Exploded view, each shell inside and out, and the populated board from both sides](docs/img/case_parts.png)
 
-Every part on the board has a 3D model: the RP2354B, USB-C and inductor use vendor STEP files, and the
-rest are built in build123d from each footprint's pads (`hw/gen_3d.py`), including the hand-fitted
-AD9288, LCD, work-lights and trimmers, which the renders show fitted.
+Every part on the board has a 3D model, and all of them live in the project's model library,
+[`hw/lib/ppa.3dshapes`](hw/lib/ppa.3dshapes), which is committed so a fresh clone renders the whole board.
+The RP2354B, USB-C and inductor use vendor STEP files; the rest are built in build123d from each
+footprint's pads and the datasheet sizes (`hw/gen_3d.py`, into `gen/`), including the side buttons and
+the hand-fitted AD9288, LCD, work-lights and trimmers, which the renders show fitted.
 
 - The outline follows the board, including the 14 mm nose and its S-curve taper.
 - The nose has a front window over the WAGO wire entries and the two work-light LEDs, and a window

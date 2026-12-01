@@ -1,9 +1,10 @@
 """3D models (STEP, with colours) for every footprint on the board, built with build123d.
 
-KiCad's library 3D models are not installed here, so each part is modelled from its real pads
-(hw/out/fp_geometry.json, written by hw/tools/dump_fp_geometry.py) and datasheet body sizes. The
-RP2354B, USB-C and inductor keep the vendor models in hw/lib/ppa.3dshapes. hw/gen_pcb.py points each
-footprint at hw/lib/ppa.3dshapes/gen/<footprint>.step.
+hw/lib/ppa.3dshapes is the project's 3D model library and holds every model on the board (it is committed, so
+a fresh clone renders the whole board): the vendor STEPs for the RP2354B, the USB-C receptacle and the inductor at
+the top, and in gen/ the models written here. Each of those is modelled from its real pads (hw/out/fp_geometry.json,
+written by hw/tools/dump_fp_geometry.py) and the datasheet body sizes. hw/gen_pcb.py points each footprint at its
+model; tests/test_models.py fails if any part's model is missing. Re-run this after changing a model or footprint.
 
     kicad-python hw/tools/dump_fp_geometry.py && .venv/bin/python -m hw.gen_3d
 
@@ -140,10 +141,30 @@ def ts24ca(pads):
 
 
 def skrt(pads):
-    """ALPS SKRTLAE010: 4.5 x 2.56 body, 3.3 tall, round 2.0 plunger (centre 1.7 high) out of the +y face."""
-    parts = [fbox(-2.25, -1.35, 2.25, 1.21, 0.0, 3.1, BLACK),
-             fbox(-2.3, -1.4, 2.3, 1.26, 3.1, 3.3, SILVER, "frame")]
-    parts.append(fbox(-1.0, 1.21, 1.0, 2.04, 0.7, 2.7, (0.85, 0.85, 0.85), "plunger"))
+    """ALPS SKRTLAE010, from the ALPS dimension drawing: a black housing (4.25 wide) inside a stainless cover
+    (4.5 wide, 2.56 deep, 3.3 tall) over the top, both sides and the front face; a round 2.0 cream stem, centre 1.7
+    above the board, standing 0.84 out of the front (+y) face; two 0.7 guide bosses 0.45 down into the board."""
+    from build123d import Axis
+    y0, y1 = -1.35, 1.21                       # back and front face (footprint frame); the stem points to +y
+    t = 0.1                                    # cover sheet thickness
+    parts = [fbox(-2.125, y0, 2.125, y1 - t, 0.0, 3.3 - t, BLACK, "housing"),
+             fbox(-2.25, y0, 2.25, y1, 3.3 - t, 3.3, SILVER, "cover"),
+             fbox(-2.25, y0, -2.125, y1, 0.35, 3.3 - t, SILVER, "cover"),
+             fbox(2.125, y0, 2.25, y1, 0.35, 3.3 - t, SILVER, "cover")]
+    front = fbox(-2.25, y1 - t, 2.25, y1, 0.45, 3.3 - t, SILVER, "cover")
+    for x, z, d in ((0.0, 1.7, 2.3), (-1.75, 2.8, 0.55), (1.75, 2.8, 0.55)):    # stem opening, corner holes
+        front = front - Location((x, -(y1 - t / 2), z)) * Cylinder(d / 2, 4 * t).rotate(Axis.X, 90)
+    front.color = Color(*SILVER)
+    front.label = "cover"
+    parts.append(front)
+    stem_y0, stem_y1 = y1 - 0.3, y1 + 0.84
+    stem = (Location((0.0, -(stem_y0 + stem_y1) / 2, 1.7))
+            * Cylinder(1.0, stem_y1 - stem_y0).rotate(Axis.X, 90))
+    stem.color = Color(*BEIGE)
+    stem.label = "stem"
+    parts.append(stem)
+    for x in (-2.125, 2.125):                  # guide bosses, into the footprint's NPTH holes
+        parts.append(fcyl(x, 0.0, -0.45, 0.0, 0.7, BLACK, "boss"))
     for p in pads:
         if p["num"] in ("1", "2", "MP"):
             parts.append(fbox(p["x"] - p["w"] * 0.35, p["y"] - p["h"] * 0.35, p["x"] + p["w"] * 0.35,
