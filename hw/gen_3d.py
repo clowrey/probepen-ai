@@ -2,8 +2,8 @@
 
 hw/lib/ppa.3dshapes is the project's 3D model library and holds every model on the board (it is committed, so
 a fresh clone renders the whole board; README.md there lists each model's source): at the top, KiCad's own
-models of the standard parts (copied in by hw/tools/localize_models.py) and the RP2354B, USB-C receptacle and
-inductor models from the CellKeeper board library; in gen/, the models written here (side buttons, work-light
+models of the standard parts (copied in by hw/tools/localize_models.py) and the RP2354B and inductor models
+from the CellKeeper board library; in gen/, the models written here (side buttons, USB-C receptacle, work-light
 LEDs, trimmers, nose terminal, LCD), each modelled from its real pads (hw/out/fp_geometry.json, written by
 hw/tools/dump_fp_geometry.py) and the datasheet body sizes. Footprints with a library model are skipped.
 hw/gen_pcb.py (model_file) points each footprint at its model; tests/test_models.py fails if any part's model is
@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from build123d import Box, Color, Compound, Cylinder, Location, export_step
+from build123d import Axis, Box, Color, Compound, Cylinder, Location, export_step, fillet
 
 ROOT = Path(__file__).resolve().parents[1]
 GEOM = ROOT / "hw" / "out" / "fp_geometry.json"
@@ -175,6 +175,55 @@ def skrt(pads):
     return parts
 
 
+def rounded_tube(w, h, r, y0, y1, z0, rgb, label):
+    """A box running along footprint y (y0..y1) from z0, w x h, its four long edges rounded to r."""
+    b = Location((0.0, -(y0 + y1) / 2, z0 + h / 2)) * Box(w, abs(y1 - y0), h)
+    b = fillet(b.edges().filter_by(Axis.Y), r)
+    b.color = Color(*rgb)
+    b.label = label
+    return b
+
+
+def usb_c_hro(pads):
+    """HRO TYPE-C-31-M-12 USB-C receptacle, mouth towards footprint +y.
+
+    From the HRO drawing: steel shell 8.94 wide, 7.35 long, 3.26 tall on the board; opening 8.34 x 2.56;
+    tongue 0.70 thick; two 0.50 locating pegs 5.78 apart; shell legs 1.10 (pin end) and 0.80 wide reaching 1.01
+    below the seating plane, at the footprint's 8.64-apart slots; 16 SMD tails 0.20 wide reaching 0.40 past the
+    shell (two per VBUS/GND pad). Not on the drawing, so taken from the vendor model this replaces: 0.3 walls, the
+    ~1.0 outer corner radius, the 6.6 tongue width, the cavity depth (4.0; the black body fills the rear) and the
+    peg length.
+    """
+    length, height = 7.35, 3.26
+    y_front, y_back = length / 2, -length / 2       # footprint y of the mouth and the rear of the shell
+    z_in, h_in = (height - 2.56) / 2, 2.56          # opening floor and height
+    shell = rounded_tube(8.94, height, 1.0, y_back, y_front, 0.0, SILVER, "shell")
+    shell = shell - rounded_tube(8.34, h_in, 0.7, y_back - 0.1, y_front + 0.1, z_in, SILVER, "opening")
+    shell.color = Color(*SILVER)
+    shell.label = "shell"
+    t0, t1 = height / 2 - 0.35, height / 2 + 0.35   # tongue faces
+    body_y = y_front - 4.0
+    parts = [shell,
+             rounded_tube(8.34, h_in, 0.7, y_back, body_y, z_in, BLACK, "body"),
+             fbox(-3.3, body_y, 3.3, y_front - 0.3, t0, t1, BLACK, "tongue")]
+    gold = (0.85, 0.70, 0.30)
+    for k in range(12):                             # contacts, both faces of the tongue, 0.5 pitch
+        x = -2.75 + 0.5 * k
+        parts.append(fbox(x - 0.125, body_y, x + 0.125, y_front - 0.75, t1, t1 + 0.02, gold, "contact"))
+        parts.append(fbox(x - 0.125, body_y, x + 0.125, y_front - 0.75, t0 - 0.02, t0, gold, "contact"))
+    for sx in (-1, 1):                              # shell legs in line with the side walls, and the pegs
+        for yc, w in ((-3.125, 1.10), (1.05, 0.80)):
+            parts.append(fbox(sx * 4.17, yc - w / 2, sx * 4.47, yc + w / 2, -1.01, 0.0, SILVER, "leg"))
+        parts.append(fcyl(sx * 2.89, -2.6, -0.6, 0.0, 0.50, BLACK, "peg"))
+    tails = []
+    for p in pads:                                  # VBUS/GND pads carry two tails, signal pads one
+        if p["smd"]:
+            tails += [p["x"] - 0.15, p["x"] + 0.15] if p["w"] > 0.5 else [p["x"]]
+    for x in sorted({round(x, 3) for x in tails}):
+        parts.append(fbox(x - 0.10, y_back - 0.40, x + 0.10, y_back + 0.4, 0.0, 0.2, TIN, "term"))
+    return parts
+
+
 def led_xl3806(pads):
     parts = [fbox(-1.9, -0.5, 1.9, 0.5, 0.0, 0.6, WHITE),
              fbox(-1.3, -0.52, 1.3, -0.40, 0.08, 0.52, YELLOW, "lens")]           # emits towards -y
@@ -244,6 +293,7 @@ def model_for(name: str, pads: list):
         "Crystal_SMD_3225-4Pin_3.2x2.5mm": crystal_3225,
         "JST_SH_SM06B-SRSS-TB_1x06-1MP_P1.00mm_Horizontal": lambda: jst_sh6_horizontal(pads),
         "SW_Push_Side_SKRTLAE010": lambda: skrt(pads),
+        "USB_C_Receptacle_HRO_TYPE-C-31-M-12": lambda: usb_c_hro(pads),
         "LED_Side_XL3806_3.8x1.0mm": lambda: led_xl3806(pads),
         "C_Trimmer_Knowles_JZ100_4.5x3.2mm": jz100,
         "Nose_WAGO2060_KF381_ProbePads": wago_2060_3p,

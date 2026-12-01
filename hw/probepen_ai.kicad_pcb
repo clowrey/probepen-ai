@@ -7418,7 +7418,7 @@
 			(uuid "6e655fc4-b0f3-4ef7-a089-00830224bfbb")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/USB_C_Receptacle_HRO_TYPE-C-31-M-12.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/USB_C_Receptacle_HRO_TYPE-C-31-M-12.step"
 			(offset
 				(xyz 0 0 0)
 			)

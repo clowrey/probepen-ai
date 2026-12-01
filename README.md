@@ -330,8 +330,8 @@ Screws self-tap into pilot holes in the plastic; there are no heat-set inserts.
 Every part on the board has a 3D model, and all of them live in the project's model library,
 [`hw/lib/ppa.3dshapes`](hw/lib/ppa.3dshapes), which is committed so a fresh clone renders the whole board.
 The standard parts use KiCad's own library models (copied in by `hw/tools/localize_models.py`), the
-RP2354B, USB-C and inductor come from the CellKeeper board library, and the parts KiCad has no model for
-(side buttons, LCD, work-lights, trimmers, nose terminal) are built in build123d from each footprint's pads
+RP2354B and inductor come from the CellKeeper board library, and the parts KiCad has no model for
+(side buttons, USB-C receptacle, LCD, work-lights, trimmers, nose terminal) are built in build123d from each footprint's pads
 and the datasheet sizes (`hw/gen_3d.py`, into `gen/`). The library's README lists each model's source. The
 renders show the hand-fitted parts (AD9288, LCD, work-lights, trimmers) fitted.
 

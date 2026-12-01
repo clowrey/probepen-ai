@@ -291,11 +291,10 @@ _U1X, _U1Y = DATUM["rp2354b_xy"]
 PLACE.update({ref: (round(_U1X + dx, 4), round(_U1Y + dy, 4), rot) for ref, (dx, dy, rot) in regulator_ck.PARTS.items()})
 
 # 3D models: every one is in the project's library, hw/lib/ppa.3dshapes (README.md there lists their sources).
-# By part: the RP2354B, inductor and USB-C models from the CellKeeper board library.
+# By part: the RP2354B and inductor models from the CellKeeper board library.
 LOCAL_MODELS = {
     "U1": "RP2354B_QFN80.step",
     "L1": "Inductor_2016_AOTA-B201610.step",
-    "J1": "USB_C_Receptacle_HRO_TYPE-C-31-M-12.step",
 }
 
 
