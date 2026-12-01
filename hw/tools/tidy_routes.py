@@ -55,6 +55,8 @@ KEEP_FILE = ROOT / "hw" / "tidy_keep.txt"
 # wide copper drawn on purpose (hw/regulator_ck.py: the buck switching loop); other wide tracks, such as the
 # 0.8 mm ground links the router lays on the outer layers, are straightened like any other
 FIXED_WIDE_NETS = {"+1V1_CORE"}
+DIFF_PAIR_NETS = {"USB_DP", "USB_DM", "USB_CONN_DP", "USB_CONN_DM"}
+SHARP_CORNER_RAD = math.radians(15.0)
 EPS = 1e-4
 CELL = 1.0
 DEBUG = __import__("os").environ.get("TIDY_DEBUG")
@@ -622,8 +624,87 @@ def apply(bd, net, lay, chain, steps):
     return added
 
 
+def _item_dir(bd, t, fwd, at_end):
+    """Tangent angle (radians) at the start or end of segment or arc `t` walked along `fwd`."""
+    _, _, _, kind, pts = bd.tracks[t]
+    if kind == "seg":
+        a, b = (pts[0], pts[1]) if fwd else (pts[1], pts[0])
+        return math.atan2(b[1] - a[1], b[0] - a[0])
+    poly = arc_pts(*pts)
+    if not fwd:
+        poly = list(reversed(poly))
+    a, b = (poly[-2], poly[-1]) if at_end else (poly[0], poly[1])
+    return math.atan2(b[1] - a[1], b[0] - a[0])
+
+
+def _ang_diff(a, b):
+    d = abs(a - b) % (2 * math.pi)
+    return min(d, 2 * math.pi - d)
+
+
+def check_arc_aware(bd, skip):
+    """Score avoidable detours and sharp (>15 deg) non-arc corners without penalizing smooth arcs or any-angle chords."""
+    log = []
+    nets = sorted({(v[0], v[1]) for v in bd.tracks.values()})
+    for net, lay in nets:
+        if net in skip or f"{net}@{lay}" in skip or net in DIFF_PAIR_NETS:
+            continue
+        for chain, verts in runs(bd, net, lay):
+            n = len(chain)
+            if n < 2:
+                continue
+            if net in FIXED_WIDE_NETS and any(bd.tracks[t][2] >= 0.5 for t, _ in chain):
+                continue
+            P = [verts[0]] + [None] * n
+            for i, (t, fwd) in enumerate(chain):
+                pts = bd.tracks[t][4]
+                P[i] = pts[0] if fwd else pts[-1]
+                P[i + 1] = pts[-1] if fwd else pts[0]
+            w = bd.tracks[chain[0][0]][2]
+            if any(
+                any(in_poly(P[k], pp) for k in range(1, n)) or (in_poly(P[0], pp) and in_poly(P[n], pp))
+                for pp in bd.pads.get((net, lay), ())
+            ):
+                continue
+            seg_lens = [seg_len(bd, t) for t, _ in chain]
+            sharp = [0.0] * (n + 1)
+            for k in range(1, n):
+                t0, f0 = chain[k - 1]
+                t1, f1 = chain[k]
+                if bd.tracks[t0][3] == "seg" and bd.tracks[t1][3] == "seg":
+                    if _ang_diff(_item_dir(bd, t0, f0, True), _item_dir(bd, t1, f1, False)) > SHARP_CORNER_RAD:
+                        sharp[k] = BEND
+            pref = [0.0]
+            for i in range(n):
+                pref.append(pref[-1] + seg_lens[i] + sharp[i])
+            orig_total = pref[n]
+            best = [0.0] + [float("inf")] * n
+            for i in range(n):
+                c_keep = best[i] + seg_lens[i] + (sharp[i] if i > 0 else 0.0)
+                if c_keep < best[i + 1]:
+                    best[i + 1] = c_keep
+                for j in range(i + 2, n + 1):
+                    d = dist(P[i], P[j])
+                    extra = 0.0
+                    c_ang = math.atan2(P[j][1] - P[i][1], P[j][0] - P[i][0])
+                    if i > 0 and bd.tracks[chain[i - 1][0]][3] == "seg":
+                        if _ang_diff(_item_dir(bd, chain[i - 1][0], chain[i - 1][1], True), c_ang) > SHARP_CORNER_RAD:
+                            extra += BEND
+                    if j < n and bd.tracks[chain[j][0]][3] == "seg":
+                        if _ang_diff(c_ang, _item_dir(bd, chain[j][0], chain[j][1], False)) > SHARP_CORNER_RAD:
+                            extra += BEND
+                    if d + extra < (pref[j] - pref[i]) - MIN_GAIN and bd.clear(net, lay, P[i], P[j], w):
+                        if best[i] + d + extra < best[j]:
+                            best[j] = best[i] + d + extra
+            gain = orig_total - best[n]
+            if gain > MIN_GAIN:
+                log.append({"net": net, "layer": lay, "gain": round(gain, 3), "pieces": n})
+    return log
+
+
 def main():
     dry = "--dry-run" in sys.argv
+    arc_aware = "--arc-aware" in sys.argv
     skip = set()
     if "--skip" in sys.argv:
         skip = set(sys.argv[sys.argv.index("--skip") + 1].split(","))
@@ -634,6 +715,12 @@ def main():
     spec.loader.exec_module(routes)
     obst = json.loads((ROOT / "hw/out/tidy_obstacles.json").read_text())
     bd = Board(routes, obst)
+    if arc_aware:
+        log = check_arc_aware(bd, skip)
+        (ROOT / "hw/out/tidy_log.json").write_text(json.dumps(log, indent=0))
+        total = sum(e["gain"] for e in log)
+        print(f"{len(log)} runs changed, cost saved {total:.1f} (length + bends)")
+        return
     nets = sorted({(v[0], v[1]) for v in bd.tracks.values()})
     log = []
     for rnd in range(6):
@@ -670,7 +757,11 @@ def main():
     segs = sorted(tuple(v[:3]) + (*v[4][0], *v[4][1]) for v in bd.tracks.values() if v[3] == "seg")
     arcs = sorted(tuple(v[:3]) + (*v[4][0], *v[4][1], *v[4][2]) for v in bd.tracks.values() if v[3] == "arc")
     out = [header + "SEGMENTS = ["] + [f"    {t!r}," for t in segs] + ["]", "", "ARCS = ["]
-    out += [f"    {t!r}," for t in arcs] + ["]", "", "VIAS = ["] + [f"    {t!r}," for t in bd.vias] + ["]", ""]
+    out += [f"    {t!r}," for t in arcs] + ["]", "", "VIAS = ["] + [f"    {t!r}," for t in bd.vias] + ["]"]
+    polys = getattr(routes, "POWER_POLYGONS", None)
+    if polys is not None:
+        out += ["", "POWER_POLYGONS = ["] + [f"    {p!r}," for p in polys] + ["]"]
+    out.append("")
     (ROOT / "hw/routes.py").write_text("\n".join(out))
     print("wrote hw/routes.py")
 

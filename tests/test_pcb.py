@@ -93,9 +93,12 @@ def test_four_layer_stackup_and_outline(features):
 
 
 def test_all_design_components_placed_single_sided_smt(board_dump):
+    # Top-side DNP parts: mechanical/through-hole, hand-soldered AFE ICs/connectors, F.Cu TPs, and
+    # the four bench-tuning 0402 pad pairs beside U4 and divider leg A (above the bottom-side LCD).
     f_cu_dnp_refs = {
         "H1", "H2", "J5", "NT1", "U2",
         "TP_3V3A", "TP_AGND", "TP_CH1", "TP_CH2",
+        "C40A", "C40B", "C50", "C50B",
     }
     fps = {f["ref"]: f for f in board_dump["footprints"]}
     assert set(fps) == {c.ref for c in design.COMPONENTS}
@@ -163,9 +166,9 @@ def test_dru_contains_jlc_and_hv_rules():
 
 
 def test_routing_has_no_jogs_left_to_straighten(built_board):
-    """hw/tools/tidy.sh ran after the last routing change: the straightening pass finds next to nothing."""
+    """rroute straightens staircases and fits tangent arcs: arc-aware smoothness check finds next to nothing."""
     kpy(HW / "tools" / "tidy_extract.py")
-    r = subprocess.run([sys.executable, str(HW / "tools" / "tidy_routes.py"), "--dry-run"],
+    r = subprocess.run([sys.executable, str(HW / "tools" / "tidy_routes.py"), "--dry-run", "--arc-aware"],
                        capture_output=True, text=True, cwd=ROOT)
     m = re.search(r"cost saved ([\d.]+)", r.stdout)
     assert m, r.stdout[-2000:] + r.stderr[-2000:]
