@@ -177,9 +177,9 @@ pub fn role_priority(role: NetRole) -> u8 {
         NetRole::UsbMcuPair => 2,
         NetRole::AdcBus => 3,
         NetRole::AfeSumming => 4,
-        NetRole::AfeSignal => 5,
-        NetRole::UsbConnPair => 6,
-        NetRole::PowerLocal => 7,
+        NetRole::PowerLocal => 5,
+        NetRole::AfeSignal => 6,
+        NetRole::UsbConnPair => 7,
         NetRole::DigitalFast => 8,
         NetRole::DigitalSlow => 9,
         NetRole::In2SupplyRail => 10,
@@ -255,24 +255,6 @@ pub fn cluster_anchor_cells(
     let width = net.outer_width;
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-
-    if net.name == "+3V3_DIG" || net.name == "+1V1_CORE" {
-        let mut outer_fvia = Vec::new();
-        for v in &board.fixed_vias {
-            if v.net_id == net_id
-                && ((v.xy.x - board.ux).abs() > 4.5 || (v.xy.y - board.uy).abs() > 4.5)
-                && cl.anchors.iter().any(|&(_, pt)| dist(pt, v.xy) < 0.05)
-            {
-                let ix = gx(v.xy.x).clamp(0, (GW - 1) as isize) as usize;
-                let iy = gy(v.xy.y).clamp(0, (GH - 1) as isize) as usize;
-                outer_fvia.push((crate::model::LAYER_IN2, ix, iy));
-                outer_fvia.push((crate::model::LAYER_B, ix, iy));
-            }
-        }
-        if !outer_fvia.is_empty() {
-            return outer_fvia;
-        }
-    }
 
     for &pid in &cl.pad_ids {
         let p = &board.pads[pid];
@@ -430,7 +412,33 @@ pub fn cluster_anchor_cells(
         }
     }
 
-    if cl.pad_ids.is_empty() || net.name == "+3V3_DIG" || net.name == "+1V1_CORE" {
+    if net.name == "+3V3_DIG" || net.name == "+1V1_CORE" {
+        let mut added_outer = false;
+        for v in &board.fixed_vias {
+            if v.net_id == net_id
+                && ((v.xy.x - board.ux).abs() > 4.5 || (v.xy.y - board.uy).abs() > 4.5)
+                && cl.anchors.iter().any(|&(_, pt)| dist(pt, v.xy) < 0.05)
+            {
+                let ix = gx(v.xy.x).clamp(0, (GW - 1) as isize) as usize;
+                let iy = gy(v.xy.y).clamp(0, (GH - 1) as isize) as usize;
+                for lay in [crate::model::LAYER_IN2, crate::model::LAYER_B] {
+                    if seen.insert((lay, ix, iy)) {
+                        out.push((lay, ix, iy));
+                    }
+                }
+                added_outer = true;
+            }
+        }
+        if !added_outer || cl.pad_ids.is_empty() {
+            for &(lay, pt) in &cl.anchors {
+                let ix = gx(pt.x).clamp(0, (GW - 1) as isize) as usize;
+                let iy = gy(pt.y).clamp(0, (GH - 1) as isize) as usize;
+                if seen.insert((lay, ix, iy)) {
+                    out.push((lay, ix, iy));
+                }
+            }
+        }
+    } else if cl.pad_ids.is_empty() {
         for &(lay, pt) in &cl.anchors {
             let ix = gx(pt.x).clamp(0, (GW - 1) as isize) as usize;
             let iy = gy(pt.y).clamp(0, (GH - 1) as isize) as usize;

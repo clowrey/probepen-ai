@@ -308,10 +308,24 @@ pub struct GpuPlacerParams {
     pub edge_comfort_weight: f32,
     pub hole_comfort: f32,
     pub hole_comfort_weight: f32,
+    pub n_crtyd_prims: u32,
 }
 
 unsafe impl DeviceRepr for GpuPlacerParams {}
 unsafe impl ValidAsZeroBits for GpuPlacerParams {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GpuPlacerCrtydPrim {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+    pub d: f32,
+    pub kind: u32, // 0 = Rect(x0,y0,x1,y1), 1 = Circle(cx,cy,r,0)
+}
+
+unsafe impl DeviceRepr for GpuPlacerCrtydPrim {}
+unsafe impl ValidAsZeroBits for GpuPlacerCrtydPrim {}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -349,6 +363,8 @@ pub struct GpuPlacerFp {
     pub sym_axis_y: f32,
     pub sym_partner: i32,
     pub sym_rot_map: [u8; 4],
+    pub crtyd_start: u32,
+    pub crtyd_count: u32,
 }
 
 unsafe impl DeviceRepr for GpuPlacerFp {}
@@ -517,6 +533,7 @@ pub struct GpuPlacerAxial {
     pub lny: f32,
     pub max_range_mm: f32,
     pub weight: f32,
+    pub max_along_mm: f32,
 }
 
 unsafe impl DeviceRepr for GpuPlacerAxial {}
@@ -562,6 +579,7 @@ pub struct GpuPlacerInput {
     pub mov_cluster_nb: Vec<i32>,
     pub mov_cluster_cnt: Vec<u8>,
     pub pads: Vec<GpuPlacerPad>,
+    pub crtyd_prims: Vec<GpuPlacerCrtydPrim>,
     pub nets: Vec<GpuPlacerNet>,
     pub static_pins: Vec<GpuPlacerPin>,
     pub doms: Vec<GpuPlacerDomain>,
@@ -2457,6 +2475,7 @@ impl GpuEngine {
         let d_cnb = s.clone_htod(&non_empty_i32(&inp.mov_cluster_nb)).map_err(|e| format!("{:?}", e))?;
         let d_ccnt = s.clone_htod(&non_empty_u8(&inp.mov_cluster_cnt)).map_err(|e| format!("{:?}", e))?;
         let d_pads = s.clone_htod(&non_empty_t(&inp.pads)).map_err(|e| format!("{:?}", e))?;
+        let d_crtyd = s.clone_htod(&non_empty_t(&inp.crtyd_prims)).map_err(|e| format!("{:?}", e))?;
         let d_nets = s.clone_htod(&non_empty_t(&inp.nets)).map_err(|e| format!("{:?}", e))?;
         let d_spins = s.clone_htod(&non_empty_t(&inp.static_pins)).map_err(|e| format!("{:?}", e))?;
         let d_doms = s.clone_htod(&non_empty_t(&inp.doms)).map_err(|e| format!("{:?}", e))?;
@@ -2534,6 +2553,7 @@ impl GpuEngine {
         let n_epochs = inp.params.total_epochs.max(1);
         let steps_per_epoch = inp.params.steps_per_epoch;
         let n_fps_snap = inp.params.n_fps as usize;
+        let snap_interval_ms = if std::env::var_os("RROUTE_RECORD_DIR").is_some() { 120 } else { 500 };
         let mut t_last_snap = std::time::Instant::now() - std::time::Duration::from_secs(1);
         let mut max_ep_ms = 0.0f64;
         let mut warned_slow = false;
@@ -2562,6 +2582,7 @@ impl GpuEngine {
                     .arg(&d_cnb)
                     .arg(&d_ccnt)
                     .arg(&d_pads)
+                    .arg(&d_crtyd)
                     .arg(&d_nets)
                     .arg(&d_spins)
                     .arg(&d_doms)
@@ -2646,7 +2667,7 @@ impl GpuEngine {
                     )
                 })?;
                 if let Some(cb) = on_snapshot.as_deref_mut() {
-                    if t_last_snap.elapsed() >= std::time::Duration::from_millis(500) {
+                    if t_last_snap.elapsed() >= std::time::Duration::from_millis(snap_interval_ms) {
                         let (best_rid, best_c) = h_cur_cost
                             .iter()
                             .enumerate()

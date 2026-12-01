@@ -780,7 +780,7 @@
       "pin": "1",
       "anchor_ref": "U2",
       "anchor_pin": "46",
-      "max_mm": 2.8,
+      "max_mm": 2.0,
       "weight": 65.0
     },
     {
@@ -788,7 +788,7 @@
       "pin": "1",
       "anchor_ref": "U2",
       "anchor_pin": "15",
-      "max_mm": 2.8,
+      "max_mm": 2.0,
       "weight": 65.0
     },
     {
@@ -868,10 +868,10 @@
   "edge_margin_mm": 0.35,
   "hole_margin_mm": 0.45,
   "diff_clearance_mm": 0.32,
-  "edge_comfort_ic_mm": 1.35,
-  "edge_comfort_passive_mm": 0.55,
+  "edge_comfort_ic_mm": 1.70,
+  "edge_comfort_passive_mm": 0.90,
   "edge_comfort_weight": 14.0,
-  "hole_comfort_mm": 1.20,
+  "hole_comfort_mm": 0.95,
   "hole_comfort_weight": 12.0,
   "symmetry_weight": 4.0,
   "axial_align_weight": 3.5,

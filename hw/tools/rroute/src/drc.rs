@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -1509,8 +1509,9 @@ struct LiveFrame {
 
 #[derive(Default)]
 struct LiveMailbox {
-    pending: Option<LiveFrame>,
+    queue: VecDeque<LiveFrame>,
     shutdown: bool,
+    record_mode: bool,
 }
 
 fn build_live_static_prefix(board: &BoardModel) -> String {
@@ -1690,22 +1691,63 @@ fn write_live_atomic(dst: &Path, json: &str) -> Result<(), String> {
     fs::rename(&tmp_path, dst).map_err(|e| e.to_string())
 }
 
-/// Non-blocking single-slot background writer for real-time viewer snapshots.
+/// Non-blocking background writer for real-time viewer snapshots and optional frame recording.
 pub struct LiveEmitter {
     start: Instant,
     stage_prefix: String,
+    min_interval_ms: u64,
     gate: Mutex<(Instant, u64)>,
     mailbox: Arc<(Mutex<LiveMailbox>, Condvar)>,
     writer: Mutex<Option<JoinHandle<()>>>,
+}
+
+fn next_record_frame_index(dir: &Path) -> u64 {
+    let mut max_idx = 0u64;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for ent in entries.flatten() {
+            if let Some(name) = ent.file_name().to_str() {
+                if let Some(rest) = name.strip_prefix("frame_").and_then(|s| s.strip_suffix(".json")) {
+                    if let Ok(n) = rest.parse::<u64>() {
+                        if n > max_idx {
+                            max_idx = n;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    max_idx + 1
 }
 
 impl LiveEmitter {
     pub fn new(board: &BoardModel, dst: PathBuf) -> Self {
         let mut cur_static_prefix = build_live_static_prefix(board);
         let net_names: Vec<String> = board.nets.iter().map(|n| n.name.clone()).collect();
-        let mailbox = Arc::new((Mutex::new(LiveMailbox::default()), Condvar::new()));
+        let rec_dir = std::env::var_os("RROUTE_RECORD_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let record_mode = if let Some(ref d) = rec_dir {
+            fs::create_dir_all(d).is_ok()
+        } else {
+            false
+        };
+        let mut rec_idx = rec_dir
+            .as_ref()
+            .filter(|_| record_mode)
+            .map(|d| next_record_frame_index(d))
+            .unwrap_or(1);
+        let min_interval_ms = if record_mode { 100 } else { 200 };
+        let mailbox = Arc::new((
+            Mutex::new(LiveMailbox {
+                queue: VecDeque::new(),
+                shutdown: false,
+                record_mode,
+            }),
+            Condvar::new(),
+        ));
         let mb_bg = Arc::clone(&mailbox);
         let dst_bg = dst;
+        let rec_dir_bg = if record_mode { rec_dir } else { None };
         let handle = thread::Builder::new()
             .name("rroute-live-writer".into())
             .spawn(move || {
@@ -1716,16 +1758,16 @@ impl LiveEmitter {
                             Ok(g) => g,
                             Err(_) => break,
                         };
-                        while st.pending.is_none() && !st.shutdown {
+                        while st.queue.is_empty() && !st.shutdown {
                             st = match cvar.wait(st) {
                                 Ok(g) => g,
                                 Err(_) => return,
                             };
                         }
-                        if st.pending.is_none() && st.shutdown {
+                        if st.queue.is_empty() && st.shutdown {
                             None
                         } else {
-                            st.pending.take()
+                            st.queue.pop_front()
                         }
                     };
                     let Some(mut frame) = frame_opt else {
@@ -1736,12 +1778,18 @@ impl LiveEmitter {
                     }
                     let doc = build_live_json_doc(&cur_static_prefix, &net_names, &frame);
                     let _ = write_live_atomic(&dst_bg, &doc);
+                    if let Some(ref rdir) = rec_dir_bg {
+                        let fpath = rdir.join(format!("frame_{:06}.json", rec_idx));
+                        let _ = fs::write(fpath, &doc);
+                        rec_idx += 1;
+                    }
                 }
             })
             .expect("spawn rroute-live-writer");
         Self {
             start: Instant::now(),
             stage_prefix: String::new(),
+            min_interval_ms,
             gate: Mutex::new((Instant::now() - Duration::from_secs(10), 0)),
             mailbox,
             writer: Mutex::new(Some(handle)),
@@ -1776,7 +1824,7 @@ impl LiveEmitter {
             let Ok(mut g) = self.gate.lock() else {
                 return false;
             };
-            if !force && now.duration_since(g.0) < Duration::from_millis(200) {
+            if !force && now.duration_since(g.0) < Duration::from_millis(self.min_interval_ms) {
                 return false;
             }
             g.0 = now;
@@ -1792,7 +1840,15 @@ impl LiveEmitter {
         }
         let (lock, cvar) = &*self.mailbox;
         if let Ok(mut st) = lock.lock() {
-            st.pending = Some(frame);
+            if st.record_mode {
+                if st.queue.len() >= 128 {
+                    st.queue.pop_front();
+                }
+                st.queue.push_back(frame);
+            } else {
+                st.queue.clear();
+                st.queue.push_back(frame);
+            }
             if shutdown {
                 st.shutdown = true;
             }
@@ -1837,7 +1893,7 @@ impl LiveEmitter {
         // Fast check before cloning route geometry
         if !force {
             if let Ok(g) = self.gate.lock() {
-                if Instant::now().duration_since(g.0) < Duration::from_millis(200) {
+                if Instant::now().duration_since(g.0) < Duration::from_millis(self.min_interval_ms) {
                     return;
                 }
             }

@@ -677,6 +677,7 @@ pub fn parse_kicad_pcb(path: &Path) -> Result<BoardModel, String> {
                         no_tracks: is_not_allowed("tracks"),
                         no_vias: is_not_allowed("vias"),
                         no_pour: is_not_allowed("copperpour"),
+                        no_footprints: is_not_allowed("footprints"),
                         polys,
                     });
                 } else {
@@ -1239,6 +1240,135 @@ pub struct LocalPad {
     pub net_name: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CourtyardPrim {
+    Rect { x0: f64, y0: f64, x1: f64, y1: f64 },
+    Circle { cx: f64, cy: f64, r: f64 },
+}
+
+impl CourtyardPrim {
+    #[inline]
+    pub fn from_bbox(b: BBox) -> Self {
+        Self::Rect {
+            x0: b.x0.min(b.x1),
+            y0: b.y0.min(b.y1),
+            x1: b.x0.max(b.x1),
+            y1: b.y0.max(b.y1),
+        }
+    }
+}
+
+/// Decompose a closed orthogonal segment loop set into exact horizontal Rect slabs.
+fn decompose_orthogonal_segments(segs: &[(Pt, Pt)]) -> Option<Vec<CourtyardPrim>> {
+    if segs.is_empty() {
+        return None;
+    }
+    let mut ys: Vec<f64> = Vec::with_capacity(segs.len() * 2);
+    let mut v_edges: Vec<(f64, f64, f64)> = Vec::new();
+    let mut pts_all: Vec<Pt> = Vec::with_capacity(segs.len() * 2);
+
+    for &(a, b) in segs {
+        let dx = (a.x - b.x).abs();
+        let dy = (a.y - b.y).abs();
+        if dx > 1e-3 && dy > 1e-3 {
+            return None;
+        }
+        pts_all.push(a);
+        pts_all.push(b);
+        ys.push(a.y);
+        ys.push(b.y);
+        if dx <= 1e-3 && dy > 1e-4 {
+            let x = 0.5 * (a.x + b.x);
+            v_edges.push((x, a.y.min(b.y), a.y.max(b.y)));
+        }
+    }
+    if v_edges.is_empty() {
+        return None;
+    }
+    ys.sort_by(|a, b| a.total_cmp(b));
+    let mut uniq_y: Vec<f64> = Vec::with_capacity(ys.len());
+    for y in ys {
+        if uniq_y.last().map_or(true, |&prev| (y - prev).abs() > 1e-4) {
+            uniq_y.push(y);
+        }
+    }
+    if uniq_y.len() < 2 {
+        return None;
+    }
+
+    let mut slabs: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for w in uniq_y.windows(2) {
+        let (y0, y1) = (w[0], w[1]);
+        if y1 - y0 <= 1e-4 {
+            continue;
+        }
+        let ym = 0.5 * (y0 + y1);
+        let mut xs: Vec<f64> = v_edges
+            .iter()
+            .filter_map(|&(ex, ey0, ey1)| {
+                if ey0 <= ym && ey1 >= ym {
+                    Some(ex)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if xs.len() < 2 || xs.len() % 2 != 0 {
+            return None;
+        }
+        xs.sort_by(|a, b| a.total_cmp(b));
+        for pair in xs.chunks_exact(2) {
+            if pair[1] - pair[0] > 1e-4 {
+                slabs.push((pair[0], y0, pair[1], y1));
+            }
+        }
+    }
+    if slabs.is_empty() {
+        return None;
+    }
+
+    // Merge vertically adjacent slabs with matching X bounds.
+    let mut merged: Vec<(f64, f64, f64, f64)> = Vec::with_capacity(slabs.len());
+    for s in slabs {
+        if let Some(prev) = merged.last_mut() {
+            if (prev.0 - s.0).abs() <= 1e-4
+                && (prev.2 - s.2).abs() <= 1e-4
+                && (prev.3 - s.1).abs() <= 1e-4
+            {
+                prev.3 = s.3;
+                continue;
+            }
+        }
+        merged.push(s);
+    }
+
+    let raw_bb = BBox::from_pts(&pts_all);
+    let mut sx0 = f64::INFINITY;
+    let mut sy0 = f64::INFINITY;
+    let mut sx1 = f64::NEG_INFINITY;
+    let mut sy1 = f64::NEG_INFINITY;
+    for &(x0, y0, x1, y1) in &merged {
+        sx0 = sx0.min(x0);
+        sy0 = sy0.min(y0);
+        sx1 = sx1.max(x1);
+        sy1 = sy1.max(y1);
+    }
+    if (sx0 - raw_bb.x0).abs() > 1e-2
+        || (sy0 - raw_bb.y0).abs() > 1e-2
+        || (sx1 - raw_bb.x1).abs() > 1e-2
+        || (sy1 - raw_bb.y1).abs() > 1e-2
+    {
+        return None;
+    }
+
+    Some(
+        merged
+            .into_iter()
+            .map(|(x0, y0, x1, y1)| CourtyardPrim::Rect { x0, y0, x1, y1 })
+            .collect(),
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct FootprintInfo {
     pub ref_name: String,
@@ -1247,6 +1377,7 @@ pub struct FootprintInfo {
     pub rot_deg: f64,
     pub side: usize,
     pub courtyard_local: BBox,
+    pub courtyard_prims: Vec<CourtyardPrim>,
     pub pads: Vec<LocalPad>,
 }
 
@@ -1261,6 +1392,57 @@ impl FootprintInfo {
             round4(pos.x + lx * cos_r + ly * sin_r),
             round4(pos.y - lx * sin_r + ly * cos_r),
         )
+    }
+
+    /// Iterate local courtyard primitives without heap allocation (falling back to `courtyard_local`).
+    #[inline]
+    pub fn for_each_local_prim(&self, mut f: impl FnMut(CourtyardPrim)) {
+        if self.courtyard_prims.is_empty() {
+            f(CourtyardPrim::from_bbox(self.courtyard_local));
+        } else {
+            for &p in &self.courtyard_prims {
+                f(p);
+            }
+        }
+    }
+
+    /// Iterate world courtyard primitives at `(pos, rot_deg)` without heap allocation.
+    #[inline]
+    pub fn for_each_world_prim(&self, pos: Pt, rot_deg: f64, mut f: impl FnMut(CourtyardPrim)) {
+        let rad = rot_deg.to_radians();
+        let cos_r = rad.cos();
+        let sin_r = rad.sin();
+        let single = [CourtyardPrim::from_bbox(self.courtyard_local)];
+        let slice: &[CourtyardPrim] = if self.courtyard_prims.is_empty() {
+            &single
+        } else {
+            &self.courtyard_prims
+        };
+        for &p in slice {
+            let wp = match p {
+                CourtyardPrim::Rect { x0, y0, x1, y1 } => {
+                    let mut wx0 = f64::INFINITY;
+                    let mut wy0 = f64::INFINITY;
+                    let mut wx1 = f64::NEG_INFINITY;
+                    let mut wy1 = f64::NEG_INFINITY;
+                    for (lx, ly) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+                        let wx = pos.x + lx * cos_r + ly * sin_r;
+                        let wy = pos.y - lx * sin_r + ly * cos_r;
+                        wx0 = wx0.min(wx);
+                        wy0 = wy0.min(wy);
+                        wx1 = wx1.max(wx);
+                        wy1 = wy1.max(wy);
+                    }
+                    CourtyardPrim::Rect { x0: wx0, y0: wy0, x1: wx1, y1: wy1 }
+                }
+                CourtyardPrim::Circle { cx, cy, r } => CourtyardPrim::Circle {
+                    cx: pos.x + cx * cos_r + cy * sin_r,
+                    cy: pos.y - cx * sin_r + cy * cos_r,
+                    r,
+                },
+            };
+            f(wp);
+        }
     }
 
     /// Exact rotated courtyard axis-aligned bounding box in board coordinates.
@@ -1324,6 +1506,8 @@ pub fn parse_footprints_from_kicad_pcb(path: &Path) -> Result<Vec<FootprintInfo>
 
         let crtyd_layer = if side == 3 { "B.CrtYd" } else { "F.CrtYd" };
         let mut cy_pts: Vec<Pt> = Vec::new();
+        let mut cy_prims: Vec<CourtyardPrim> = Vec::new();
+        let mut cy_line_segs: Vec<(Pt, Pt)> = Vec::new();
         for item in child.children().iter().skip(1) {
             let tag = item.tag();
             if !matches!(
@@ -1347,23 +1531,66 @@ pub fn parse_footprints_from_kicad_pcb(path: &Path) -> Result<Vec<FootprintInfo>
                         let r = (ex - cx).hypot(ey - cy);
                         cy_pts.push(Pt::new(cx - r, cy - r));
                         cy_pts.push(Pt::new(cx + r, cy + r));
+                        if r > 1e-4 {
+                            cy_prims.push(CourtyardPrim::Circle { cx, cy, r });
+                        }
                     }
+                }
+            } else if tag == Some("fp_rect") {
+                if let (Some(st), Some(en)) =
+                    (item.find("start").and_then(parse_xy_pair), item.find("end").and_then(parse_xy_pair))
+                {
+                    let p0 = Pt::new(st.0, st.1);
+                    let p1 = Pt::new(en.0, en.1);
+                    cy_pts.push(p0);
+                    cy_pts.push(p1);
+                    cy_prims.push(CourtyardPrim::Rect {
+                        x0: p0.x.min(p1.x),
+                        y0: p0.y.min(p1.y),
+                        x1: p0.x.max(p1.x),
+                        y1: p0.y.max(p1.y),
+                    });
                 }
             } else if tag == Some("fp_poly") {
                 if let Some(pts_n) = item.find("pts") {
+                    let mut ppts: Vec<Pt> = Vec::new();
                     for pt_n in pts_n.find_all("xy") {
                         if let Some((qx, qy, _)) = parse_xy_pair(pt_n) {
-                            cy_pts.push(Pt::new(qx, qy));
+                            let pt = Pt::new(qx, qy);
+                            cy_pts.push(pt);
+                            ppts.push(pt);
+                        }
+                    }
+                    if ppts.len() >= 3 {
+                        let mut poly_segs = Vec::with_capacity(ppts.len());
+                        for k in 0..ppts.len() {
+                            poly_segs.push((ppts[k], ppts[(k + 1) % ppts.len()]));
+                        }
+                        if let Some(mut slabs) = decompose_orthogonal_segments(&poly_segs) {
+                            cy_prims.append(&mut slabs);
+                        } else {
+                            cy_prims.push(CourtyardPrim::from_bbox(BBox::from_pts(&ppts)));
                         }
                     }
                 }
             } else {
-                if let Some(st) = item.find("start").and_then(parse_xy_pair) {
-                    cy_pts.push(Pt::new(st.0, st.1));
+                if let (Some(st), Some(en)) =
+                    (item.find("start").and_then(parse_xy_pair), item.find("end").and_then(parse_xy_pair))
+                {
+                    let a = Pt::new(st.0, st.1);
+                    let b = Pt::new(en.0, en.1);
+                    cy_pts.push(a);
+                    cy_pts.push(b);
+                    cy_line_segs.push((a, b));
                 }
-                if let Some(en) = item.find("end").and_then(parse_xy_pair) {
-                    cy_pts.push(Pt::new(en.0, en.1));
-                }
+            }
+        }
+        if !cy_line_segs.is_empty() {
+            if let Some(mut slabs) = decompose_orthogonal_segments(&cy_line_segs) {
+                cy_prims.append(&mut slabs);
+            } else {
+                let lpts: Vec<Pt> = cy_line_segs.iter().flat_map(|&(a, b)| [a, b]).collect();
+                cy_prims.push(CourtyardPrim::from_bbox(BBox::from_pts(&lpts)));
             }
         }
 
@@ -1464,6 +1691,9 @@ pub fn parse_footprints_from_kicad_pcb(path: &Path) -> Result<Vec<FootprintInfo>
         } else {
             BBox { x0: -0.5, y0: -0.5, x1: 0.5, y1: 0.5 }
         };
+        if cy_prims.is_empty() {
+            cy_prims.push(CourtyardPrim::from_bbox(courtyard_local));
+        }
 
         fps.push(FootprintInfo {
             ref_name,
@@ -1472,6 +1702,7 @@ pub fn parse_footprints_from_kicad_pcb(path: &Path) -> Result<Vec<FootprintInfo>
             rot_deg: frot,
             side,
             courtyard_local,
+            courtyard_prims: cy_prims,
             pads,
         });
     }

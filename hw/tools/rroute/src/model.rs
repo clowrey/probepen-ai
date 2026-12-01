@@ -102,6 +102,7 @@ pub struct RuleArea {
     pub no_tracks: bool,
     pub no_vias: bool,
     pub no_pour: bool,
+    pub no_footprints: bool,
     pub polys: Vec<Vec<Pt>>,
 }
 
@@ -589,6 +590,7 @@ impl BoardModel {
                 no_tracks: a_j.get("no_tracks").and_then(|v| v.as_bool()).unwrap_or(false),
                 no_vias: a_j.get("no_vias").and_then(|v| v.as_bool()).unwrap_or(false),
                 no_pour: a_j.get("no_pour").and_then(|v| v.as_bool()).unwrap_or(false),
+                no_footprints: a_j.get("no_footprints").and_then(|v| v.as_bool()).unwrap_or(false),
                 polys,
             });
         }

@@ -1707,6 +1707,12 @@ struct GpuPlacerParams {
     float edge_comfort_weight;
     float hole_comfort;
     float hole_comfort_weight;
+    uint32_t n_crtyd_prims;
+};
+
+struct GpuPlacerCrtydPrim {
+    float a, b, c, d;
+    uint32_t kind; // 0 = Rect(x0,y0,x1,y1), 1 = Circle(cx,cy,r,0)
 };
 
 struct GpuPlacerFp {
@@ -1732,6 +1738,8 @@ struct GpuPlacerFp {
     float sym_axis_y;
     int32_t sym_partner;
     uint8_t sym_rot_map[4];
+    uint32_t crtyd_start;
+    uint32_t crtyd_count;
 };
 
 struct GpuPlacerPad {
@@ -1833,6 +1841,7 @@ struct GpuPlacerAxial {
     float lny;
     float max_range_mm;
     float weight;
+    float max_along_mm;
 };
 
 struct GpuPlacerInline {
@@ -2017,6 +2026,251 @@ __device__ __forceinline__ float pt_seg_rect_dist_f(
     return fminf(fminf(d0, d1), fminf(d2, d3));
 }
 
+__device__ __forceinline__ void pt_prim_world(
+    const GpuPlacerFp& fp,
+    float px,
+    float py,
+    uint8_t ri,
+    const GpuPlacerCrtydPrim& prm,
+    float& out_a,
+    float& out_b,
+    float& out_c,
+    float& out_d,
+    uint32_t& out_kind
+) {
+    float cs = fp.cos_r[ri & 3u];
+    float sn = fp.sin_r[ri & 3u];
+    out_kind = prm.kind;
+    if (prm.kind == 1u) {
+        out_a = px + prm.a * cs + prm.b * sn;
+        out_b = py - prm.a * sn + prm.b * cs;
+        out_c = prm.c;
+        out_d = 0.0f;
+    } else {
+        float x0 = px + prm.a * cs + prm.b * sn, y0 = py - prm.a * sn + prm.b * cs;
+        float x1 = px + prm.c * cs + prm.b * sn, y1 = py - prm.c * sn + prm.b * cs;
+        float x2 = px + prm.c * cs + prm.d * sn, y2 = py - prm.c * sn + prm.d * cs;
+        float x3 = px + prm.a * cs + prm.d * sn, y3 = py - prm.a * sn + prm.d * cs;
+        out_a = fminf(fminf(x0, x1), fminf(x2, x3));
+        out_b = fminf(fminf(y0, y1), fminf(y2, y3));
+        out_c = fmaxf(fmaxf(x0, x1), fmaxf(x2, x3));
+        out_d = fmaxf(fmaxf(y0, y1), fmaxf(y2, y3));
+    }
+}
+
+__device__ __forceinline__ bool pt_prim_pair_overlaps(
+    uint32_t ka, float a0, float a1, float a2, float a3,
+    uint32_t kb, float b0, float b1, float b2, float b3,
+    float margin
+) {
+    if (ka == 0u && kb == 0u) {
+        float hm = 0.5f * margin;
+        return (a0 - hm <= b2 + hm) && (a2 + hm >= b0 - hm)
+            && (a1 - hm <= b3 + hm) && (a3 + hm >= b1 - hm);
+    }
+    if (ka == 1u && kb == 1u) {
+        float dx = a0 - b0;
+        float dy = a1 - b1;
+        float req = fmaxf(0.0f, a2 + b2 + margin);
+        return dx * dx + dy * dy <= req * req;
+    }
+    float cx = (ka == 1u) ? a0 : b0;
+    float cy = (ka == 1u) ? a1 : b1;
+    float r  = (ka == 1u) ? a2 : b2;
+    float rx0 = (ka == 0u) ? a0 : b0;
+    float ry0 = (ka == 0u) ? a1 : b1;
+    float rx1 = (ka == 0u) ? a2 : b2;
+    float ry1 = (ka == 0u) ? a3 : b3;
+    float qx = fminf(fmaxf(cx, rx0), rx1);
+    float qy = fminf(fmaxf(cy, ry0), ry1);
+    float dx = cx - qx;
+    float dy = cy - qy;
+    float req = fmaxf(0.0f, r + margin);
+    return dx * dx + dy * dy <= req * req;
+}
+
+__device__ __forceinline__ void pt_prim_pair_soft(
+    uint32_t ka, float a0, float a1, float a2, float a3,
+    uint32_t kb, float b0, float b1, float b2, float b3,
+    float margin,
+    float& out_area,
+    float& out_mmin
+) {
+    if (ka == 0u && kb == 0u) {
+        float hm = 0.5f * margin;
+        float ox = fminf(a2 + hm, b2 + hm) - fmaxf(a0 - hm, b0 - hm);
+        float oy = fminf(a3 + hm, b3 + hm) - fmaxf(a1 - hm, b1 - hm);
+        if (ox > 0.0f && oy > 0.0f) {
+            out_area = ox * oy;
+            out_mmin = fminf(ox, oy);
+        } else {
+            out_area = 0.0f;
+            out_mmin = 0.0f;
+        }
+        return;
+    }
+    if (ka == 1u && kb == 1u) {
+        float d = hypotf(a0 - b0, a1 - b1);
+        float req = fmaxf(0.0f, a2 + b2 + margin);
+        if (d < req) {
+            float pen = req - d;
+            float span = fmaxf(0.4f, 2.0f * fminf(a2, b2));
+            out_area = pen * span;
+            out_mmin = pen;
+        } else {
+            out_area = 0.0f;
+            out_mmin = 0.0f;
+        }
+        return;
+    }
+    float cx = (ka == 1u) ? a0 : b0;
+    float cy = (ka == 1u) ? a1 : b1;
+    float r  = (ka == 1u) ? a2 : b2;
+    float rx0 = (ka == 0u) ? a0 : b0;
+    float ry0 = (ka == 0u) ? a1 : b1;
+    float rx1 = (ka == 0u) ? a2 : b2;
+    float ry1 = (ka == 0u) ? a3 : b3;
+    float qx = fminf(fmaxf(cx, rx0), rx1);
+    float qy = fminf(fmaxf(cy, ry0), ry1);
+    float d2 = (cx - qx) * (cx - qx) + (cy - qy) * (cy - qy);
+    float req = fmaxf(0.0f, r + margin);
+    if (d2 < req * req) {
+        float pen;
+        if (d2 > 1e-12f) {
+            pen = req - sqrtf(d2);
+        } else {
+            float min_in = fminf(fminf(cx - rx0, rx1 - cx), fminf(cy - ry0, ry1 - cy));
+            pen = req + min_in;
+        }
+        float span = fmaxf(0.4f, fminf(2.0f * r, 0.5f * ((rx1 - rx0) + (ry1 - ry0))));
+        out_area = pen * span;
+        out_mmin = pen;
+    } else {
+        out_area = 0.0f;
+        out_mmin = 0.0f;
+    }
+}
+
+__device__ __forceinline__ bool pt_fp_pair_overlaps(
+    const GpuPlacerFp& fa, float ax, float ay, uint8_t ra,
+    const GpuPlacerFp& fb, float bx, float by, uint8_t rb,
+    const GpuPlacerCrtydPrim* __restrict__ crtyd_prims,
+    float margin
+) {
+    uint32_t ca = fa.crtyd_count;
+    uint32_t cb = fb.crtyd_count;
+    for (uint32_t ia = 0u; ia < ca; ++ia) {
+        uint32_t ka;
+        float a0, a1, a2, a3;
+        pt_prim_world(fa, ax, ay, ra, crtyd_prims[fa.crtyd_start + ia], a0, a1, a2, a3, ka);
+        for (uint32_t ib = 0u; ib < cb; ++ib) {
+            uint32_t kb;
+            float b0, b1, b2, b3;
+            pt_prim_world(fb, bx, by, rb, crtyd_prims[fb.crtyd_start + ib], b0, b1, b2, b3, kb);
+            if (pt_prim_pair_overlaps(ka, a0, a1, a2, a3, kb, b0, b1, b2, b3, margin)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+__device__ __forceinline__ float pt_fp_edge_sdf(
+    const float* __restrict__ edge_sdf,
+    const GpuPlacerParams& pr,
+    const GpuPlacerFp& fp,
+    const GpuPlacerCrtydPrim* __restrict__ crtyd_prims,
+    float px,
+    float py,
+    uint8_t ri
+) {
+    float min_d = 1e9f;
+    for (uint32_t i = 0u; i < fp.crtyd_count; ++i) {
+        uint32_t kind;
+        float a0, a1, a2, a3;
+        pt_prim_world(fp, px, py, ri, crtyd_prims[fp.crtyd_start + i], a0, a1, a2, a3, kind);
+        if (kind == 1u) {
+            min_d = fminf(min_d, pt_sample_sdf(edge_sdf, pr, a0, a1) - a2);
+        } else {
+            min_d = fminf(min_d, pt_sample_sdf(edge_sdf, pr, a0, a1));
+            min_d = fminf(min_d, pt_sample_sdf(edge_sdf, pr, a2, a1));
+            min_d = fminf(min_d, pt_sample_sdf(edge_sdf, pr, a2, a3));
+            min_d = fminf(min_d, pt_sample_sdf(edge_sdf, pr, a0, a3));
+        }
+    }
+    return min_d;
+}
+
+__device__ __forceinline__ bool pt_fp_keepout_hit(
+    const uint8_t* __restrict__ ko,
+    const GpuPlacerParams& pr,
+    const GpuPlacerFp& fp,
+    const GpuPlacerCrtydPrim* __restrict__ crtyd_prims,
+    float px,
+    float py,
+    uint8_t ri,
+    uint8_t sbit
+) {
+    for (uint32_t i = 0u; i < fp.crtyd_count; ++i) {
+        uint32_t kind;
+        float a0, a1, a2, a3;
+        pt_prim_world(fp, px, py, ri, crtyd_prims[fp.crtyd_start + i], a0, a1, a2, a3, kind);
+        if (kind == 1u) {
+            if ((pt_sample_keepout(ko, pr, a0, a1) & sbit) != 0u) return true;
+            const float d7 = 0.70710678f * a2;
+            if ((pt_sample_keepout(ko, pr, a0 + a2, a1) & sbit) != 0u ||
+                (pt_sample_keepout(ko, pr, a0 - a2, a1) & sbit) != 0u ||
+                (pt_sample_keepout(ko, pr, a0, a1 + a2) & sbit) != 0u ||
+                (pt_sample_keepout(ko, pr, a0, a1 - a2) & sbit) != 0u ||
+                (pt_sample_keepout(ko, pr, a0 + d7, a1 + d7) & sbit) != 0u ||
+                (pt_sample_keepout(ko, pr, a0 - d7, a1 + d7) & sbit) != 0u ||
+                (pt_sample_keepout(ko, pr, a0 + d7, a1 - d7) & sbit) != 0u ||
+                (pt_sample_keepout(ko, pr, a0 - d7, a1 - d7) & sbit) != 0u) {
+                return true;
+            }
+        } else {
+            float mx = 0.5f * (a0 + a2), my = 0.5f * (a1 + a3);
+            if ((pt_sample_keepout(ko, pr, mx, my) & sbit) != 0u ||
+                (pt_sample_keepout(ko, pr, a0, a1) & sbit) != 0u ||
+                (pt_sample_keepout(ko, pr, a2, a1) & sbit) != 0u ||
+                (pt_sample_keepout(ko, pr, a2, a3) & sbit) != 0u ||
+                (pt_sample_keepout(ko, pr, a0, a3) & sbit) != 0u) {
+                return true;
+            }
+            if ((a2 - a0) > 1.2f || (a3 - a1) > 1.2f) {
+                if ((pt_sample_keepout(ko, pr, mx, a1) & sbit) != 0u ||
+                    (pt_sample_keepout(ko, pr, mx, a3) & sbit) != 0u ||
+                    (pt_sample_keepout(ko, pr, a0, my) & sbit) != 0u ||
+                    (pt_sample_keepout(ko, pr, a2, my) & sbit) != 0u) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+__device__ __forceinline__ float pt_fp_hole_dist(
+    const GpuPlacerHole& hl,
+    const GpuPlacerFp& fp,
+    const GpuPlacerCrtydPrim* __restrict__ crtyd_prims,
+    float px,
+    float py,
+    uint8_t ri
+) {
+    float min_d = 1e9f;
+    for (uint32_t i = 0u; i < fp.crtyd_count; ++i) {
+        uint32_t kind;
+        float a0, a1, a2, a3;
+        pt_prim_world(fp, px, py, ri, crtyd_prims[fp.crtyd_start + i], a0, a1, a2, a3, kind);
+        float d = (kind == 1u)
+            ? fmaxf(0.0f, pt_seg_dist_f(a0, a1, hl.ax, hl.ay, hl.bx, hl.by) - a2)
+            : pt_seg_rect_dist_f(hl.ax, hl.ay, hl.bx, hl.by, a0, a1, a2, a3);
+        min_d = fminf(min_d, d);
+    }
+    return min_d;
+}
+
 __device__ __forceinline__ uint8_t pt_pick_allowed_rot(uint8_t mask, uint64_t* st) {
     uint8_t cand[4];
     uint32_t cnt = 0u;
@@ -2033,6 +2287,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
     const int32_t* __restrict__ mov_cluster_nb,
     const uint8_t* __restrict__ mov_cluster_cnt,
     const GpuPlacerPad* __restrict__ pads,
+    const GpuPlacerCrtydPrim* __restrict__ crtyd_prims,
     const GpuPlacerNet* __restrict__ nets,
     const GpuPlacerPin* __restrict__ static_pins,
     const GpuPlacerDomain* __restrict__ doms,
@@ -2439,7 +2694,8 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                                     if (fj == fi || fps[fj].side != fp.side) continue;
                                     float jx0, jy0, jx1, jy1;
                                     pt_crtyd_bbox(fps[fj], sh_px[fj], sh_py[fj], sh_prot[fj], jx0, jy0, jx1, jy1);
-                                    if (ex0 < jx1 && ex1 > jx0 && ey0 < jy1 && ey1 > jy0) {
+                                    if (ex0 < jx1 && ex1 > jx0 && ey0 < jy1 && ey1 > jy0 &&
+                                        pt_fp_pair_overlaps(fp, nx, ny, sh_prot[fi], fps[fj], sh_px[fj], sh_py[fj], sh_prot[fj], crtyd_prims, em)) {
                                         if (fps[fj].rail_axis >= 0 || cnt >= 3u) {
                                             abort_disp = true;
                                             break;
@@ -2512,21 +2768,14 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                         }
                         if (pr.edge_margin > 0.0f && !local_bad) {
                             float req = pr.edge_margin + 0.02f;
-                            if (pt_sample_sdf(edge_sdf, pr, bx0, by0) < req ||
-                                pt_sample_sdf(edge_sdf, pr, bx1, by0) < req ||
-                                pt_sample_sdf(edge_sdf, pr, bx1, by1) < req ||
-                                pt_sample_sdf(edge_sdf, pr, bx0, by1) < req) {
+                            if (pt_fp_edge_sdf(edge_sdf, pr, fp, crtyd_prims, px, py, ri) < req) {
                                 local_bad = true;
                             }
                         }
                     }
                     if (!local_bad) {
                         uint8_t sbit = (fp.side == 3u) ? 2u : 1u;
-                        if ((pt_sample_keepout(keepout_mask, pr, px, py) & sbit) != 0u ||
-                            (pt_sample_keepout(keepout_mask, pr, bx0, by0) & sbit) != 0u ||
-                            (pt_sample_keepout(keepout_mask, pr, bx1, by0) & sbit) != 0u ||
-                            (pt_sample_keepout(keepout_mask, pr, bx1, by1) & sbit) != 0u ||
-                            (pt_sample_keepout(keepout_mask, pr, bx0, by1) & sbit) != 0u) {
+                        if (pt_fp_keepout_hit(keepout_mask, pr, fp, crtyd_prims, px, py, ri, sbit)) {
                             local_bad = true;
                         }
                     }
@@ -2553,7 +2802,8 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                     float obx0, oby0, obx1, oby1;
                     pt_crtyd_bbox(fps[j], sh_px[j], sh_py[j], sh_prot[j], obx0, oby0, obx1, oby1);
                     float hm = pr.courtyard_margin * 0.5f;
-                    if (ebx0 <= obx1 + hm && ebx1 >= obx0 - hm && eby0 <= oby1 + hm && eby1 >= oby0 - hm) {
+                    if (ebx0 <= obx1 + hm && ebx1 >= obx0 - hm && eby0 <= oby1 + hm && eby1 >= oby0 - hm &&
+                        pt_fp_pair_overlaps(fp, px, py, ri, fps[j], sh_px[j], sh_py[j], sh_prot[j], crtyd_prims, pr.courtyard_margin)) {
                         local_bad = true;
                     }
                 }
@@ -2567,18 +2817,9 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                     float hx1 = fmaxf(hl.ax, hl.bx) + r_tot;
                     float hy1 = fmaxf(hl.ay, hl.by) + r_tot;
                     if (hx1 < bx0 || hx0 > bx1 || hy1 < by0 || hy0 > by1) continue;
-                    if (hl.ax >= bx0 && hl.ax <= bx1 && hl.ay >= by0 && hl.ay <= by1) {
+                    if (pt_fp_hole_dist(hl, fp, crtyd_prims, px, py, ri) < r_tot) {
                         local_bad = true;
                         break;
-                    }
-                    float cx[4] = {bx0, bx1, bx1, bx0};
-                    float cy[4] = {by0, by0, by1, by1};
-                    for (int e = 0; e < 4; ++e) {
-                        int ne = (e + 1) & 3;
-                        if (pt_seg_seg_dist_f(hl.ax, hl.ay, hl.bx, hl.by, cx[e], cy[e], cx[ne], cy[ne]) < r_tot) {
-                            local_bad = true;
-                            break;
-                        }
                     }
                 }
             }
@@ -2872,6 +3113,10 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                     float b = fminf(1.5f, 0.3f - along);
                     my_pen += ax.weight * b * b;
                 }
+                if (ax.max_along_mm > 0.0f && along > ax.max_along_mm) {
+                    float ov = fminf(2.5f, along - ax.max_along_mm);
+                    my_pen += ax.weight * (1.25f * ov * ov + 1.80f * ov);
+                }
                 float d_p = sqrtf(d2);
                 float d_opp = hypotf(ox - qx, oy - qy);
                 if (d_opp + 0.05f < d_p && perp >= 0.35f) {
@@ -2931,11 +3176,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
             if (fp.rail_axis < 0) {
                 float req_edge = (fp.pad_count >= 3u) ? pr.edge_comfort_ic : pr.edge_comfort_passive;
                 if (req_edge > 0.0f) {
-                    float d0 = pt_sample_sdf(edge_sdf, pr, cbx0, cby0);
-                    float d1 = pt_sample_sdf(edge_sdf, pr, cbx1, cby0);
-                    float d2 = pt_sample_sdf(edge_sdf, pr, cbx1, cby1);
-                    float d3 = pt_sample_sdf(edge_sdf, pr, cbx0, cby1);
-                    float dm = fminf(fminf(d0, d1), fminf(d2, d3));
+                    float dm = pt_fp_edge_sdf(edge_sdf, pr, fp, crtyd_prims, sh_px[fi], sh_py[fi], sh_prot[fi]);
                     if (dm < req_edge) {
                         float ex = req_edge - dm;
                         my_pen += pr.edge_comfort_weight * (ex * ex + 0.35f * ex);
@@ -2952,7 +3193,7 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                         float hx1 = fmaxf(hl.ax, hl.bx) + req_h;
                         float hy1 = fmaxf(hl.ay, hl.by) + req_h;
                         if (hx1 < cbx0 || hx0 > cbx1 || hy1 < cby0 || hy0 > cby1) continue;
-                        float dh = pt_seg_rect_dist_f(hl.ax, hl.ay, hl.bx, hl.by, cbx0, cby0, cbx1, cby1);
+                        float dh = pt_fp_hole_dist(hl, fp, crtyd_prims, sh_px[fi], sh_py[fi], sh_prot[fi]);
                         if (dh < req_h) {
                             float ex = req_h - dh;
                             my_pen += pr.hole_comfort_weight * (ex * ex + 0.35f * ex);
@@ -2965,17 +3206,46 @@ extern "C" __global__ void __launch_bounds__(PT_THREADS) placer_pt_sa_epoch(
                 if (fps[fj].side != fp.side) continue;
                 float ox = fminf(bx1, sh_mbbx1[mj]) - fmaxf(bx0, sh_mbbx0[mj]);
                 float oy = fminf(by1, sh_mbby1[mj]) - fmaxf(by0, sh_mbby0[mj]);
-                if (ox > 0.0f && oy > 0.0f) {
-                    float mmin = fminf(ox, oy);
-                    my_ov_pen += pr.ov_weight * (ox * oy + 0.25f * mmin);
-                    my_ov_raw += ox * oy + 0.10f * mmin;
-                }
+                bool need_ov = (ox > 0.0f && oy > 0.0f);
+                bool need_halo = false;
+                const float halo = 0.42f;
                 if (fp.pad_count >= 4u || fps[fj].pad_count >= 4u) {
-                    const float halo = 0.42f;
                     float hox = fminf(bx1 + halo, sh_mbbx1[mj]) - fmaxf(bx0 - halo, sh_mbbx0[mj]);
                     float hoy = fminf(by1 + halo, sh_mbby1[mj]) - fmaxf(by0 - halo, sh_mbby0[mj]);
-                    if (hox > 0.0f && hoy > 0.0f) {
-                        my_pen += 2.2f * (hox * hoy);
+                    need_halo = (hox > 0.0f && hoy > 0.0f);
+                }
+                if (need_ov || need_halo) {
+                    const GpuPlacerFp& fpj = fps[fj];
+                    float px_i = sh_px[fi], py_i = sh_py[fi];
+                    uint8_t ri = sh_prot[fi];
+                    float px_j = sh_px[fj], py_j = sh_py[fj];
+                    uint8_t rj = sh_prot[fj];
+                    float ov_margin = pr.courtyard_margin + 0.03f;
+                    float halo_margin = ov_margin + halo;
+                    for (uint32_t ia = 0u; ia < fp.crtyd_count; ++ia) {
+                        uint32_t ka;
+                        float a0, a1, a2, a3;
+                        pt_prim_world(fp, px_i, py_i, ri, crtyd_prims[fp.crtyd_start + ia], a0, a1, a2, a3, ka);
+                        for (uint32_t ib = 0u; ib < fpj.crtyd_count; ++ib) {
+                            uint32_t kb;
+                            float b0, b1, b2, b3;
+                            pt_prim_world(fpj, px_j, py_j, rj, crtyd_prims[fpj.crtyd_start + ib], b0, b1, b2, b3, kb);
+                            if (need_ov) {
+                                float area, mmin;
+                                pt_prim_pair_soft(ka, a0, a1, a2, a3, kb, b0, b1, b2, b3, ov_margin, area, mmin);
+                                if (area > 0.0f) {
+                                    my_ov_pen += pr.ov_weight * (area + 0.25f * mmin);
+                                    my_ov_raw += area + 0.10f * mmin;
+                                }
+                            }
+                            if (need_halo) {
+                                float harea, hmmin;
+                                pt_prim_pair_soft(ka, a0, a1, a2, a3, kb, b0, b1, b2, b3, halo_margin, harea, hmmin);
+                                if (harea > 0.0f) {
+                                    my_pen += 2.2f * harea;
+                                }
+                            }
+                        }
                     }
                 }
             }

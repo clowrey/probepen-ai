@@ -1242,6 +1242,7 @@ mod tests {
             no_tracks: true,
             no_vias: true,
             no_pour: false,
+            no_footprints: false,
             polys: vec![vec![
                 Pt::new(cx - 0.55, cy - 0.45),
                 Pt::new(cx + 0.55, cy - 0.45),

@@ -7,17 +7,21 @@ use std::time::Instant;
 use crate::clusters;
 use crate::diffpair;
 use crate::drc;
-use crate::geom::{dist, in_poly, pt_poly_signed_dist, pt_seg_dist, seg_cross, seg_seg_dist, BBox, Pt};
+use crate::geom::{
+    dist, in_poly, pt_poly_dist, pt_poly_signed_dist, pt_seg_dist, seg_cross, seg_poly_dist,
+    seg_seg_dist, BBox, Pt,
+};
 use crate::gpu::{
-    GpuEngine, GpuPlacerAxial, GpuPlacerBarrier, GpuPlacerDomain, GpuPlacerDynCorridor, GpuPlacerFp,
-    GpuPlacerHole, GpuPlacerInline, GpuPlacerInput, GpuPlacerMaxDist, GpuPlacerNet, GpuPlacerPad,
-    GpuPlacerParams, GpuPlacerPin, GpuPlacerPreSeg, GpuPlacerSwapSlot, GpuPlacerSymPair, PT_MAX_FP,
-    PT_MAX_NETS, PT_MAX_SWAPS,
+    GpuEngine, GpuPlacerAxial, GpuPlacerBarrier, GpuPlacerCrtydPrim, GpuPlacerDomain,
+    GpuPlacerDynCorridor, GpuPlacerFp, GpuPlacerHole, GpuPlacerInline, GpuPlacerInput,
+    GpuPlacerMaxDist, GpuPlacerNet, GpuPlacerPad, GpuPlacerParams, GpuPlacerPin,
+    GpuPlacerPreSeg, GpuPlacerSwapSlot, GpuPlacerSymPair, PT_MAX_FP, PT_MAX_NETS, PT_MAX_SWAPS,
 };
 use crate::grid::RoutingGrid;
 use crate::json::{parse_json, Json};
 use crate::kicad_pcb::{
-    apply_footprint_poses_and_swaps_to_board, parse_footprints_from_kicad_pcb, FootprintInfo,
+    apply_footprint_poses_and_swaps_to_board, parse_footprints_from_kicad_pcb, CourtyardPrim,
+    FootprintInfo,
 };
 use crate::model::{BoardModel, NetRole, Seg, LAYER_B, LAYER_F, LAYER_IN1};
 use crate::plan::RoutingPlan;
@@ -595,6 +599,7 @@ struct ResolvedAxialAlign {
     lny: f64,
     max_range_mm: f64,
     weight: f64,
+    max_along_mm: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -678,6 +683,191 @@ pub struct PlacerContext {
     sym_partner: Vec<Option<(usize, f64)>>,
     seed_poses: Option<Vec<(Pt, f64)>>,
     seed_swaps: Option<Vec<Vec<Option<usize>>>>,
+}
+
+#[inline]
+fn prim_pair_overlaps(a: CourtyardPrim, b: CourtyardPrim, margin: f64) -> bool {
+    match (a, b) {
+        (
+            CourtyardPrim::Rect { x0: ax0, y0: ay0, x1: ax1, y1: ay1 },
+            CourtyardPrim::Rect { x0: bx0, y0: by0, x1: bx1, y1: by1 },
+        ) => {
+            let hm = 0.5 * margin;
+            ax0 - hm <= bx1 + hm
+                && ax1 + hm >= bx0 - hm
+                && ay0 - hm <= by1 + hm
+                && ay1 + hm >= by0 - hm
+        }
+        (
+            CourtyardPrim::Circle { cx, cy, r },
+            CourtyardPrim::Rect { x0, y0, x1, y1 },
+        )
+        | (
+            CourtyardPrim::Rect { x0, y0, x1, y1 },
+            CourtyardPrim::Circle { cx, cy, r },
+        ) => {
+            let qx = cx.clamp(x0, x1);
+            let qy = cy.clamp(y0, y1);
+            let dx = cx - qx;
+            let dy = cy - qy;
+            let req = (r + margin).max(0.0);
+            dx * dx + dy * dy <= req * req
+        }
+        (
+            CourtyardPrim::Circle { cx: ax, cy: ay, r: ar },
+            CourtyardPrim::Circle { cx: bx, cy: by, r: br },
+        ) => {
+            let dx = ax - bx;
+            let dy = ay - by;
+            let req = (ar + br + margin).max(0.0);
+            dx * dx + dy * dy <= req * req
+        }
+    }
+}
+
+/// Returns `(area_proxy, min_pen_depth, unit_push_dir_on_a_away_from_b)` if primitives overlap.
+#[inline]
+fn prim_pair_penetration(a: CourtyardPrim, b: CourtyardPrim, margin: f64) -> Option<(f64, f64, Pt)> {
+    match (a, b) {
+        (
+            CourtyardPrim::Rect { x0: ax0, y0: ay0, x1: ax1, y1: ay1 },
+            CourtyardPrim::Rect { x0: bx0, y0: by0, x1: bx1, y1: by1 },
+        ) => {
+            let hm = 0.5 * margin;
+            let ox = (ax1 + hm).min(bx1 + hm) - (ax0 - hm).max(bx0 - hm);
+            let oy = (ay1 + hm).min(by1 + hm) - (ay0 - hm).max(by0 - hm);
+            if ox > 0.0 && oy > 0.0 {
+                let dir = if ox < oy {
+                    let ca = 0.5 * (ax0 + ax1);
+                    let cb = 0.5 * (bx0 + bx1);
+                    Pt::new(if ca >= cb { 1.0 } else { -1.0 }, 0.0)
+                } else {
+                    let ya = 0.5 * (ay0 + ay1);
+                    let yb = 0.5 * (by0 + by1);
+                    Pt::new(0.0, if ya >= yb { 1.0 } else { -1.0 })
+                };
+                Some((ox * oy, ox.min(oy), dir))
+            } else {
+                None
+            }
+        }
+        (
+            CourtyardPrim::Circle { cx, cy, r },
+            CourtyardPrim::Rect { x0, y0, x1, y1 },
+        ) => {
+            let qx = cx.clamp(x0, x1);
+            let qy = cy.clamp(y0, y1);
+            let dx = cx - qx;
+            let dy = cy - qy;
+            let d2 = dx * dx + dy * dy;
+            let req = (r + margin).max(0.0);
+            if d2 >= req * req {
+                return None;
+            }
+            let (pen, dir) = if d2 > 1e-12 {
+                let d = d2.sqrt();
+                (req - d, Pt::new(dx / d, dy / d))
+            } else {
+                let dl = cx - x0;
+                let dr = x1 - cx;
+                let dt = cy - y0;
+                let db = y1 - cy;
+                let min_in = dl.min(dr).min(dt).min(db);
+                let dir = if min_in == dl {
+                    Pt::new(-1.0, 0.0)
+                } else if min_in == dr {
+                    Pt::new(1.0, 0.0)
+                } else if min_in == dt {
+                    Pt::new(0.0, -1.0)
+                } else {
+                    Pt::new(0.0, 1.0)
+                };
+                (req + min_in, dir)
+            };
+            let span = (2.0 * r).min(0.5 * ((x1 - x0) + (y1 - y0))).max(0.4);
+            Some((pen * span, pen, dir))
+        }
+        (
+            CourtyardPrim::Rect { x0, y0, x1, y1 },
+            CourtyardPrim::Circle { cx, cy, r },
+        ) => {
+            let qx = cx.clamp(x0, x1);
+            let qy = cy.clamp(y0, y1);
+            let dx = qx - cx;
+            let dy = qy - cy;
+            let d2 = dx * dx + dy * dy;
+            let req = (r + margin).max(0.0);
+            if d2 >= req * req {
+                return None;
+            }
+            let (pen, dir) = if d2 > 1e-12 {
+                let d = d2.sqrt();
+                (req - d, Pt::new(dx / d, dy / d))
+            } else {
+                let dl = cx - x0;
+                let dr = x1 - cx;
+                let dt = cy - y0;
+                let db = y1 - cy;
+                let min_in = dl.min(dr).min(dt).min(db);
+                let dir = if min_in == dl {
+                    Pt::new(1.0, 0.0)
+                } else if min_in == dr {
+                    Pt::new(-1.0, 0.0)
+                } else if min_in == dt {
+                    Pt::new(0.0, 1.0)
+                } else {
+                    Pt::new(0.0, -1.0)
+                };
+                (req + min_in, dir)
+            };
+            let span = (2.0 * r).min(0.5 * ((x1 - x0) + (y1 - y0))).max(0.4);
+            Some((pen * span, pen, dir))
+        }
+        (
+            CourtyardPrim::Circle { cx: ax, cy: ay, r: ar },
+            CourtyardPrim::Circle { cx: bx, cy: by, r: br },
+        ) => {
+            let dx = ax - bx;
+            let dy = ay - by;
+            let d2 = dx * dx + dy * dy;
+            let req = (ar + br + margin).max(0.0);
+            if d2 >= req * req {
+                return None;
+            }
+            let (pen, dir) = if d2 > 1e-12 {
+                let d = d2.sqrt();
+                (req - d, Pt::new(dx / d, dy / d))
+            } else {
+                (req, Pt::new(1.0, 0.0))
+            };
+            let span = (2.0 * ar.min(br)).max(0.4);
+            Some((pen * span, pen, dir))
+        }
+    }
+}
+
+#[inline]
+fn fp_prims_overlap(
+    a: &FootprintInfo,
+    pa: Pt,
+    ra: f64,
+    b: &FootprintInfo,
+    pb: Pt,
+    rb: f64,
+    margin: f64,
+) -> bool {
+    let mut hit = false;
+    a.for_each_world_prim(pa, ra, |wa| {
+        if hit {
+            return;
+        }
+        b.for_each_world_prim(pb, rb, |wb| {
+            if !hit && prim_pair_overlaps(wa, wb, margin) {
+                hit = true;
+            }
+        });
+    });
+    hit
 }
 
 impl PlacerContext {
@@ -1522,6 +1712,7 @@ impl PlacerContext {
                             lny,
                             max_range_mm: 5.5,
                             weight: cfg.axial_align_weight,
+                            max_along_mm: if fps[md.fp_a].ref_name.starts_with('C') { 1.45 } else { 0.0 },
                         });
                     }
                 }
@@ -1577,6 +1768,7 @@ impl PlacerContext {
                                 lny,
                                 max_range_mm: 5.5,
                                 weight: cfg.axial_align_weight,
+                                max_along_mm: if fp.ref_name.starts_with('C') { 1.45 } else { 0.0 },
                             });
                         }
                     }
@@ -1810,11 +2002,71 @@ impl PlacerContext {
     }
 
     #[inline]
-    fn inside_board_with_margin(&self, pt: Pt, margin: f64) -> bool {
-        self.board
-            .edge
-            .iter()
-            .any(|ep| pt_poly_signed_dist(pt, ep) >= margin)
+    fn fp_edge_dist(&self, fi: usize, pos: Pt, rot_deg: f64) -> f64 {
+        if self.board.edge.is_empty() {
+            return f64::INFINITY;
+        }
+        let mut min_ed = f64::INFINITY;
+        self.fps[fi].for_each_world_prim(pos, rot_deg, |prim| match prim {
+            CourtyardPrim::Rect { x0, y0, x1, y1 } => {
+                for pt in [
+                    Pt::new(x0, y0),
+                    Pt::new(x1, y0),
+                    Pt::new(x1, y1),
+                    Pt::new(x0, y1),
+                ] {
+                    let ed = self
+                        .board
+                        .edge
+                        .iter()
+                        .map(|ep| pt_poly_signed_dist(pt, ep))
+                        .fold(-100.0f64, f64::max);
+                    min_ed = min_ed.min(ed);
+                }
+            }
+            CourtyardPrim::Circle { cx, cy, r } => {
+                let ed = self
+                    .board
+                    .edge
+                    .iter()
+                    .map(|ep| pt_poly_signed_dist(Pt::new(cx, cy), ep))
+                    .fold(-100.0f64, f64::max)
+                    - r;
+                min_ed = min_ed.min(ed);
+            }
+        });
+        min_ed
+    }
+
+    #[inline]
+    fn fp_hole_dist(&self, fi: usize, pos: Pt, rot_deg: f64, h: &StaticHoleObs) -> f64 {
+        let mut min_d = f64::INFINITY;
+        self.fps[fi].for_each_world_prim(pos, rot_deg, |prim| {
+            let d = match prim {
+                CourtyardPrim::Rect { x0, y0, x1, y1 } => {
+                    if (h.a.x >= x0 && h.a.x <= x1 && h.a.y >= y0 && h.a.y <= y1)
+                        || (h.b.x >= x0 && h.b.x <= x1 && h.b.y >= y0 && h.b.y <= y1)
+                    {
+                        0.0
+                    } else {
+                        let corners = [
+                            Pt::new(x0, y0),
+                            Pt::new(x1, y0),
+                            Pt::new(x1, y1),
+                            Pt::new(x0, y1),
+                        ];
+                        (0..4)
+                            .map(|k| seg_seg_dist(h.a, h.b, corners[k], corners[(k + 1) % 4]))
+                            .fold(f64::INFINITY, f64::min)
+                    }
+                }
+                CourtyardPrim::Circle { cx, cy, r } => {
+                    (pt_seg_dist(Pt::new(cx, cy), h.a, h.b) - r).max(0.0)
+                }
+            };
+            min_d = min_d.min(d);
+        });
+        min_d
     }
 
     #[inline]
@@ -1874,28 +2126,28 @@ impl PlacerContext {
             }
             for kb in &self.keepout_bboxes {
                 if bb.overlaps(kb) {
-                    return false;
+                    let kp = CourtyardPrim::from_bbox(*kb);
+                    let mut hit = false;
+                    fp.for_each_world_prim(pos, rot_deg, |wp| {
+                        if !hit && prim_pair_overlaps(wp, kp, 0.0) {
+                            hit = true;
+                        }
+                    });
+                    if hit {
+                        return false;
+                    }
                 }
             }
         }
 
-        // All 4 courtyard corners inside board outline by >= edge_margin_mm
+        // Real courtyard primitives inside board outline by >= edge_margin_mm
         let em = if self.rails[fi].is_some() {
             0.0
         } else {
             self.cfg.edge_margin_mm
         };
-        if em > 0.0 {
-            for pt in [
-                Pt::new(bb.x0, bb.y0),
-                Pt::new(bb.x1, bb.y0),
-                Pt::new(bb.x1, bb.y1),
-                Pt::new(bb.x0, bb.y1),
-            ] {
-                if !self.inside_board_with_margin(pt, em) {
-                    return false;
-                }
-            }
+        if em > 0.0 && !self.board.edge.is_empty() && self.fp_edge_dist(fi, pos, rot_deg) < em {
+            return false;
         }
 
         // Split AGND / GND ground-domain legality (pad centers must sit over matching In1.Cu copper pour)
@@ -1951,35 +2203,53 @@ impl PlacerContext {
             }
         }
 
-        // Rule areas (`no_tracks` / `no_pour`) on footprint side
+        // Rule areas (`no_tracks` / `no_pour` / `no_footprints`) on footprint side
         for area in &self.board.areas {
-            if area.layers[fp.side] && (area.no_tracks || area.no_pour) {
+            if area.layers[fp.side] && (area.no_tracks || area.no_pour || area.no_footprints) {
                 for poly in &area.polys {
                     let pbb = BBox::from_pts(poly);
                     if !pbb.overlaps(&bb) {
                         continue;
                     }
-                    let corners = [
-                        Pt::new(bb.x0, bb.y0),
-                        Pt::new(bb.x1, bb.y0),
-                        Pt::new(bb.x1, bb.y1),
-                        Pt::new(bb.x0, bb.y1),
-                    ];
-                    if corners.iter().any(|&c| in_poly(c, poly))
-                        || in_poly(pos, poly)
-                        || (0..4).any(|k| {
-                            let a = corners[k];
-                            let b = corners[(k + 1) % 4];
-                            crate::geom::seg_poly_dist(a, b, poly) < 0.05
-                        })
-                    {
+                    let mut hit = false;
+                    fp.for_each_world_prim(pos, rot_deg, |wp| {
+                        if hit {
+                            return;
+                        }
+                        match wp {
+                            CourtyardPrim::Rect { x0, y0, x1, y1 } => {
+                                let corners = [
+                                    Pt::new(x0, y0),
+                                    Pt::new(x1, y0),
+                                    Pt::new(x1, y1),
+                                    Pt::new(x0, y1),
+                                ];
+                                let center = Pt::new(0.5 * (x0 + x1), 0.5 * (y0 + y1));
+                                if corners.iter().any(|&c| in_poly(c, poly))
+                                    || in_poly(center, poly)
+                                    || (0..4).any(|k| {
+                                        seg_poly_dist(corners[k], corners[(k + 1) % 4], poly) < 0.05
+                                    })
+                                {
+                                    hit = true;
+                                }
+                            }
+                            CourtyardPrim::Circle { cx, cy, r } => {
+                                let center = Pt::new(cx, cy);
+                                if in_poly(center, poly) || pt_poly_dist(center, poly) < r + 0.05 {
+                                    hit = true;
+                                }
+                            }
+                        }
+                    });
+                    if hit {
                         return false;
                     }
                 }
             }
         }
 
-        // Same-side footprint courtyard-to-courtyard clearance
+        // Same-side footprint courtyard-to-courtyard clearance (exact primitives after AABB broad-phase)
         let exp_bb = bb.expanded(self.cfg.courtyard_margin_mm * 0.5);
         for (oj, ofp) in self.fps.iter().enumerate() {
             if oj == fi || ofp.side != fp.side {
@@ -1989,7 +2259,9 @@ impl PlacerContext {
             let obb = ofp
                 .rotated_courtyard_bbox(opos, orot)
                 .expanded(self.cfg.courtyard_margin_mm * 0.5);
-            if exp_bb.overlaps(&obb) {
+            if exp_bb.overlaps(&obb)
+                && fp_prims_overlap(fp, pos, rot_deg, ofp, opos, orot, self.cfg.courtyard_margin_mm)
+            {
                 return false;
             }
         }
@@ -2005,19 +2277,8 @@ impl PlacerContext {
             if !hbb.overlaps(&bb) {
                 continue;
             }
-            if h.a.x >= bb.x0 && h.a.x <= bb.x1 && h.a.y >= bb.y0 && h.a.y <= bb.y1 {
+            if self.fp_hole_dist(fi, pos, rot_deg, h) < r_tot {
                 return false;
-            }
-            let corners = [
-                Pt::new(bb.x0, bb.y0),
-                Pt::new(bb.x1, bb.y0),
-                Pt::new(bb.x1, bb.y1),
-                Pt::new(bb.x0, bb.y1),
-            ];
-            for k in 0..4 {
-                if seg_seg_dist(h.a, h.b, corners[k], corners[(k + 1) % 4]) < r_tot {
-                    return false;
-                }
             }
         }
 
@@ -2072,6 +2333,7 @@ impl PlacerContext {
 
         // Phase A: Area-weighted iterative force-push so small passives yield to larger ICs
         let cm = self.cfg.courtyard_margin_mm * 0.5 + 0.02;
+        let pair_margin = self.cfg.courtyard_margin_mm + 0.04;
         for _round in 0..25 {
             let mut pushes = vec![Pt::new(0.0, 0.0); self.fps.len()];
             for &fi in &self.movable_indices {
@@ -2082,27 +2344,29 @@ impl PlacerContext {
                     if oj == fi || ofp.side != fp.side {
                         continue;
                     }
-                    let bb_b = ofp
-                        .rotated_courtyard_bbox(poses[oj].0, poses[oj].1)
-                        .expanded(cm);
+                    let (opos, orot) = poses[oj];
+                    let bb_b = ofp.rotated_courtyard_bbox(opos, orot).expanded(cm);
                     if bb_a.overlaps(&bb_b) {
-                        let ox = bb_a.x1.min(bb_b.x1) - bb_a.x0.max(bb_b.x0);
-                        let oy = bb_a.y1.min(bb_b.y1) - bb_a.y0.max(bb_b.y0);
                         let w = if self.is_movable[oj] {
                             areas[oj] / (areas[fi] + areas[oj])
                         } else {
                             1.0
                         };
-                        if ox < oy {
-                            let ca = 0.5 * (bb_a.x0 + bb_a.x1);
-                            let cb = 0.5 * (bb_b.x0 + bb_b.x1);
-                            let sgn = if ca >= cb { 1.0 } else { -1.0 };
-                            pushes[fi].x += sgn * (ox + 0.05) * w;
-                        } else {
-                            let ya = 0.5 * (bb_a.y0 + bb_a.y1);
-                            let yb = 0.5 * (bb_b.y0 + bb_b.y1);
-                            let sgn = if ya >= yb { 1.0 } else { -1.0 };
-                            pushes[fi].y += sgn * (oy + 0.05) * w;
+                        let mut best_pen = 0.0f64;
+                        let mut best_dir = Pt::new(0.0, 0.0);
+                        fp.for_each_world_prim(pos, rot, |wa| {
+                            ofp.for_each_world_prim(opos, orot, |wb| {
+                                if let Some((_, pen, dir)) = prim_pair_penetration(wa, wb, pair_margin) {
+                                    if pen > best_pen {
+                                        best_pen = pen;
+                                        best_dir = dir;
+                                    }
+                                }
+                            });
+                        });
+                        if best_pen > 0.0 {
+                            pushes[fi].x += best_dir.x * (best_pen + 0.05) * w;
+                            pushes[fi].y += best_dir.y * (best_pen + 0.05) * w;
                         }
                     }
                 }
@@ -2537,11 +2801,13 @@ impl PlacerContext {
             })
             .collect();
         let mut halo_pen = 0.0;
+        let halo_margin = self.cfg.courtyard_margin_mm + 0.42;
         for a in 0..nm {
             let ia = self.movable_indices[a];
             let sa = self.fps[ia].side;
             let ma = self.fps[ia].pads.len() >= 4;
             let ba = &m_bbs[a];
+            let (pa_pos, pa_rot) = poses[ia];
             for b in (a + 1)..nm {
                 let ib = self.movable_indices[b];
                 if (ma || self.fps[ib].pads.len() >= 4) && self.fps[ib].side == sa {
@@ -2549,7 +2815,18 @@ impl PlacerContext {
                     let hox = (ba.x1 + 0.42).min(bb.x1) - (ba.x0 - 0.42).max(bb.x0);
                     let hoy = (ba.y1 + 0.42).min(bb.y1) - (ba.y0 - 0.42).max(bb.y0);
                     if hox > 0.0 && hoy > 0.0 {
-                        halo_pen += 2.2 * (hox * hoy);
+                        let (pb_pos, pb_rot) = poses[ib];
+                        let mut pair_area = 0.0;
+                        self.fps[ia].for_each_world_prim(pa_pos, pa_rot, |wa| {
+                            self.fps[ib].for_each_world_prim(pb_pos, pb_rot, |wb| {
+                                if let Some((area, _, _)) = prim_pair_penetration(wa, wb, halo_margin) {
+                                    pair_area += area;
+                                }
+                            });
+                        });
+                        if pair_area > 0.0 {
+                            halo_pen += 2.2 * pair_area;
+                        }
                     }
                 }
                 if self.compat_group[ia] != self.compat_group[ib] {
@@ -2607,6 +2884,10 @@ impl PlacerContext {
                 if along < 0.3 {
                     let b = (0.3 - along).min(1.5);
                     axial_pen += ax.weight * b * b;
+                }
+                if ax.max_along_mm > 0.0 && along > ax.max_along_mm {
+                    let ov = (along - ax.max_along_mm).min(2.5);
+                    axial_pen += ax.weight * (1.25 * ov * ov + 1.80 * ov);
                 }
                 let d_opp = dist(wopp, wq);
                 if d_opp + 0.05 < d && perp >= 0.35 {
@@ -2691,21 +2972,7 @@ impl PlacerContext {
                     self.cfg.edge_comfort_passive_mm
                 };
                 if req_edge > 0.0 && !self.board.edge.is_empty() {
-                    let mut min_ed = f64::INFINITY;
-                    for pt in [
-                        Pt::new(cbb.x0, cbb.y0),
-                        Pt::new(cbb.x1, cbb.y0),
-                        Pt::new(cbb.x1, cbb.y1),
-                        Pt::new(cbb.x0, cbb.y1),
-                    ] {
-                        let ed = self
-                            .board
-                            .edge
-                            .iter()
-                            .map(|ep| pt_poly_signed_dist(pt, ep))
-                            .fold(-100.0f64, f64::max);
-                        min_ed = min_ed.min(ed);
-                    }
+                    let min_ed = self.fp_edge_dist(fi, poses[fi].0, poses[fi].1);
                     if min_ed < req_edge {
                         let ex = req_edge - min_ed;
                         comfort_pen += self.cfg.edge_comfort_weight * (ex * ex + 0.35 * ex);
@@ -2721,21 +2988,7 @@ impl PlacerContext {
                         if !hbb.overlaps(&cbb) {
                             continue;
                         }
-                        let dh = if (h.a.x >= cbb.x0 && h.a.x <= cbb.x1 && h.a.y >= cbb.y0 && h.a.y <= cbb.y1)
-                            || (h.b.x >= cbb.x0 && h.b.x <= cbb.x1 && h.b.y >= cbb.y0 && h.b.y <= cbb.y1)
-                        {
-                            0.0
-                        } else {
-                            let corners = [
-                                Pt::new(cbb.x0, cbb.y0),
-                                Pt::new(cbb.x1, cbb.y0),
-                                Pt::new(cbb.x1, cbb.y1),
-                                Pt::new(cbb.x0, cbb.y1),
-                            ];
-                            (0..4)
-                                .map(|k| seg_seg_dist(h.a, h.b, corners[k], corners[(k + 1) % 4]))
-                                .fold(f64::INFINITY, f64::min)
-                        };
+                        let dh = self.fp_hole_dist(fi, poses[fi].0, poses[fi].1, h);
                         if dh < req_h {
                             let ex = req_h - dh;
                             comfort_pen += self.cfg.hole_comfort_weight * (ex * ex + 0.35 * ex);
@@ -2878,31 +3131,37 @@ impl PlacerContext {
                 }
             }
 
-            // Soft courtyard overlap repulsion
+            // Soft courtyard overlap repulsion (exact primitives after AABB broad-phase)
+            let force_margin = self.cfg.courtyard_margin_mm * 2.0;
             for &fi in &self.movable_indices {
+                let (pa, ra) = poses[fi];
                 let bb_a = self.fps[fi]
-                    .rotated_courtyard_bbox(poses[fi].0, poses[fi].1)
+                    .rotated_courtyard_bbox(pa, ra)
                     .expanded(self.cfg.courtyard_margin_mm);
                 for (oj, ofp) in self.fps.iter().enumerate() {
                     if oj == fi || ofp.side != self.fps[fi].side {
                         continue;
                     }
+                    let (pb, rb) = poses[oj];
                     let bb_b = ofp
-                        .rotated_courtyard_bbox(poses[oj].0, poses[oj].1)
+                        .rotated_courtyard_bbox(pb, rb)
                         .expanded(self.cfg.courtyard_margin_mm);
                     if bb_a.overlaps(&bb_b) {
-                        let ox = bb_a.x1.min(bb_b.x1) - bb_a.x0.max(bb_b.x0);
-                        let oy = bb_a.y1.min(bb_b.y1) - bb_a.y0.max(bb_b.y0);
-                        let ca = 0.5 * (bb_a.x0 + bb_a.x1);
-                        let cb = 0.5 * (bb_b.x0 + bb_b.x1);
-                        let ya = 0.5 * (bb_a.y0 + bb_a.y1);
-                        let yb = 0.5 * (bb_b.y0 + bb_b.y1);
-                        if ox < oy {
-                            let sgn = if ca >= cb { 1.0 } else { -1.0 };
-                            forces[fi].x += sgn * (ox + 0.3) * 6.0;
-                        } else {
-                            let sgn = if ya >= yb { 1.0 } else { -1.0 };
-                            forces[fi].y += sgn * (oy + 0.3) * 6.0;
+                        let mut best_pen = 0.0f64;
+                        let mut best_dir = Pt::new(0.0, 0.0);
+                        self.fps[fi].for_each_world_prim(pa, ra, |wa| {
+                            ofp.for_each_world_prim(pb, rb, |wb| {
+                                if let Some((_, pen, dir)) = prim_pair_penetration(wa, wb, force_margin) {
+                                    if pen > best_pen {
+                                        best_pen = pen;
+                                        best_dir = dir;
+                                    }
+                                }
+                            });
+                        });
+                        if best_pen > 0.0 {
+                            forces[fi].x += best_dir.x * (best_pen + 0.3) * 6.0;
+                            forces[fi].y += best_dir.y * (best_pen + 0.3) * 6.0;
                         }
                     }
                 }
@@ -3547,7 +3806,7 @@ impl PlacerContext {
                         }
                     }
                     for area in &self.board.areas {
-                        if area.no_tracks || area.no_pour {
+                        if area.no_tracks || area.no_pour || area.no_footprints {
                             let sbit = if area.layers[0] { 1u8 } else { 0u8 }
                                 | if area.layers[3] { 2u8 } else { 0u8 };
                             if sbit != 0 {
@@ -3585,9 +3844,32 @@ impl PlacerContext {
         let mut gpu_fps = Vec::with_capacity(n_fps);
         let mut fp_rots: Vec<[f64; 4]> = Vec::with_capacity(n_fps);
         let mut gpu_pads = Vec::new();
+        let mut gpu_crtyd_prims = Vec::new();
         for (fi, fp) in self.fps.iter().enumerate() {
             let next_cid = compat_id_map.len() as u32;
             let cid = *compat_id_map.entry(self.compat_group[fi].as_str()).or_insert(next_cid);
+            let crtyd_start = gpu_crtyd_prims.len() as u32;
+            fp.for_each_local_prim(|p| match p {
+                CourtyardPrim::Rect { x0, y0, x1, y1 } => {
+                    gpu_crtyd_prims.push(GpuPlacerCrtydPrim {
+                        a: x0 as f32,
+                        b: y0 as f32,
+                        c: x1 as f32,
+                        d: y1 as f32,
+                        kind: 0,
+                    });
+                }
+                CourtyardPrim::Circle { cx, cy, r } => {
+                    gpu_crtyd_prims.push(GpuPlacerCrtydPrim {
+                        a: cx as f32,
+                        b: cy as f32,
+                        c: r as f32,
+                        d: 0.0,
+                        kind: 1,
+                    });
+                }
+            });
+            let crtyd_count = gpu_crtyd_prims.len() as u32 - crtyd_start;
             let pad_start = gpu_pads.len() as u32;
             for lp in &fp.pads {
                 let net_id = self
@@ -3724,6 +4006,8 @@ impl PlacerContext {
                 sym_axis_y,
                 sym_partner: sym_partner_id,
                 sym_rot_map: [0; 4],
+                crtyd_start,
+                crtyd_count,
             });
         }
 
@@ -3957,6 +4241,7 @@ impl PlacerContext {
                 lny: ax.lny as f32,
                 max_range_mm: ax.max_range_mm as f32,
                 weight: ax.weight as f32,
+                max_along_mm: ax.max_along_mm as f32,
             })
             .collect();
 
@@ -4146,6 +4431,7 @@ impl PlacerContext {
             edge_comfort_weight: self.cfg.edge_comfort_weight as f32,
             hole_comfort: self.cfg.hole_comfort_mm as f32,
             hole_comfort_weight: self.cfg.hole_comfort_weight as f32,
+            n_crtyd_prims: gpu_crtyd_prims.len() as u32,
         };
 
         let gpu_inp = GpuPlacerInput {
@@ -4155,6 +4441,7 @@ impl PlacerContext {
             mov_cluster_nb,
             mov_cluster_cnt,
             pads: gpu_pads,
+            crtyd_prims: gpu_crtyd_prims,
             nets: gpu_nets,
             static_pins: gpu_spins,
             doms: gpu_doms,
@@ -4472,21 +4759,7 @@ impl PlacerContext {
             }
             let cbb = self.fps[fi].rotated_courtyard_bbox(poses[fi].0, poses[fi].1);
             if !self.board.edge.is_empty() {
-                let mut med = f64::INFINITY;
-                for pt in [
-                    Pt::new(cbb.x0, cbb.y0),
-                    Pt::new(cbb.x1, cbb.y0),
-                    Pt::new(cbb.x1, cbb.y1),
-                    Pt::new(cbb.x0, cbb.y1),
-                ] {
-                    let ed = self
-                        .board
-                        .edge
-                        .iter()
-                        .map(|ep| pt_poly_signed_dist(pt, ep))
-                        .fold(-100.0f64, f64::max);
-                    med = med.min(ed);
-                }
+                let med = self.fp_edge_dist(fi, poses[fi].0, poses[fi].1);
                 if self.fps[fi].pads.len() >= 3 {
                     min_ic_edge_mm = min_ic_edge_mm.min(med);
                     if self.cfg.edge_comfort_ic_mm > 0.0 && med < self.cfg.edge_comfort_ic_mm - 0.05 {
@@ -4500,21 +4773,11 @@ impl PlacerContext {
                 if h.owner_fp == Some(fi) || h.r < 0.75 {
                     continue;
                 }
-                let dh = if (h.a.x >= cbb.x0 && h.a.x <= cbb.x1 && h.a.y >= cbb.y0 && h.a.y <= cbb.y1)
-                    || (h.b.x >= cbb.x0 && h.b.x <= cbb.x1 && h.b.y >= cbb.y0 && h.b.y <= cbb.y1)
-                {
-                    0.0
-                } else {
-                    let corners = [
-                        Pt::new(cbb.x0, cbb.y0),
-                        Pt::new(cbb.x1, cbb.y0),
-                        Pt::new(cbb.x1, cbb.y1),
-                        Pt::new(cbb.x0, cbb.y1),
-                    ];
-                    (0..4)
-                        .map(|k| seg_seg_dist(h.a, h.b, corners[k], corners[(k + 1) % 4]))
-                        .fold(f64::INFINITY, f64::min)
-                };
+                let hbb = BBox::from_pts(&[h.a, h.b]).expanded(h.r + 5.0);
+                if !hbb.overlaps(&cbb) {
+                    continue;
+                }
+                let dh = self.fp_hole_dist(fi, poses[fi].0, poses[fi].1, h);
                 min_hole_mm = min_hole_mm.min((dh - h.r).max(0.0));
             }
         }
@@ -5712,6 +5975,7 @@ mod tests {
             rot_deg: 0.0,
             side: 0,
             courtyard_local: BBox { x0: -0.6, y0: -0.6, x1: 0.6, y1: 0.6 },
+            courtyard_prims: Vec::new(),
             pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
         };
         let fp_res = |ref_name: &str, x: f64, y: f64, net_l: &str, net_r: &str| FootprintInfo {
@@ -5721,6 +5985,7 @@ mod tests {
             rot_deg: 180.0,
             side: 0,
             courtyard_local: BBox { x0: -0.95, y0: -0.48, x1: 0.95, y1: 0.48 },
+            courtyard_prims: Vec::new(),
             pads: vec![
                 make_pad("1", -0.5, 0.0, Pt::new(x, y), net_l),
                 make_pad("2", 0.5, 0.0, Pt::new(x, y), net_r),
@@ -5799,6 +6064,7 @@ mod tests {
             rot_deg: 0.0,
             side: 0,
             courtyard_local: BBox { x0: -1.5, y0: -5.0, x1: 1.5, y1: 5.0 },
+            courtyard_prims: Vec::new(),
             pads: vec![
                 make_pad("1", 1.0, -4.5, ic_pos, "S3"),
                 make_pad("2", 1.0, -1.5, ic_pos, "S2"),
@@ -5813,6 +6079,7 @@ mod tests {
             rot_deg: 0.0,
             side: 0,
             courtyard_local: BBox { x0: -0.5, y0: -0.5, x1: 0.5, y1: 0.5 },
+            courtyard_prims: Vec::new(),
             pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
         };
         let fp_res = |ref_name: &str, x: f64, y: f64, net_l: &str, net_r: &str| FootprintInfo {
@@ -5822,6 +6089,7 @@ mod tests {
             rot_deg: 180.0,
             side: 0,
             courtyard_local: BBox { x0: -0.95, y0: -0.48, x1: 0.95, y1: 0.48 },
+            courtyard_prims: Vec::new(),
             pads: vec![
                 make_pad("1", -0.5, 0.0, Pt::new(x, y), net_l),
                 make_pad("2", 0.5, 0.0, Pt::new(x, y), net_r),
@@ -5947,6 +6215,7 @@ mod tests {
             rot_deg: 0.0,
             side: 0,
             courtyard_local: BBox { x0: -1.5, y0: -5.0, x1: 1.5, y1: 5.0 },
+            courtyard_prims: Vec::new(),
             pads: vec![
                 make_pad("1", 1.0, -4.5, ic_pos, "S3"),
                 make_pad("2", 1.0, -1.5, ic_pos, "S2"),
@@ -5961,6 +6230,7 @@ mod tests {
             rot_deg: 0.0,
             side: 0,
             courtyard_local: BBox { x0: -0.5, y0: -0.5, x1: 0.5, y1: 0.5 },
+            courtyard_prims: Vec::new(),
             pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
         };
         let fp_res = |ref_name: &str, x: f64, y: f64, net_l: &str, net_r: &str| FootprintInfo {
@@ -5970,6 +6240,7 @@ mod tests {
             rot_deg: 180.0,
             side: 0,
             courtyard_local: BBox { x0: -0.95, y0: -0.48, x1: 0.95, y1: 0.48 },
+            courtyard_prims: Vec::new(),
             pads: vec![
                 make_pad("1", -0.5, 0.0, Pt::new(x, y), net_l),
                 make_pad("2", 0.5, 0.0, Pt::new(x, y), net_r),
@@ -6048,6 +6319,7 @@ mod tests {
             rot_deg: 180.0,
             side: 0,
             courtyard_local: BBox { x0: -1.8, y0: -1.6, x1: 1.8, y1: 1.6 },
+            courtyard_prims: Vec::new(),
             pads: vec![
                 make_pad("1", -1.5, -1.2, m_pos, "W0"),
                 make_pad("2", -1.5, -0.4, m_pos, "W1"),
@@ -6066,6 +6338,7 @@ mod tests {
             rot_deg: 0.0,
             side: 0,
             courtyard_local: BBox { x0: -0.4, y0: -0.4, x1: 0.4, y1: 0.4 },
+            courtyard_prims: Vec::new(),
             pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
         };
         let fp_box = |ref_name: &str, x: f64, y: f64, net: &str| FootprintInfo {
@@ -6075,6 +6348,7 @@ mod tests {
             rot_deg: 0.0,
             side: 0,
             courtyard_local: BBox { x0: -0.8, y0: -0.4, x1: 0.8, y1: 0.4 },
+            courtyard_prims: Vec::new(),
             pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
         };
         let fps = vec![
@@ -6162,6 +6436,7 @@ mod tests {
             rot_deg: 0.0,
             side: 0,
             courtyard_local: BBox { x0: -0.9, y0: -0.5, x1: 0.9, y1: 0.5 },
+            courtyard_prims: Vec::new(),
             pads: vec![
                 make_pad("1", -0.5, 0.0, r_pos, "GND"),
                 make_pad("2", 0.5, 0.0, r_pos, "SIG_FILT"),
@@ -6175,6 +6450,7 @@ mod tests {
             rot_deg: 0.0,
             side: 0,
             courtyard_local: BBox { x0: -0.9, y0: -0.5, x1: 0.9, y1: 0.5 },
+            courtyard_prims: Vec::new(),
             pads: vec![
                 make_pad("1", 0.5, 0.0, c_pos, "SIG_FILT"),
                 make_pad("2", -0.5, 0.0, c_pos, "GND"),
@@ -6254,6 +6530,7 @@ mod tests {
             rot_deg: 0.0,
             side: 0,
             courtyard_local: BBox { x0: -2.2, y0: -3.2, x1: 2.2, y1: 3.2 },
+            courtyard_prims: Vec::new(),
             pads: vec![
                 make_pad("1", -1.5, -3.0, ic_pos, "CLKA_IN"),
                 make_pad("2", -0.5, -3.0, ic_pos, "VA"),
@@ -6280,6 +6557,7 @@ mod tests {
             rot_deg: 0.0,
             side: 0,
             courtyard_local: BBox { x0: -0.4, y0: -0.4, x1: 0.4, y1: 0.4 },
+            courtyard_prims: Vec::new(),
             pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
         };
         let fp_cap = |ref_name: &str, x: f64, y: f64, net: &str| FootprintInfo {
@@ -6289,6 +6567,7 @@ mod tests {
             rot_deg: 0.0,
             side: 0,
             courtyard_local: BBox { x0: -0.9, y0: -0.45, x1: 0.9, y1: 0.45 },
+            courtyard_prims: Vec::new(),
             pads: vec![
                 make_pad("1", -0.48, 0.0, Pt::new(x, y), net),
                 make_pad("2", 0.48, 0.0, Pt::new(x, y), "GND"),
@@ -6301,6 +6580,7 @@ mod tests {
             rot_deg: 180.0,
             side: 0,
             courtyard_local: BBox { x0: -0.9, y0: -0.45, x1: 0.9, y1: 0.45 },
+            courtyard_prims: Vec::new(),
             pads: vec![
                 make_pad("1", -0.5, 0.0, Pt::new(x, y), n1),
                 make_pad("2", 0.5, 0.0, Pt::new(x, y), n2),
@@ -6399,6 +6679,7 @@ mod tests {
             rot_deg: 0.0,
             side: 0,
             courtyard_local: BBox { x0: -2.0, y0: -1.3, x1: 2.0, y1: 1.3 },
+            courtyard_prims: Vec::new(),
             pads: vec![
                 make_pad("1", -1.1, -0.95, d_pos, "N1"),
                 make_pad("2", -1.1, 0.0, d_pos, ""),
@@ -6415,6 +6696,7 @@ mod tests {
             rot_deg: 0.0,
             side: 0,
             courtyard_local: BBox { x0: -0.4, y0: -0.4, x1: 0.4, y1: 0.4 },
+            courtyard_prims: Vec::new(),
             pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
         };
         let fps = vec![
@@ -6504,6 +6786,7 @@ mod tests {
             rot_deg: 0.0,
             side: 0,
             courtyard_local: BBox { x0: -0.9, y0: -0.45, x1: 0.9, y1: 0.45 },
+            courtyard_prims: Vec::new(),
             pads: vec![
                 make_pad("1", -0.5, 0.0, r_pos, "SIG_SRC"),
                 make_pad("2", 0.5, 0.0, r_pos, "SIG_DST"),
@@ -6516,6 +6799,7 @@ mod tests {
             rot_deg: 0.0,
             side: 0,
             courtyard_local: BBox { x0: -0.4, y0: -0.4, x1: 0.4, y1: 0.4 },
+            courtyard_prims: Vec::new(),
             pads: vec![make_pad("1", 0.0, 0.0, Pt::new(x, y), net)],
         };
         let fps = vec![
@@ -6543,6 +6827,147 @@ mod tests {
             audit.inline_resistors[0].detour_mm < 0.80,
             "expected R_SER inline detour < 0.80mm, got {:.2}mm",
             audit.inline_resistors[0].detour_mm
+        );
+    }
+
+    #[test]
+    fn test_parse_real_courtyard_primitives() {
+        let pcb = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../probepen_ai.kicad_pcb"));
+        if !pcb.is_file() {
+            return;
+        }
+        let fps = parse_footprints_from_kicad_pcb(pcb).expect("parse footprints");
+        let by_ref = |r: &str| fps.iter().find(|f| f.ref_name == r).expect(r);
+        let prim_area = |f: &FootprintInfo| -> f64 {
+            f.courtyard_prims
+                .iter()
+                .map(|p| match *p {
+                    CourtyardPrim::Rect { x0, y0, x1, y1 } => (x1 - x0) * (y1 - y0),
+                    CourtyardPrim::Circle { r, .. } => std::f64::consts::PI * r * r,
+                })
+                .sum()
+        };
+
+        let h2 = by_ref("H2");
+        assert_eq!(h2.courtyard_prims.len(), 1);
+        match h2.courtyard_prims[0] {
+            CourtyardPrim::Circle { cx, cy, r } => {
+                assert!(cx.abs() < 1e-4 && cy.abs() < 1e-4 && (r - 2.45).abs() < 1e-3);
+            }
+            other => panic!("expected H2 circle, got {other:?}"),
+        }
+
+        let tp = by_ref("TP_AGND");
+        assert_eq!(tp.courtyard_prims.len(), 1);
+        match tp.courtyard_prims[0] {
+            CourtyardPrim::Circle { cx, cy, r } => {
+                assert!(cx.abs() < 1e-4 && cy.abs() < 1e-4 && (r - 1.0).abs() < 1e-3);
+            }
+            other => panic!("expected TP_AGND circle, got {other:?}"),
+        }
+
+        let u2 = by_ref("U2");
+        assert_eq!(u2.courtyard_prims.len(), 5, "expected U2 5 slabs, got {:?}", u2.courtyard_prims);
+        assert!((prim_area(u2) - 91.53).abs() < 0.25, "U2 area={:.2}", prim_area(u2));
+
+        let j3 = by_ref("J3");
+        assert_eq!(j3.courtyard_prims.len(), 5, "expected J3 5 slabs, got {:?}", j3.courtyard_prims);
+        assert!((prim_area(j3) - 57.57).abs() < 0.25, "J3 area={:.2}", prim_area(j3));
+
+        let q1 = by_ref("Q1");
+        assert_eq!(q1.courtyard_prims.len(), 7, "expected Q1 7 slabs, got {:?}", q1.courtyard_prims);
+        assert!((prim_area(q1) - 9.54).abs() < 0.25, "Q1 area={:.2}", prim_area(q1));
+    }
+
+    #[test]
+    fn test_circular_and_notched_keepout_legality() {
+        let nets = vec![make_synth_net(0, "SIG")];
+        let make_pad = |pos: Pt, net: &str| LocalPad {
+            pad_num: "1".to_string(),
+            lx: 0.0,
+            ly: 0.0,
+            orig_center: pos,
+            w: 0.4,
+            h: 0.4,
+            pad_rot_local: 0.0,
+            shape: "rect".to_string(),
+            rratio: 0.0,
+            layers: vec![0],
+            is_pth: false,
+            is_npth: false,
+            drill_dims: None,
+            drill_offset: (0.0, 0.0),
+            net_name: net.to_string(),
+        };
+        let fp_hole = FootprintInfo {
+            ref_name: "H_CIRC".to_string(),
+            fp_id: "MountingHole".to_string(),
+            pos: Pt::new(10.0, 0.0),
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -2.45, y0: -2.45, x1: 2.45, y1: 2.45 },
+            courtyard_prims: vec![CourtyardPrim::Circle { cx: 0.0, cy: 0.0, r: 2.45 }],
+            pads: vec![],
+        };
+        // Cruciform / notched IC at (22, 0): leaves corners |x-22|>1.5 && |y|>1.5 open
+        let fp_cross = FootprintInfo {
+            ref_name: "U_CROSS".to_string(),
+            fp_id: "Cross".to_string(),
+            pos: Pt::new(22.0, 0.0),
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -3.0, y0: -3.0, x1: 3.0, y1: 3.0 },
+            courtyard_prims: vec![
+                CourtyardPrim::Rect { x0: -1.5, y0: -3.0, x1: 1.5, y1: -1.5 },
+                CourtyardPrim::Rect { x0: -3.0, y0: -1.5, x1: 3.0, y1: 1.5 },
+                CourtyardPrim::Rect { x0: -1.5, y0: 1.5, x1: 1.5, y1: 3.0 },
+            ],
+            pads: vec![make_pad(Pt::new(22.0, 0.0), "SIG")],
+        };
+        let fp_p = FootprintInfo {
+            ref_name: "C_PROBE".to_string(),
+            fp_id: "C_0402".to_string(),
+            pos: Pt::new(5.0, 0.0),
+            rot_deg: 0.0,
+            side: 0,
+            courtyard_local: BBox { x0: -0.4, y0: -0.4, x1: 0.4, y1: 0.4 },
+            courtyard_prims: vec![CourtyardPrim::Rect { x0: -0.4, y0: -0.4, x1: 0.4, y1: 0.4 }],
+            pads: vec![make_pad(Pt::new(5.0, 0.0), "SIG")],
+        };
+
+        let board = make_synth_board(nets);
+        let mut cfg = PlaceConfig::default();
+        cfg.movable_refs = vec!["C_PROBE".into()];
+        cfg.locked_refs = vec!["H_CIRC".into(), "U_CROSS".into()];
+        cfg.courtyard_margin_mm = 0.16;
+        cfg.edge_margin_mm = 0.0;
+        cfg.route_top_k = 0;
+
+        let ctx = PlacerContext::new(board, vec![fp_hole, fp_cross, fp_p], cfg, &[], &[]);
+        let poses = ctx.initial_poses();
+
+        // At 45 deg from H_CIRC (10,0): dx=dy=2.25 => rect corner at (11.85, -1.85) has d = sqrt(1.85^2+1.85^2) = 2.616 > 2.45 + 0.16 (2.61)
+        // Inside the old [-2.53, +2.53] square keepout, yet legally outside the circle!
+        assert!(
+            ctx.is_legal_at(&poses, 2, Pt::new(12.25, -2.25), 0.0),
+            "expected 45-deg corner outside circle r+margin to be legal"
+        );
+        // Slightly closer: dx=dy=2.10 => corner at (11.70, -1.70) has d = 2.404 < 2.61 => illegal
+        assert!(
+            !ctx.is_legal_at(&poses, 2, Pt::new(12.10, -2.10), 0.0),
+            "expected corner inside circle r+margin to be illegal"
+        );
+
+        // Tucked into notched corner of U_CROSS at (24.20, -2.20): rect [23.80..24.60] x [-2.60..-1.80]
+        // Inside U_CROSS AABB [19..25]x[-3..3], yet clear of all 3 slabs by >= 0.30 mm (> 0.16)!
+        assert!(
+            ctx.is_legal_at(&poses, 2, Pt::new(24.20, -2.20), 0.0),
+            "expected passive tucked into notched corner of U_CROSS to be legal"
+        );
+        // Overlapping U_CROSS top slab [20.5..23.5] x [-3.0..-1.5]
+        assert!(
+            !ctx.is_legal_at(&poses, 2, Pt::new(22.0, -2.20), 0.0),
+            "expected passive overlapping U_CROSS slab to be illegal"
         );
     }
 }
