@@ -249,7 +249,7 @@
 			(uuid "ff05d8bd-8bdf-4b3c-bf49-655e80d49e0e")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -421,7 +421,7 @@
 			(uuid "6e853dd8-7159-45a3-9614-e8b0e37a7b21")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -812,7 +812,7 @@
 			(uuid "fb132b06-e909-448c-aed8-f9c13c0eab27")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/SOT-23.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/SOT-23.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -984,7 +984,7 @@
 			(uuid "9175b5b2-61fd-456e-99d8-7a77f0c1de4a")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -1155,7 +1155,7 @@
 			(uuid "d9af5b48-b1b3-47e4-b16f-d36eeb13e266")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -1327,7 +1327,7 @@
 			(uuid "fcdc9b80-922c-456c-afd4-61078b153056")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -3080,7 +3080,7 @@
 			(uuid "84b1c87c-dc78-41f2-8771-645d62d1a168")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -3251,7 +3251,7 @@
 			(uuid "03fb6452-d870-44e0-a21e-646b251c0cd8")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -3422,7 +3422,7 @@
 			(uuid "f9b47651-def8-4e80-b975-e19d93ad8cfb")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0603_1608Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0603_1608Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -3788,7 +3788,7 @@
 			(uuid "84d7417a-7b50-40c7-8ef4-631660527498")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/SOT-23-6.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/SOT-23-6.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -3959,7 +3959,7 @@
 			(uuid "f7bcf3a3-3b2f-4354-adbe-2bee5aff3558")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -4283,7 +4283,7 @@
 			(uuid "488ef144-7257-4f0f-a396-a3634dfb547f")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/TSSOP-8_3x3mm_P0.65mm.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/TSSOP-8_3x3mm_P0.65mm.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -4455,7 +4455,7 @@
 			(uuid "e6bef8d0-60a9-494b-96d1-1d45e244085c")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -4627,7 +4627,7 @@
 			(uuid "65a1a7cc-9b0a-4d7a-9284-f89a7710dc9d")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -4798,7 +4798,7 @@
 			(uuid "a700aeea-b992-4ef8-a8b1-a46f868e865f")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -5378,7 +5378,7 @@
 			(uuid "4b152749-f4f7-4c1e-a5f3-feead0f49bbb")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -5549,7 +5549,7 @@
 			(uuid "5c8080c2-cceb-47d9-918c-4edd751964e2")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -5720,7 +5720,7 @@
 			(uuid "55cd73ec-899e-4f7a-be2e-cff6e0042669")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/Fuse_0805_2012Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/Fuse_0805_2012Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -5999,7 +5999,7 @@
 			(uuid "f813fa78-1907-4358-ac4d-75a2f4840966")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -6171,7 +6171,7 @@
 			(uuid "d659c5e8-c728-43b5-8727-29b85362b063")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -6342,7 +6342,7 @@
 			(uuid "b0598d09-2341-4054-9c79-a1321e2fa1bf")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -6514,7 +6514,7 @@
 			(uuid "ed9bcb70-2ecf-44cd-8688-355f874c5556")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -6686,7 +6686,7 @@
 			(uuid "155be3c4-7d4e-4a19-91f3-e2a70fd49980")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -6858,7 +6858,7 @@
 			(uuid "4859fa16-c8b4-4ac4-a406-fbe10025c500")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -7029,7 +7029,7 @@
 			(uuid "b9d6de45-abe1-4244-a146-996fcb3991b0")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0805_2012Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0805_2012Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -8196,7 +8196,7 @@
 			(uuid "aa585d63-9593-401d-9e0a-5bbac127361c")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/LQFP-48_7x7mm_P0.5mm.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/LQFP-48_7x7mm_P0.5mm.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -8368,7 +8368,7 @@
 			(uuid "fe0e8fba-4cf5-4ced-84d9-6fc18c089dca")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -8536,7 +8536,7 @@
 			(uuid "623ca721-9f7a-46e6-8d26-4225ca407909")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/RP2350_80QFN_minimal__C_0402_1005Metric_small_pads.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -8708,7 +8708,7 @@
 			(uuid "7b2baf0a-c90a-4597-a5c1-e9f4c8e89cde")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -8880,7 +8880,7 @@
 			(uuid "2ad239de-127c-408f-82fd-f04e630cbbe8")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/L_0603_1608Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/L_0603_1608Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -9288,7 +9288,7 @@
 			(uuid "30f0c310-5a7a-43f2-b749-fdff7944f7fc")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/SOT-23-5.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/SOT-23-5.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -9456,7 +9456,7 @@
 			(uuid "1a5afd53-e65e-443d-85eb-8ca9ed22f078")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/RP2350_80QFN_minimal__C_0402_1005Metric_small_pads.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -9848,7 +9848,7 @@
 			(uuid "b1b853e3-5f74-4528-8133-c3387726e401")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/SOT-23.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/SOT-23.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -10019,7 +10019,7 @@
 			(uuid "b3c58ee6-ba7c-4ac7-bdd9-83b985b9371a")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -10191,7 +10191,7 @@
 			(uuid "4d86ba37-266b-4963-bb83-0a5b52949434")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -10362,7 +10362,7 @@
 			(uuid "2bca62c0-b48a-450d-9637-e1b5e1ae4c1a")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -10534,7 +10534,7 @@
 			(uuid "30323774-275b-4b60-92d4-6904f509fda9")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -10706,7 +10706,7 @@
 			(uuid "af85a234-e4e0-4e4b-994b-8f7ce09d894c")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -10878,7 +10878,7 @@
 			(uuid "06db7bb7-3cd4-4c0a-bd07-afe56b7ecb8e")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -11050,7 +11050,7 @@
 			(uuid "271dc7e5-5ed7-450c-b8b7-760d06fb87ea")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -11222,7 +11222,7 @@
 			(uuid "4e8905a9-485c-44fd-b8e1-22bb75232bbe")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -11393,7 +11393,7 @@
 			(uuid "2f0d76c1-5cf1-40ac-a6d6-04506fff8a9c")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0603_1608Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0603_1608Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -11565,7 +11565,7 @@
 			(uuid "9b4a797e-2714-4b7d-90ca-9f958520fe17")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -11736,7 +11736,7 @@
 			(uuid "a7407ec5-3489-4cf5-9a6e-fe4fc4cd4762")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -11908,7 +11908,7 @@
 			(uuid "8f7c13f5-564e-4842-b3fe-5e63c2db0735")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -12080,7 +12080,7 @@
 			(uuid "0cfaaf94-6a80-477b-aba3-11daab87d6ae")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -12462,7 +12462,7 @@
 			(uuid "af5a09da-011e-4f10-b645-3d2d3cf9b1e2")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/MSOP-8_3x3mm_P0.65mm.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/MSOP-8_3x3mm_P0.65mm.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -13042,7 +13042,7 @@
 			(uuid "abd12232-4c3c-4718-adad-b3b56a133642")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0603_1608Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0603_1608Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -13214,7 +13214,7 @@
 			(uuid "760887fd-e5a2-44ff-aafc-ef63ad929bb3")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -13386,7 +13386,7 @@
 			(uuid "343362fc-7954-40c9-a485-0a34725795ce")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -13558,7 +13558,7 @@
 			(uuid "cca8f806-b7c4-480e-84bb-700554290b5a")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -13730,7 +13730,7 @@
 			(uuid "5f435777-6b3b-4fb0-a144-29da2db71451")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -13902,7 +13902,7 @@
 			(uuid "b3fc51c4-8291-4529-b75c-ed88e9060b6b")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -14074,7 +14074,7 @@
 			(uuid "db3b8d12-90d5-46ef-8c7a-01e15e1160bc")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -14246,7 +14246,7 @@
 			(uuid "2fdc9993-60b7-4b09-9cc0-ba1c4d7b39fc")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -14518,7 +14518,7 @@
 			(uuid "c518205f-0843-4fae-9ceb-ab56d4eb7965")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -14689,7 +14689,7 @@
 			(uuid "755dfc35-2bb4-44d8-b26a-868e696f1b9e")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -14860,7 +14860,7 @@
 			(uuid "5dd5cac7-d768-48d7-8b42-1747088ef0c1")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -15032,7 +15032,7 @@
 			(uuid "3b32d21d-af1b-49ea-bb10-2f6bc092864a")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -15204,7 +15204,7 @@
 			(uuid "f4de6556-ab18-41e6-9ce8-b656611a4908")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -15375,7 +15375,7 @@
 			(uuid "731c1568-f0d4-4e17-b30b-6e763cecad8b")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0805_2012Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0805_2012Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -15546,7 +15546,7 @@
 			(uuid "f502016e-db2f-41aa-889c-9d46cfcd6d48")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -15717,7 +15717,7 @@
 			(uuid "b7542e98-8b05-429b-8978-94cee8de1389")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -15888,7 +15888,7 @@
 			(uuid "13ff0c01-d147-4241-892c-d28f1f9e967f")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -16060,7 +16060,7 @@
 			(uuid "7ba13eaf-3959-4ec3-9a69-e74b735e74eb")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -16232,7 +16232,7 @@
 			(uuid "40dbd6d2-14e6-4d44-9d29-a512f76d86bf")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0603_1608Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0603_1608Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -16613,7 +16613,7 @@
 			(uuid "47e4b9eb-168e-405d-8914-ac0eac621e98")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/MSOP-8_3x3mm_P0.65mm.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/MSOP-8_3x3mm_P0.65mm.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -16785,7 +16785,7 @@
 			(uuid "14377be2-1cb1-4358-a3db-ff9533a13add")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -16957,7 +16957,7 @@
 			(uuid "0dfc902c-3887-4302-a71f-a9955982c5b1")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -17128,7 +17128,7 @@
 			(uuid "ab170c9c-93fb-4f5e-b38e-cf58bc9bf8e0")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0805_2012Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0805_2012Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -17300,7 +17300,7 @@
 			(uuid "83fa873f-6113-4351-b604-297885eb618d")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -17591,7 +17591,7 @@
 			(uuid "a427bbc8-de69-4b7b-b79e-63da09643ecf")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/D_SOD-323.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/D_SOD-323.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -17762,7 +17762,7 @@
 			(uuid "92974669-dcfa-429e-8a72-a1bb5fc54c08")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0805_2012Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0805_2012Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -18221,7 +18221,7 @@
 			(uuid "187dcdd5-d576-4898-8388-3be51617cb13")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/JST_SH_SM06B-SRSS-TB_1x06-1MP_P1.00mm_Horizontal.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/JST_SH_SM06B-SRSS-TB_1x06-1MP_P1.00mm_Horizontal.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -18612,7 +18612,7 @@
 			(uuid "7ee0d749-f606-493b-98d6-5164aea7720b")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/SOT-23.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/SOT-23.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -18784,7 +18784,7 @@
 			(uuid "cbad65e3-2ccd-4b81-9aba-adbeac128de4")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -18955,7 +18955,7 @@
 			(uuid "eb01b32a-f589-46b0-8576-80a2c0605158")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -19535,7 +19535,7 @@
 			(uuid "cef3e017-2918-4392-8491-d7b174a80d7b")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -19707,7 +19707,7 @@
 			(uuid "df726fe5-b25c-454a-9840-134179e6d953")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -19879,7 +19879,7 @@
 			(uuid "b71a7bc1-de8c-4d82-9705-36604fd015cf")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -20050,7 +20050,7 @@
 			(uuid "0e611178-53aa-4c75-b6fe-f8fda2821e61")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -20222,7 +20222,7 @@
 			(uuid "a20f857a-e38b-4f02-b7a7-650f0347aeca")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -20393,7 +20393,7 @@
 			(uuid "07606e33-91ac-468d-a345-f83da4a50e3e")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -20564,7 +20564,7 @@
 			(uuid "2a45267b-c9c0-46d7-b317-eb6ec26dc5f3")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0603_1608Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0603_1608Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -20736,7 +20736,7 @@
 			(uuid "d92a793c-4ee6-4e3a-b7bd-4aac2e6a9f40")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -20907,7 +20907,7 @@
 			(uuid "5fcc401f-ffe5-4a16-823b-2d14a2b2d45a")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -21079,7 +21079,7 @@
 			(uuid "5a82e0c5-59fa-4912-86f3-2017cd8745d7")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -21250,7 +21250,7 @@
 			(uuid "61d20d6a-a38c-4bfc-8623-5be9d0e50028")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -21641,7 +21641,7 @@
 			(uuid "275f342f-9ae7-493e-83c5-c6affa935a77")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/SOT-23.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/SOT-23.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -21813,7 +21813,7 @@
 			(uuid "b620ffc0-88bd-4661-8a88-256286853d56")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -22138,7 +22138,7 @@
 			(uuid "1c68d8a7-ca59-43f5-8fe5-84d73bc934cb")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/TSSOP-8_3x3mm_P0.65mm.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/TSSOP-8_3x3mm_P0.65mm.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -22309,7 +22309,7 @@
 			(uuid "4e6c5f7f-673d-47a4-bb89-c2bb83d863e9")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -22481,7 +22481,7 @@
 			(uuid "6bcb7bcf-075a-46f7-b80d-865ced68c43a")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -22652,7 +22652,7 @@
 			(uuid "6200c40b-faa3-4613-b811-41c1fe7d351a")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -23034,7 +23034,7 @@
 			(uuid "dde5c202-2fa6-44e4-adb4-4223ba4aa8fd")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/MSOP-8_3x3mm_P0.65mm.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/MSOP-8_3x3mm_P0.65mm.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -23205,7 +23205,7 @@
 			(uuid "a3b7f7a4-aa76-471a-8423-823bcf4b2715")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -23377,7 +23377,7 @@
 			(uuid "e6da28aa-0ac7-4d36-a4e3-005ab4c65c22")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -23782,7 +23782,7 @@
 			(uuid "15209a99-59d8-49b3-b9ab-24bb82372455")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/Crystal_SMD_3225-4Pin_3.2x2.5mm.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/Crystal_SMD_3225-4Pin_3.2x2.5mm.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -23953,7 +23953,7 @@
 			(uuid "b0d52924-f4d4-4034-b4d5-4f5c73f47272")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -24125,7 +24125,7 @@
 			(uuid "31fff7fb-9151-469c-9dda-8900a4c332ae")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -24505,7 +24505,7 @@
 			(uuid "0f7952b8-967c-4ab6-b77d-f0299f5a4f4a")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -24677,7 +24677,7 @@
 			(uuid "5e6ad306-1de4-42c6-b3cd-407730914db9")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -24848,7 +24848,7 @@
 			(uuid "00abb077-078d-4c7c-bbcb-8194a35c2d6f")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -25661,7 +25661,7 @@
 			(uuid "c9534ebf-8156-4960-beef-567ec2cdebf9")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -25833,7 +25833,7 @@
 			(uuid "294fe02c-93e0-451c-9ff5-2e1a82202ef3")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -26004,7 +26004,7 @@
 			(uuid "b42b2ecc-cfd1-434a-992f-7611dec349bf")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -26176,7 +26176,7 @@
 			(uuid "b3d93ffd-897a-4d4f-879e-d2dd9cd63132")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -26348,7 +26348,7 @@
 			(uuid "0d985809-b3ec-4590-807c-8eabf4b459f1")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -26619,7 +26619,7 @@
 			(uuid "0f57da78-feaf-42d1-8be5-0b400a5dca03")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -26791,7 +26791,7 @@
 			(uuid "4b2390e8-9020-4bfe-85f4-8b7fd422657e")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -27092,7 +27092,7 @@
 			(uuid "6fce666f-819f-4672-91a1-9eed8412d545")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -27264,7 +27264,7 @@
 			(uuid "b01f2bf7-5235-4d9f-ab9e-4aa956abbfbb")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -27589,7 +27589,7 @@
 			(uuid "7d8fdf28-b3a8-4575-a531-775001c060ad")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/TSSOP-8_3x3mm_P0.65mm.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/TSSOP-8_3x3mm_P0.65mm.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -27761,7 +27761,7 @@
 			(uuid "912aa9c4-c420-40f3-969c-e5e71d97717f")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -27933,7 +27933,7 @@
 			(uuid "b9d5cf06-24bc-41a6-9147-7d299f53bef6")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -28105,7 +28105,7 @@
 			(uuid "b082f136-ba4a-44c1-93ea-733b22f3f1be")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -28277,7 +28277,7 @@
 			(uuid "5dabb029-4372-441a-bf63-4d2fd1b7ed2c")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -28449,7 +28449,7 @@
 			(uuid "0c484052-24b3-40bb-9b96-8c0918dcab3e")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -28621,7 +28621,7 @@
 			(uuid "0ebc1849-7f2d-4abf-8353-3e0fa4730856")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -28890,7 +28890,7 @@
 			(uuid "2a66812e-5394-464b-af34-4381ca85d38a")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/RP2350_80QFN_minimal__C_0402_1005Metric_small_pads.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -29062,7 +29062,7 @@
 			(uuid "392647ba-c83d-47b2-bc90-2881da081c71")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0603_1608Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0603_1608Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -29233,7 +29233,7 @@
 			(uuid "4dff8565-753e-4226-9f5d-f3cb61fe973c")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -29405,7 +29405,7 @@
 			(uuid "71a22d4f-3a68-49d8-ac77-39a1720ac6e8")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -29577,7 +29577,7 @@
 			(uuid "57f5efc2-446b-4d10-8ab9-8abd1a1b7a03")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -29748,7 +29748,7 @@
 			(uuid "8cf17eed-ba9c-445e-aa76-ce381c5bd3b6")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0805_2012Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0805_2012Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -30156,7 +30156,7 @@
 			(uuid "5cbb7a42-840b-418a-9b08-b5f96b7f9ac2")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/SOT-23-5.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/SOT-23-5.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -30328,7 +30328,7 @@
 			(uuid "aaf50505-80da-4aa1-aaa1-e5f26ad62d55")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -30499,7 +30499,7 @@
 			(uuid "c5817372-23f5-4a1c-9754-80dae43e1e33")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/R_0805_2012Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/R_0805_2012Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -30670,7 +30670,7 @@
 			(uuid "4bd8c901-f680-4784-9694-6ed47910ec0d")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/Fuse_0805_2012Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/Fuse_0805_2012Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -30842,7 +30842,7 @@
 			(uuid "b58342d6-be33-43bc-bca4-6cdcb414b27f")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0603_1608Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0603_1608Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -31207,7 +31207,7 @@
 			(uuid "ebc07ec1-a5e3-4569-abb6-eb944c6d9571")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/SOT-23-6.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/SOT-23-6.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -31379,7 +31379,7 @@
 			(uuid "3ce27715-3a85-46fa-b515-98304bc8fdfb")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)
@@ -31550,7 +31550,7 @@
 			(uuid "17e7ac56-5e20-49d2-a86f-16322ba2e52d")
 		)
 		(embedded_fonts no)
-		(model "${KIPRJMOD}/lib/ppa.3dshapes/gen/C_0402_1005Metric.step"
+		(model "${KIPRJMOD}/lib/ppa.3dshapes/C_0402_1005Metric.step"
 			(offset
 				(xyz 0 0 0)
 			)

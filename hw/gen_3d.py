@@ -1,10 +1,13 @@
-"""3D models (STEP, with colours) for every footprint on the board, built with build123d.
+"""3D models (STEP, with colours), built with build123d, for the parts that KiCad's library has no model for.
 
 hw/lib/ppa.3dshapes is the project's 3D model library and holds every model on the board (it is committed, so
-a fresh clone renders the whole board): the vendor STEPs for the RP2354B, the USB-C receptacle and the inductor at
-the top, and in gen/ the models written here. Each of those is modelled from its real pads (hw/out/fp_geometry.json,
-written by hw/tools/dump_fp_geometry.py) and the datasheet body sizes. hw/gen_pcb.py points each footprint at its
-model; tests/test_models.py fails if any part's model is missing. Re-run this after changing a model or footprint.
+a fresh clone renders the whole board; README.md there lists each model's source): at the top, KiCad's own
+models of the standard parts (copied in by hw/tools/localize_models.py) and the RP2354B, USB-C receptacle and
+inductor models from the CellKeeper board library; in gen/, the models written here (side buttons, work-light
+LEDs, trimmers, nose terminal, LCD), each modelled from its real pads (hw/out/fp_geometry.json, written by
+hw/tools/dump_fp_geometry.py) and the datasheet body sizes. Footprints with a library model are skipped.
+hw/gen_pcb.py (model_file) points each footprint at its model; tests/test_models.py fails if any part's model is
+missing. Re-run this after changing a model or footprint.
 
     kicad-python hw/tools/dump_fp_geometry.py && .venv/bin/python -m hw.gen_3d
 
@@ -251,17 +254,21 @@ def model_for(name: str, pads: list):
 
 
 def main() -> None:
+    from hw.tools.localize_models import ALIASES
     geom = json.loads(GEOM.read_text(encoding="utf8"))
-    made, skipped = [], []
+    made, skipped, library = [], [], []
     for fpid, g in geom.items():
         name = fpid.split(":", 1)[1]
+        if name in ALIASES or (OUT.parent / f"{name}.step").is_file():
+            library.append(name)                   # a KiCad library model (hw/tools/localize_models.py)
+            continue
         parts = model_for(name, g["pads"])
         if parts is None:
             skipped.append(name)
             continue
         save(name, parts)
         made.append(name)
-    print(f"wrote {len(made)} models to {OUT}")
+    print(f"wrote {len(made)} models to {OUT}; {len(library)} parts use a KiCad library model")
     print("no model (vendor model or bare pads):", ", ".join(skipped))
 
 

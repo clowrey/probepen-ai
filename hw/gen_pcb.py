@@ -290,13 +290,29 @@ PLACE: dict[str, tuple] = {
 _U1X, _U1Y = DATUM["rp2354b_xy"]
 PLACE.update({ref: (round(_U1X + dx, 4), round(_U1Y + dy, 4), rot) for ref, (dx, dy, rot) in regulator_ck.PARTS.items()})
 
-# 3D models kept in hw/lib/ppa.3dshapes (the RP2354B, inductor and USB-C models come from the owner's
-# CellKeeper board library)
+# 3D models: every one is in the project's library, hw/lib/ppa.3dshapes (README.md there lists their sources).
+# By part: the RP2354B, inductor and USB-C models from the CellKeeper board library.
 LOCAL_MODELS = {
     "U1": "RP2354B_QFN80.step",
     "L1": "Inductor_2016_AOTA-B201610.step",
     "J1": "USB_C_Receptacle_HRO_TYPE-C-31-M-12.step",
 }
+
+
+def model_file(ref: str, footprint: str) -> str | None:
+    """Path of a part's model inside hw/lib/ppa.3dshapes: by part (LOCAL_MODELS), else the KiCad library model of
+    its footprint (copied in by hw/tools/localize_models.py), else the build123d model (hw/gen_3d.py, in gen/)."""
+    from hw.tools.localize_models import ALIASES
+    lib = HERE / "lib" / "ppa.3dshapes"
+    name = footprint.split(":", 1)[-1]
+    if ref in LOCAL_MODELS:
+        return LOCAL_MODELS[ref]
+    if name in ALIASES:
+        return ALIASES[name]
+    for rel in (f"{name}.step", f"gen/{name}.step"):
+        if (lib / rel).is_file():
+            return rel
+    return None
 
 # ----------------------------------------------------------------------------------------------
 _io = pcbnew.PCB_IO_KICAD_SEXPR()
@@ -702,13 +718,12 @@ def build() -> pcbnew.BOARD:
             fp.SetLocalZoneConnection(pcbnew.ZONE_CONNECTION_FULL)
         if c.ref in ("LED1", "LED2"):                 # hand-soldered: thermal relief to any pour
             fp.SetLocalZoneConnection(pcbnew.ZONE_CONNECTION_THERMAL)
-        # 3D models: vendor STEPs for U1/L1/J1, build123d models (hw/gen_3d.py) for everything else
-        gen_model = HERE / "lib" / "ppa.3dshapes" / "gen" / f"{c.footprint.split(':', 1)[-1]}.step"
-        if c.ref in LOCAL_MODELS or gen_model.is_file():
+        # 3D model from the project's library (model_file)
+        model = model_file(c.ref, c.footprint)
+        if model:
             fp.Models().clear()
             m3d = pcbnew.FP_3DMODEL()
-            m3d.m_Filename = "${KIPRJMOD}/lib/ppa.3dshapes/" + (
-                LOCAL_MODELS[c.ref] if c.ref in LOCAL_MODELS else "gen/" + gen_model.name)
+            m3d.m_Filename = "${KIPRJMOD}/lib/ppa.3dshapes/" + model
             fp.Models().push_back(m3d)
         if c.ref == "J1":
             for it in list(fp.GraphicalItems()):

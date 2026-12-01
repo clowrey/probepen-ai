@@ -329,9 +329,11 @@ Screws self-tap into pilot holes in the plastic; there are no heat-set inserts.
 
 Every part on the board has a 3D model, and all of them live in the project's model library,
 [`hw/lib/ppa.3dshapes`](hw/lib/ppa.3dshapes), which is committed so a fresh clone renders the whole board.
-The RP2354B, USB-C and inductor use vendor STEP files; the rest are built in build123d from each
-footprint's pads and the datasheet sizes (`hw/gen_3d.py`, into `gen/`), including the side buttons and
-the hand-fitted AD9288, LCD, work-lights and trimmers, which the renders show fitted.
+The standard parts use KiCad's own library models (copied in by `hw/tools/localize_models.py`), the
+RP2354B, USB-C and inductor come from the CellKeeper board library, and the parts KiCad has no model for
+(side buttons, LCD, work-lights, trimmers, nose terminal) are built in build123d from each footprint's pads
+and the datasheet sizes (`hw/gen_3d.py`, into `gen/`). The library's README lists each model's source. The
+renders show the hand-fitted parts (AD9288, LCD, work-lights, trimmers) fitted.
 
 - The outline follows the board, including the 14 mm nose and its S-curve taper.
 - The nose has a front window over the WAGO wire entries and the two work-light LEDs, and a window
@@ -549,7 +551,7 @@ pytest), `gcc` and `arm-none-eabi-gcc`:
 | Step | Command |
 |---|---|
 | Schematic | `.venv/bin/python -m hw.gen_sch` |
-| 3D models of the parts (build123d) | `kicad-python hw/tools/dump_fp_geometry.py && .venv/bin/python -m hw.gen_3d` |
+| 3D models of the parts (KiCad library + build123d) | `kicad-python hw/tools/dump_fp_geometry.py && python3 hw/tools/localize_models.py && .venv/bin/python -m hw.gen_3d` |
 | Board placement and zones | `kicad-python hw/gen_pcb.py` |
 | Board from the frozen routing | `kicad-python hw/route.py` |
 | Auto-place components (GPU PT-SA) | `hw/tools/rroute/target/release/rroute --place` (optional `--focus-box x0,y0,x1,y1`) |
