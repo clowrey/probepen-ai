@@ -30,7 +30,7 @@ local copy of the page (see [AI mode](#ai-mode)), since it needs an API key on y
 | | |
 |---|---|
 | **MCU** | RP2354B (QFN-80, 0.4 mm pitch): dual Cortex-M33 at 150 MHz (or overclocked to 250 MHz, a build option), 2 MB stacked flash, 12 PIO state machines, on-chip 1.1 V core buck (layout copied from the owner's CellKeeper board), 12 MHz Abracon ABM8-272-T3 crystal (the one Raspberry Pi tuned the Pico 2 for: ESR ≤ 50 Ω, 15 pF load caps, 1 kΩ on XOUT) |
-| **Scope ADC** | AD9288 (LQFP-48, hand-soldered, not placed by the assembler): two 8-bit channels, read by one PIO program as one 32-bit word per sample, clocked by PIO side-set at up to 75 MSPS (150 MHz / 2 / integer divider, set by the timebase), or 125 MSPS in the 250 MHz build. Both buses are read by the instruction that raises the encode clock: after the GPIO synchronizer's two cycles, that samples them 13.3 ns before the edge, while they are steady at every divider. The ADC is never clocked below 1 MS/s, its rated minimum: slower rates keep it converting at 1 MS/s or more and read one conversion in m |
+| **Scope ADC** | AD9288 (LQFP-48, hand-soldered, not placed by the assembler): two 8-bit channels with separate MCU encode-clock pins (`ADC_CLK` on GPIO16 → `ENCA`, `ADC_CLKB` on GPIO40 → `ENCB`), read by one PIO program as one 32-bit word per sample. Two PIO state machines drive `ENCA` and `ENCB` in phase at up to 75 MS/s per channel (150 MHz ÷ 2 ÷ integer divider), or 125 MS/s per channel in the 250 MHz build, and the separate `ENCB` pin is wired for a future 180° interleaved mode (up to 150 MS/s on one signal, 250 MS/s at 250 MHz). Both buses are read by the instruction that raises `ADC_CLK`: after the GPIO synchronizer's two cycles, that samples them 13.3 ns before the edge, while they are steady at every divider. The ADC is never clocked below 1 MS/s, its rated minimum: slower rates keep it converting at 1 MS/s or more and read one conversion in m |
 | **Front end** | Per channel: 940 kΩ (2 × 470 kΩ, each bridged by 12 pF: 6 pF in all, 100 V) over two legs to REF_MID: 470 kΩ always (÷3) and 33 kΩ switched in by a 74LVC2G66 (÷31.5); BAV199 clamp; RS8752 buffer switchable ×1 / ×3.25; RS8752 inverting gain stage ×2.94 / ×0.538 (74LVC2G66) pivoting on a PWM-set offset; REF_MID (0.978 V) buffered by a third RS8752. Eight hardware ranges, 40 mV/div to 7.5 V/div; the firmware uses two of them so far: about ±5.5 V and ±29 V |
 | **References and supplies** | REF3030 (3.000 V), two RT9013-33 LDOs (`+3V3_DIG`, and `+3V3_ANA` behind a 600 Ω ferrite); the analog ground island joins digital ground at a star-ground net tie (`NT1`) |
 | **Logic pod** | 6-pin JST-SH side connector on GPIO0..3 (the 5 V tolerant pins, while the pen is powered), 1 kΩ in each line, PTC-fused 3.3 V out, SRV05-4 ESD with its VP pin open (tied to VBUS, a live target would power the unplugged pen through it) |
@@ -46,14 +46,14 @@ firmware change but no hardware change.
 
 | | |
 |---|---|
-| **Channels** | 2, sampled at the same instant (both AD9288 encode pins are driven from one MCU clock pin) |
+| **Channels** | 2, with separate encode-clock pins (`ADC_CLK` on GPIO16 → `ENCA` and `ADC_CLKB` on GPIO40 → `ENCB`, each through a 33 Ω series resistor). In dual-channel mode two PIO state machines drive them in phase so both channels sample at the same instant; the independent `ENCB` pin also supports 180° interleaved single-channel mode (below) |
 | **Resolution** | 8 bits. One step is 43 mV on the ±5.5 V range and 234 mV on the ±29 V range |
-| **Ranges** | ±5.5 V (high gain) and about ±29 V (low gain), chosen per channel, automatically or fixed. Auto-range switches up at 90 % of ±5.5 V or when the ADC reports over-range, and back down below 70 % |
-| **Input** | About 975 kΩ, DC coupled. The divider is compensated: 1.1 pF over 22 pF, plus the clamp, buffer and pads (about 5 pF), plus an optional 2–10 pF trimmer (`CT1`/`CT2`, on the bottom). The trimmer only adds capacitance; fit it and set it for a flat square wave |
-| **Bandwidth** | About 25 MHz expected: the 31 MHz anti-alias filter (51 Ω × 100 pF) in front of the ADC together with the gain stage's feedback pole (1.5 kΩ ∥ 2.2 pF, 48 MHz, on the ±5 V range; it was 23 MHz with 4.7 pF). The 250 MHz RS8752 amplifiers are not the limit. Not yet measured |
+| **Ranges** | Hardware provides 8 ranges (40 mV/div to 7.5 V/div, plus per-channel 12-bit PWM offset); the firmware currently uses two of them: ±5.5 V (high gain) and about ±29 V (low gain), chosen per channel, automatically or fixed. Auto-range switches up at 90 % of ±5.5 V or when the ADC reports over-range, and back down below 70 % |
+| **Input** | DC coupled, about 971 kΩ with the ÷31.5 leg switched in (940 kΩ over 470 kΩ ∥ 33 kΩ) and 1.41 MΩ on the ÷3 leg alone (940 kΩ over 470 kΩ). Compensated by 6 pF on top (2 × 12 pF in series across the two 470 kΩ resistors) over 2.2 pF (plus clamp, buffer and pad strays, and an optional DNP 2–10 pF trimmer `CT1`/`CT2` on the bottom) on the ÷3 leg, plus 200 pF (2 × 100 pF, and a DNP 22 pF tuning pad `C50`) switched in with the 33 kΩ ÷31.5 leg |
+| **Bandwidth** | Not yet measured. In front of the ADC, `R25A`/`R25B` (49.9 Ω) × `C42`/`C42B` (22 pF) form a 145 MHz kickback-isolation RC (rather than a bandwidth-limiting anti-alias filter), and `U4`'s 2.2 pF feedback capacitors (`C40A`/`C40B`, 48 MHz pole if fitted) are DNP (fit only if `U4` peaks), leaving the compensated divider and 250 MHz RS8752 stages as the front-end limit |
 | **Maximum sample rate** | 75 MS/s on each channel at once (150 MHz system clock ÷ 2 PIO cycles per sample) |
 | **Overclocked build** | `cmake -DPROBEPEN_SYS_MHZ=250`: the RP2354B at 250 MHz (core voltage raised to 1.20 V at boot) and the AD9288 at up to **125 MS/s** per channel, beyond the AD9288-80's 80 MS/s rating. Every rate in the firmware follows from the clock (`firmware/include/probepen_clock.h`): sample rates are 125 MHz ÷ an integer, peak detect runs at 4.2 MS/s, and bus decoding gets 5/3 the CPU time. Neither the core, the flash (its clock follows the system clock) nor the ADC has been run this fast on this board; the simulator has a build for each clock |
-| **One channel faster?** | Not yet in firmware. Showing one channel does not raise the rate. The board gives channel B its own encode clock pin (GPIO40, `ADC_CLKB`), so a firmware mode can clock the two channels 180° apart and interleave them: **150 MS/s on one signal** (250 MS/s in the 250 MHz build), with both probe tips on the same point. Today the firmware clocks the two channels in phase. Interleaving doubles the sample density, not the bandwidth (the 31 MHz anti-alias filter stays), and needs the two channels' gain, offset and timing matched by calibration |
+| **Interleaved mode (one channel faster)** | Not yet in firmware. Showing one channel today does not raise the rate because both clocks run in phase. The board wires `ENCA` (GPIO16) and `ENCB` (GPIO40) to separate MCU pins so PIO0 can clock channel B 180° out of phase with channel A for **150 MS/s on one signal** (**250 MS/s** in the 250 MHz build), with both probe tips on the same point. The 145 MHz kickback RC leaves the analog front end wide, while interleaving requires gain, offset and clock-phase calibration between the two channels |
 | **Sample rate per timebase** | At 150 MHz: 100 ns/div to 1 µs/div: 75 MS/s. 2 µs: 25 MS/s. 5 µs: 10.7 MS/s. 10 µs: 5 MS/s. 20 µs: 2.4 MS/s. All rates are 75 MHz ÷ an integer, so there is no clock jitter from fractional dividers |
 | **Peak detect** | At 50 µs/div and slower, the ADC keeps running at 2.5 MS/s (4.2 MS/s at 250 MHz). Every 4 to 2048 samples are reduced to a minimum and a maximum, so pulses of 0.4 µs or longer still show at 50 ms/div |
 | **Record length (screen)** | 4096 samples per channel per capture (16 KB DMA buffer). Each capture holds about 4 screen widths, used for the trigger search: 512 samples (6.8 µs) at 100 ns/div, 3000 samples (40 µs) at 1 µs/div, about 2000 samples at slower timebases (0.8 ms at 20 µs/div, 0.4 s at 10 ms/div), and 4096 samples (1.7 s) at 50 ms/div |
@@ -123,7 +123,7 @@ below); the table after that sets out what the hardware allows for the rest.
   75 MS/s), or 393 k for one channel (5.2 ms). Each burst catches one or more frames, and some frames
   between bursts are missed.
 
-The two analog channels take the same signal at the same instant. Subtracting one from the other
+In dual-channel mode, the two analog channels sample at the same instant (`ENCA` and `ENCB` clocked in phase). Subtracting one from the other
 decodes differential buses (CAN, RS-485) as the receiver sees them, and also shows each wire's
 levels, which a logic analyser cannot. The logic pod's four 5 V-tolerant lines can be decoded by a PIO
 state machine directly, without the CPU touching each sample.
@@ -131,7 +131,7 @@ state machine directly, without the CPU touching each sample.
 | Bus | Bit rate | Connect | Live | Burst |
 |---|---|---|---|---|
 | **CAN 2.0** | 125 k–1 Mbit/s | CH1 = CAN_H, CH2 = CAN_L, AGND = bus ground; decode CH1 − CH2 (2 V dominant = 51 codes on ±5 V) | yes, at 4–8 MS/s: every frame | yes |
-| **CAN FD** | arbitration ≤ 1 Mbit/s, data 2, 5 or 8 Mbit/s | same | not at 2 Mbit/s and up: the data phase needs 16 MS/s or more (bursts instead: done) | **yes, up to 8 Mbit/s** (9.4 samples per bit at 75 MS/s; the 31 MHz input filter's 11 ns rise time is well inside a 125 ns bit). A 64-byte frame lasts about 0.2 ms at 5 Mbit/s (15 k samples) and 0.4 ms at 2 Mbit/s: a deep record holds several. The simulator's "CAN FD 500k / 2M" preset shows this |
+| **CAN FD** | arbitration ≤ 1 Mbit/s, data 2, 5 or 8 Mbit/s | same | not at 2 Mbit/s and up: the data phase needs 16 MS/s or more (bursts instead: done) | **yes, up to 8 Mbit/s** (9.4 samples per bit at 75 MS/s; the wide front end and 145 MHz ADC kickback RC give a rise time well inside a 125 ns bit). A 64-byte frame lasts about 0.2 ms at 5 Mbit/s (15 k samples) and 0.4 ms at 2 Mbit/s: a deep record holds several. The simulator's "CAN FD 500k / 2M" preset shows this |
 | **I²C** | 100 k, 400 k, 1 MHz (Fm+), 3.4 MHz (Hs) | CH1 = SDA, CH2 = SCL; also shows the pull-up rise times | 100–400 kHz yes; 1 MHz probably (about 10 MS/s) | all, including 3.4 MHz (22 samples per bit) |
 | **UART, RS-232, RS-485, LIN** | to 1 Mbaud live, about 10 Mbaud burst | one tip per line (RS-232's ±12 V and LIN's 12 V fit the ±29 V range); RS-485 as CH1 − CH2 | yes | yes |
 | **SPI, quad SPI** | to about 20 MHz | logic pod: CS, SCK, MOSI, MISO, read by PIO on the clock edges | yes (PIO) | yes |
@@ -207,8 +207,9 @@ on-chip pull-up on it and it may be left floating.
 - **MODE is also BOOTSEL.** `D6` (1N4148WS) and `R21` (1 kΩ) pull `QSPI_SS` low when MODE is held at
   power-up. A small-signal diode (about 2 pF, nA leakage) is used because a power Schottky (about 100 pF)
   couples every flash chip-select edge onto the MODE line.
-- **DC sense.** Each channel's gain-stage output also feeds an RP2354B ADC input (GPIO41, GPIO42)
-  through 10 kΩ and 10 nF, for a slow DC reading. `VBUS_SENSE` is on GPIO46.
+- **DC sense.** Each channel's gain-stage output also feeds an RP2354B ADC input (`CH1_DC_SENSE` on
+  GPIO46 / ADC6, `CH2_DC_SENSE` on GPIO45 / ADC5) through 10 kΩ and 10 nF, for a slow DC reading.
+  `VBUS_SENSE` is on GPIO47 (ADC7).
 
 ## Circuit board
 
@@ -228,13 +229,17 @@ The layout rules (inner layers, vias, widths, critical nets, the MCU fan-out) ar
   tracks are allowed, as a board rule that KiCad's DRC checks. Slow pins fan out with a short stub
   to a via just outside the chip.
 
+### 3D previews
+
 ![3D isometric render of the ProbePen-AI PCB](docs/img/board_iso.png)
+
+![3D alternate isometric render of the ProbePen-AI PCB](docs/img/board_iso2.png)
 
 | Top (`F.Cu`) | Bottom (`B.Cu`, LCD & Test Points) |
 |---|---|
 | ![3D top view of the ProbePen-AI PCB](docs/img/board_top.png) | ![3D bottom view of the ProbePen-AI PCB](docs/img/board_bottom.png) |
 
-Full routing statistics, SVG layer plates, and tool logs are in [`docs/rroute_output.md`](docs/rroute_output.md).
+![3D side profile of the ProbePen-AI PCB](docs/img/board_front.png)
 
 ### How it is placed and routed (`rroute`)
 
@@ -260,7 +265,8 @@ placer and router that runs from a blank board (keeping only the pre-laid switch
      arcs, stitches `28` ground pour islands, grows `16` Voronoi `In2.Cu` power polygons on GPU, and
      verifies the result with KiCad-parity DRC (`0` violations, `0` unconnected).
 4. The finished geometry (`SEGMENTS`, `ARCS`, `VIAS`, `POWER_POLYGONS`) is frozen into
-   [`hw/routes.py`](hw/routes.py), and `hw/route.py` rebuilds [`hw/probepen_ai.kicad_pcb`](hw/probepen_ai.kicad_pcb).
+   [`hw/routes.py`](hw/routes.py), and `hw/route.py` rebuilds [`hw/probepen_ai.kicad_pcb`](hw/probepen_ai.kicad_pcb)
+   with KiCad zone fills and teardrops.
 
 #### Placing & routing session recordings
 
@@ -271,6 +277,29 @@ placer and router that runs from a blank board (keeping only the pre-laid switch
 *Full blank-board routing, rubberband tangent-arc smoothing, and GPU Voronoi power-plane pass — [full-resolution MP4 (1920×440, 11.7 s)](docs/media/routing_session.mp4):*
 
 ![Full-board routing session](docs/media/routing_session.webp)
+
+#### Autorouter (`rroute`) copper & vector renders
+
+![Autorouter 4-layer vector stack and composite](docs/img/board_layers.svg)
+
+*ADC-to-MCU detail (`x = 56..110 mm`, vector render from `rroute`):*
+
+![Autorouter ADC-to-MCU detail](docs/img/layer_detail.svg)
+
+#### KiCad rendered copper views (with filled zones & silkscreen)
+
+The top image on this page (`docs/img/board_layers.jpg`) stacks every individual KiCad copper layer
+(`F.Cu`, `In1.Cu`, `In2.Cu`, `B.Cu`, and all-layers composite) with refilled pours alongside the
+3D top/bottom renders and closed case. Below are the KiCad top-side copper+silkscreen composite and
+the ADC-to-MCU close-up:
+
+![KiCad full-board top copper and silkscreen](docs/img/layer_top.png)
+
+*KiCad ADC-to-MCU close-up:*
+
+![KiCad ADC-to-MCU close-up](docs/img/layer_detail.png)
+
+Full routing statistics and tool logs are in [`docs/rroute_output.md`](docs/rroute_output.md).
 
 #### Measured `rroute` benchmarks (RTX 5070 Ti + 8-thread CPU)
 
@@ -365,15 +394,15 @@ the decode screen (from the simulated board) with UART live and CAN FD in bursts
 |---|---|---|
 | ASK | run / hold | send the measurements and the screen's samples to the host (`ASK …` line + frames) |
 | MODE | next mode: CH1+2, CH1, CH2, LOGIC, METER, DECODE, AI | trigger source and slope |
+| UP / DOWN | slower / faster timebase; in METER, the next page (VOLTS, TIMING) | trigger level up / down (repeats) |
 | any | while streaming: stop | |
 
 In DECODE, UP and DOWN step through the buses (UART on CH1 with auto-baud or at 9600 to 1 M, UART on CH2
 with auto-baud, CAN at 125 k to 1 M, CAN FD at 500 k/2 M to 1 M/8 M, CAN on CH1 − CH2), ASK holds and goes on,
 and MODE leaves. In AI, ASK asks the computer again, UP or DOWN switch between the view and the AI's
 explanation, and MODE goes back to CH1+2.
-| UP / DOWN | slower / faster timebase; in METER, the next page (VOLTS, TIMING) | trigger level up / down (repeats) |
 
-USB (CDC serial, one command per line): `*IDN?`, `MODE n` (0..4), `TB n`, `GAIN 0|1|10` (0 = auto
+USB (CDC serial, one command per line): `*IDN?`, `MODE n` (0..6), `TB n`, `GAIN 0|1|10` (0 = auto
 range), `TRIG code`, `RUN 0|1`, `CAL` (zero the offsets with the inputs shorted; kept in the last flash sector), `MEAS?`, `CAPTURE n`
 (replies `OK n`, then one binary frame per channel: `AA 55 seq count16 samples16… crc16`).
 `STREAM rate [ch]` replies `OK RATE= RAW= DIV= AVG= CH= BPS= LSB1= ZERO1= LSB2= ZERO2=` (volts =
@@ -416,12 +445,13 @@ To check on the first board:
 | GPIO | Signal | GPIO | Signal |
 |---|---|---|---|
 | 0..3 | POD_CH0..3 | 25, 27, 28 | LCD_CS_N, LCD_RST_N, LCD_DC |
-| 5 | BTN_ASK_AI_N | 30, 31 | LCD_SCK, LCD_MOSI (SPI1) |
-| 9 | LCD_BLK_GATE_N | 32..39 | ADCB_D0..D7 |
-| 10, 13 | CH1_GAIN_LO, CH2_GAIN_LO | 40 | ADC_CLKB (ENCB, side-set) |
-| 14, 15 | ADC_S1, ADC_S2 | 41, 42 | CH1_DC_SENSE, CH2_DC_SENSE (ADC1, ADC2) |
-| 16 | ADC_CLK (ENCA, side-set) | 43, 44, 45 | BTN_DOWN_N, BTN_UP_N, BTN_MODE_N |
-| 17..24 | ADCA_D7..D0 | 46 | VBUS_SENSE (ADC6) |
+| 5, 11 | CH1_OFS_PWM, CH2_OFS_PWM | 30, 31 | LCD_SCK, LCD_MOSI (SPI1) |
+| 6 | LCD_BLK_GATE_N | 32..39 | ADCB_D0..D7 |
+| 7, 12 | CH1_RNG_DIV, CH2_RNG_DIV | 40 | ADC_CLKB (ENCB, side-set) |
+| 8, 9 | ADC_S1, ADC_S2 | 41..44 | BTN_ASK_AI_N, BTN_MODE_N, BTN_UP_N, BTN_DOWN_N |
+| 10, 14 | CH1_GAIN_LO, CH2_GAIN_LO | 45, 46 | CH2_DC_SENSE, CH1_DC_SENSE (ADC5, ADC6) |
+| 13, 15 | CH2_RNG_X3, CH1_RNG_X3 | 47 | VBUS_SENSE (ADC7) |
+| 16 | ADC_CLK (ENCA, side-set) | 17..24 | ADCA_D7..D0 |
 
 ## Ordering
 
@@ -448,7 +478,7 @@ uploaded and taken through to the quote, but not ordered. The board was 138 mm l
   `J4` uses (1–2 NC, 3 SDA, 4 SCL, 5 RS, 6 RESET, 7 CS, 8 GND, 9 NC, 10 VDD, 11 LEDK, 12 LEDA, 13 GND),
   and seen from the glass with the flex pointing down, pin 1 is on the right, as on the board. The
   contacts are exposed on the back of the flex, the side that lies on the pads. VDD is 2.4–3.3 V; the
-  backlight LED is 3.0 V at up to 20 mA, about 11 mA here through R48 (27 Ω). JLC lists it as
+  backlight LED is 3.0 V at up to 20 mA, about 9 mA here through R48 (33 Ω). JLC lists it as
   "Standard assembly only", so it is hand-soldered like the AD9288. Other 13-pin panels number their
   pins differently: check the pin table before using another one.
 - **Part orientation was checked in JLC's placement viewer.** Pin 1 of each part was compared with
