@@ -210,6 +210,10 @@ def usb_c_hro(pads):
         shell = shell - fbox(sx * 4.05, y_back - 0.1, sx * 4.6, y_front + 0.1, -0.1, edge, SILVER, "edge")
         for ya, yb in ((rear[1], rear[1] + 0.4), (front[1], front[1] + 0.4), (-0.5, -0.1)):
             shell = shell - fbox(sx * 4.05, ya, sx * 4.6, yb, edge - 0.05, slot_top, SILVER, "slot")
+        # between its slots each tab stays flat where the can's bottom corner curves in (radius 1.0, so up to
+        # z 1.0): the curved corner is cut away there and the flat tab (below) takes its place
+        for ya, yb in ((rear[0] - 0.1, rear[1]), (-0.1, front[1])):
+            shell = shell - fbox(sx * 3.95, ya, sx * 4.6, yb, -0.1, 1.0, SILVER, "tab seat")
     # Rear of the roof, where the shell is crimped onto the body: over the last 1.1, a window either side of a
     # centre strip (x 1.3..3.0), and from each strip edge a tab bent down at ~35 deg into a pocket in the body,
     # whose top steps down to 1.95 there.
@@ -228,32 +232,36 @@ def usb_c_hro(pads):
                            BLACK, "pocket")
     body.color = Color(*BLACK)
     body.label = "body"
-    parts = [shell, body, fbox(-3.3, body_y, 3.3, y_front - 0.3, t0, t1, BLACK, "tongue")]
-    for sx in (-1, 1):                              # the crimp tabs, slanting down and outwards
-        outline = [(sx * 1.30, 3.02), (sx * 1.62, 3.02), (sx * 2.75, 2.20), (sx * 2.45, 2.10)]
+    # The legs and crimp tabs are bent from the shell's own sheet: each is fused into the shell, so the can is one
+    # solid with no seam where a leg or tab leaves the wall or roof.
+    metal = []
+    for sx in (-1, 1):                              # the crimp tabs, slanting down and outwards from the strip
+        outline = [(sx * 1.15, 3.10), (sx * 1.55, 3.10), (sx * 2.75, 2.20), (sx * 2.45, 2.10)]
         # drawn on the plane at footprint y = crimp[1] - 0.075 (Plane.XZ faces -Y in the model frame, so its offset
         # is the footprint y), then extruded 0.95 towards the rear (model +Y; explicit, whatever the winding)
-        tab = extrude(Plane.XZ.offset(crimp[1] - 0.075) * Polygon(*outline, align=None), 0.95, dir=(0, 1, 0))
-        tab.color = Color(*SILVER)
-        tab.label = "crimp tab"
-        parts.append(tab)
+        metal.append(extrude(Plane.XZ.offset(crimp[1] - 0.075) * Polygon(*outline, align=None), 0.95,
+                             dir=(0, 1, 0)))
+    for sx in (-1, 1):                              # the folded-down legs, in line with the side walls
+        x0 = 4.17 if sx > 0 else -4.47
+        top = 1.05                                  # into the straight part of the wall, above the corner radius
+        rear_tab = [(rear[0], top), (rear[1], top), (rear[1], -0.81), (rear[0], -0.81)]
+        front_tab = [(-0.1, top), (front[1], top), (front[1], -0.81), (front[0], -0.81),
+                     (front[0], 0.0), (-0.1, edge - 0.1)]                         # the fold's diagonal
+        for outline in (rear_tab, front_tab):
+            metal.append(extrude(Plane.YZ.offset(x0) * Polygon(*[(-y, z) for y, z in outline], align=None), 0.3))
+        for ya, yb in (rear, front):                # tapered tips, for the slotted holes
+            metal.append(fbox(sx * 4.22, ya + 0.1, sx * 4.42, yb - 0.1, -1.01, -0.80, SILVER, "leg tip"))
+    for piece in metal:
+        shell = shell + piece
+    shell.color = Color(*SILVER)
+    shell.label = "shell"
+    parts = [shell, body, fbox(-3.3, body_y, 3.3, y_front - 0.3, t0, t1, BLACK, "tongue")]
     gold = (0.85, 0.70, 0.30)
     for k in range(12):                             # contacts, both faces of the tongue, 0.5 pitch
         x = -2.75 + 0.5 * k
         parts.append(fbox(x - 0.125, body_y, x + 0.125, y_front - 0.75, t1, t1 + 0.02, gold, "contact"))
         parts.append(fbox(x - 0.125, body_y, x + 0.125, y_front - 0.75, t0 - 0.02, t0, gold, "contact"))
-    for sx in (-1, 1):                              # the folded-down tabs, in line with the side walls; the pegs
-        x0 = 4.17 if sx > 0 else -4.47
-        rear_tab = [(rear[0], edge + 0.05), (rear[1], edge + 0.05), (rear[1], -0.81), (rear[0], -0.81)]
-        front_tab = [(-0.1, edge + 0.05), (front[1], edge + 0.05), (front[1], -0.81), (front[0], -0.81),
-                     (front[0], 0.0), (-0.1, edge - 0.1)]                         # the fold's diagonal
-        for outline in (rear_tab, front_tab):
-            tab = extrude(Plane.YZ.offset(x0) * Polygon(*[(-y, z) for y, z in outline], align=None), 0.3)
-            tab.color = Color(*SILVER)
-            tab.label = "leg"
-            parts.append(tab)
-        for ya, yb in (rear, front):                # tapered tips, for the slotted holes
-            parts.append(fbox(sx * 4.22, ya + 0.1, sx * 4.42, yb - 0.1, -1.01, -0.81, SILVER, "leg tip"))
+    for sx in (-1, 1):                              # locating pegs
         parts.append(fcyl(sx * 2.89, -2.6, -0.6, 0.0, 0.50, BLACK, "peg"))
     tails = []
     for p in pads:                                  # VBUS/GND pads carry two tails, signal pads one
