@@ -192,8 +192,8 @@ def usb_c_hro(pads):
     below the seating plane, at the footprint's 8.64-apart slots; 16 SMD tails 0.20 wide reaching 0.40 past the
     shell (two per VBUS/GND pad), gold flashed. Not on the drawing, so taken from the vendor model this replaces:
     0.3 walls, the ~1.0 outer corner radius, the side walls' raised bottom edge with the legs folded down out of
-    them between relief slots, the 6.6 tongue width, the cavity depth (4.0; the black body fills the rear) and the
-    peg length.
+    them between relief slots, the crimp at the back of the roof (two windows, a tab bent down into the body in
+    each), the 6.6 tongue width, the cavity depth (4.0; the black body fills the rear) and the peg length.
     """
     length, height = 7.35, 3.26
     y_front, y_back = length / 2, -length / 2       # footprint y of the mouth and the rear of the shell
@@ -210,13 +210,33 @@ def usb_c_hro(pads):
         shell = shell - fbox(sx * 4.05, y_back - 0.1, sx * 4.6, y_front + 0.1, -0.1, edge, SILVER, "edge")
         for ya, yb in ((rear[1], rear[1] + 0.4), (front[1], front[1] + 0.4), (-0.5, -0.1)):
             shell = shell - fbox(sx * 4.05, ya, sx * 4.6, yb, edge - 0.05, slot_top, SILVER, "slot")
+    # Rear of the roof, where the shell is crimped onto the body: over the last 1.1, a window either side of a
+    # centre strip (x 1.3..3.0), and from each strip edge a tab bent down at ~35 deg into a pocket in the body,
+    # whose top steps down to 1.95 there.
+    crimp = (y_back, y_back + 1.1)                  # footprint y extent of the crimp
+    win = (1.3, 3.0)
+    for sx in (-1, 1):
+        shell = shell - fbox(sx * win[0], crimp[0] - 0.1, sx * win[1], crimp[1], z_in + h_in - 0.05, height + 0.1,
+                             SILVER, "window")
     shell.color = Color(*SILVER)
     shell.label = "shell"
     t0, t1 = height / 2 - 0.35, height / 2 + 0.35   # tongue faces
     body_y = y_front - 4.0
-    parts = [shell,
-             rounded_tube(8.34, h_in, 0.7, y_back, body_y, z_in, BLACK, "body"),
-             fbox(-3.3, body_y, 3.3, y_front - 0.3, t0, t1, BLACK, "tongue")]
+    body = rounded_tube(8.34, h_in, 0.7, y_back, body_y, z_in, BLACK, "body")
+    for sx in (-1, 1):
+        body = body - fbox(sx * (win[0] - 0.1), crimp[0] - 0.1, sx * (win[1] + 0.05), crimp[1], 1.95, height,
+                           BLACK, "pocket")
+    body.color = Color(*BLACK)
+    body.label = "body"
+    parts = [shell, body, fbox(-3.3, body_y, 3.3, y_front - 0.3, t0, t1, BLACK, "tongue")]
+    for sx in (-1, 1):                              # the crimp tabs, slanting down and outwards
+        outline = [(sx * 1.30, 3.02), (sx * 1.62, 3.02), (sx * 2.75, 2.20), (sx * 2.45, 2.10)]
+        # drawn on the plane at footprint y = crimp[1] - 0.075 (Plane.XZ faces -Y in the model frame, so its offset
+        # is the footprint y), then extruded 0.95 towards the rear (model +Y; explicit, whatever the winding)
+        tab = extrude(Plane.XZ.offset(crimp[1] - 0.075) * Polygon(*outline, align=None), 0.95, dir=(0, 1, 0))
+        tab.color = Color(*SILVER)
+        tab.label = "crimp tab"
+        parts.append(tab)
     gold = (0.85, 0.70, 0.30)
     for k in range(12):                             # contacts, both faces of the tongue, 0.5 pitch
         x = -2.75 + 0.5 * k
