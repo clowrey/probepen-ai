@@ -187,19 +187,30 @@ def rounded_tube(w, h, r, y0, y1, z0, rgb, label):
 def usb_c_hro(pads):
     """HRO TYPE-C-31-M-12 USB-C receptacle, mouth towards footprint +y.
 
-    From the HRO drawing: steel shell 8.94 wide, 7.35 long, 3.26 tall on the board; opening 8.34 x 2.56;
+    From the HRO drawing: steel shell 8.94 wide, 7.35 long, 3.26 tall on the board; opening 8.34 wide;
     tongue 0.70 thick; two 0.50 locating pegs 5.78 apart; shell legs 1.10 (pin end) and 0.80 wide reaching 1.01
     below the seating plane, at the footprint's 8.64-apart slots; 16 SMD tails 0.20 wide reaching 0.40 past the
     shell (two per VBUS/GND pad), gold flashed. Not on the drawing, so taken from the vendor model this replaces:
-    0.3 walls, the ~1.0 outer corner radius, the side walls' raised bottom edge with the legs folded down out of
-    them between relief slots, the crimp at the back of the roof (two windows, a tab bent down into the body in
-    each), the 6.6 tongue width, the cavity depth (4.0; the black body fills the rear) and the peg length.
+    the ~1.0 outer corner radius, the side walls' raised bottom edge with the legs folded down out of them between
+    relief slots, the crimp at the back of the roof (two windows, their tabs bent down into the body), the 6.6
+    tongue width, the cavity depth (4.0; the black body fills the rear) and the peg length.
+
+    The can is modelled as sheet metal: one 0.30 sheet throughout (8.94 - 2 x 0.30 = the 8.34 opening), formed
+    round the corners (outer radius 1.0, inner 0.7) and closed by a dovetail seam along the bottom; the legs are
+    the side walls carried straight on down, and each crimp tab is the roof cut from its window, bent down 35 deg
+    about the window's inner edge. A uniform sheet makes the opening 2.66 tall (the drawing gives 2.56).
     """
+    from build123d import Pos, Polyline, RectangleRounded, offset, trace
+    t = 0.30                                        # sheet thickness
     length, height = 7.35, 3.26
     y_front, y_back = length / 2, -length / 2       # footprint y of the mouth and the rear of the shell
-    z_in, h_in = (height - 2.56) / 2, 2.56          # opening floor and height
-    shell = rounded_tube(8.94, height, 1.0, y_back, y_front, 0.0, SILVER, "shell")
-    shell = shell - rounded_tube(8.34, h_in, 0.7, y_back - 0.1, y_front + 0.1, z_in, SILVER, "opening")
+    z_in, h_in = t, height - 2 * t                  # opening floor and height
+    outer = RectangleRounded(8.94, height, 1.0)
+    section = outer - offset(outer, -t)             # the formed sheet's cross-section (constant thickness)
+    shell = extrude(Plane.XZ * Pos(0, height / 2) * section, length / 2, both=True)
+    # the bottom seam where the sheet's two edges meet, locked by a dovetail (model frame: y = -footprint y)
+    seam = Polyline((0, -y_back + 0.1), (0, 0.9), (-0.35, 0.6), (-0.35, -0.6), (0, -0.9), (0, -y_front - 0.1))
+    shell = shell - extrude(Pos(0, 0, -0.1) * trace(seam, line_width=0.05), t + 0.2)
     # Side walls: the bottom edge stands 0.55 off the board; the legs are tabs of the wall folded down, each beside
     # 0.4 relief slots up to 1.4. Rear leg (1.10) straight down at the pin end; front leg (0.80) the narrow end of a
     # 1.54 tab between two slots, narrowing along the fold.
@@ -215,32 +226,30 @@ def usb_c_hro(pads):
         for ya, yb in ((rear[0] - 0.1, rear[1]), (-0.1, front[1])):
             shell = shell - fbox(sx * 3.95, ya, sx * 4.6, yb, -0.1, 1.0, SILVER, "tab seat")
     # Rear of the roof, where the shell is crimped onto the body: over the last 1.1, a window either side of a
-    # centre strip (x 1.3..3.0), and from each strip edge a tab bent down at ~35 deg into a pocket in the body,
-    # whose top steps down to 1.95 there.
+    # centre strip (x 1.3..3.0); the roof cut from each window stays hinged on the strip's edge and is bent down
+    # 35 deg into a pocket in the body.
     crimp = (y_back, y_back + 1.1)                  # footprint y extent of the crimp
     win = (1.3, 3.0)
     for sx in (-1, 1):
-        shell = shell - fbox(sx * win[0], crimp[0] - 0.1, sx * win[1], crimp[1], z_in + h_in - 0.05, height + 0.1,
+        shell = shell - fbox(sx * win[0], crimp[0] - 0.1, sx * win[1], crimp[1], height - t - 0.05, height + 0.1,
                              SILVER, "window")
-    shell.color = Color(*SILVER)
-    shell.label = "shell"
     t0, t1 = height / 2 - 0.35, height / 2 + 0.35   # tongue faces
     body_y = y_front - 4.0
     body = rounded_tube(8.34, h_in, 0.7, y_back, body_y, z_in, BLACK, "body")
     for sx in (-1, 1):
-        body = body - fbox(sx * (win[0] - 0.1), crimp[0] - 0.1, sx * (win[1] + 0.05), crimp[1], 1.95, height,
+        body = body - fbox(sx * (win[0] - 0.1), crimp[0] - 0.1, sx * (win[1] + 0.05), crimp[1], 1.8, height,
                            BLACK, "pocket")
     body.color = Color(*BLACK)
     body.label = "body"
-    # The legs and crimp tabs are bent from the shell's own sheet: each is fused into the shell, so the can is one
-    # solid with no seam where a leg or tab leaves the wall or roof.
+    # The legs and crimp tabs are the same sheet bent: each is fused into the shell, so the can is one solid.
     metal = []
-    for sx in (-1, 1):                              # the crimp tabs, slanting down and outwards from the strip
-        outline = [(sx * 1.15, 3.10), (sx * 1.55, 3.10), (sx * 2.75, 2.20), (sx * 2.45, 2.10)]
-        # drawn on the plane at footprint y = crimp[1] - 0.075 (Plane.XZ faces -Y in the model frame, so its offset
-        # is the footprint y), then extruded 0.95 towards the rear (model +Y; explicit, whatever the winding)
-        metal.append(extrude(Plane.XZ.offset(crimp[1] - 0.075) * Polygon(*outline, align=None), 0.95,
-                             dir=(0, 1, 0)))
+    for sx in (-1, 1):                              # crimp tabs: the window's roof piece, turned about its hinge
+        ya, yb = crimp[0] + 0.02, crimp[1] - 0.08
+        hinge = Axis((sx * win[0], 0.0, height - t / 2), (0, 1, 0))
+        tab = fbox(sx * win[0], ya, sx * (win[1] - 0.05), yb, height - t, height, SILVER, "crimp tab")
+        metal.append(tab.rotate(hinge, sx * 35))
+        bend = Location((sx * win[0], -(ya + yb) / 2, height - t / 2)) * Cylinder(t / 2, yb - ya).rotate(Axis.X, 90)
+        metal.append(bend)                          # the bend itself, rounding the hinge
     for sx in (-1, 1):                              # the folded-down legs, in line with the side walls
         x0 = 4.17 if sx > 0 else -4.47
         top = 1.05                                  # into the straight part of the wall, above the corner radius
