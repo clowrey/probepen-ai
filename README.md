@@ -331,7 +331,7 @@ Every part on the board has a 3D model, and all of them live in the project's mo
 [`hw/lib/ppa.3dshapes`](hw/lib/ppa.3dshapes), which is committed so a fresh clone renders the whole board.
 The standard parts use KiCad's own library models (copied in by `hw/tools/localize_models.py`), the
 RP2354B and inductor come from the CellKeeper board library, and the parts KiCad has no model for
-(side buttons, USB-C receptacle, LCD, work-lights, trimmers, nose terminal) are built in build123d from each footprint's pads
+(side buttons, USB-C receptacle, LCD, work-lights, trimmers, nose probe sleeves) are built in build123d from each footprint's pads
 and the datasheet sizes (`hw/gen_3d.py`, into `gen/`). The library's README lists each model's source. The
 renders show the hand-fitted parts (AD9288, LCD, work-lights, trimmers) fitted.
 
@@ -347,6 +347,16 @@ renders show the hand-fitted parts (AD9288, LCD, work-lights, trimmers) fitted.
 Printing: `case/out/top_shell.stl` and `bottom_shell.stl`, each with its flat outer face on the bed
 (the top shell upside down), no supports. Walls are 1.6 mm (four 0.4 mm perimeters). Two M2 × 8 mm
 pan-head self-tapping screws hold it together through the board's mounting holes.
+
+### In use
+
+A mockup of the pen probing the isoSPI bus of a [CellKeeper BMS](https://github.com/cellkeeper-bms/cellkeeper-hardware)
+board. A P100 probe in the CH1 sleeve sits on test point TP42 (/iso+, beside the bus termination resistor), and the
+pen is held screen up, so the probes run under the nose. A right-angle plug in the middle (GND) sleeve carries a lead
+to a micro hook clip on a GND pin of the BMS MCU header. Made with `docs/mockup_isospi.py` (the CellKeeper board file
+is passed on the command line). The probe, plug, lead and clip are approximate shapes, there to show size and reach.
+
+![The pen held screen up, its CH1 probe on the CellKeeper isoSPI test pin and a GND lead to a hook clip on a header pin](docs/img/mockup_isospi.png)
 
 ## Input limits and safety
 
@@ -559,7 +569,7 @@ pytest), `gcc` and `arm-none-eabi-gcc`:
 | Rust unit tests | `cargo test --manifest-path hw/tools/rroute/Cargo.toml --offline` |
 | Pin header for the firmware | `.venv/bin/python -m hw.tools.gen_pins_h` |
 | Case | `.venv/bin/python case/case.py` |
-| Images | `kicad-python docs/render_board.py`, then `docs/make_images.py`, `docs/fw_ui_preview.py`, `docs/case_views.py`, `docs/composite.py` (each with `.venv/bin/python`) |
+| Images | `kicad-python docs/render_board.py`, then `docs/make_images.py`, `docs/fw_ui_preview.py`, `docs/case_views.py`, `docs/composite.py`, `docs/mockup_isospi.py <CellKeeper.kicad_pcb>` (each with `.venv/bin/python`) |
 | Web simulator | `sim/build.sh` (clang, lld and wasi-libc; writes `sim/site/probepen.wasm` and `probepen-250.wasm`, the 150 and 250 MHz builds, which are committed and published by `.github/workflows/pages.yml`) |
 | Tests | `.venv/bin/pytest -m "not net"` |
 
