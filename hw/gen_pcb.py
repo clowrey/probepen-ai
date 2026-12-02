@@ -907,6 +907,7 @@ def features(board: pcbnew.BOARD) -> dict:
     x3, y3 = PLACE["J3"][:2]
     x4, y4 = PLACE["J4"][:2]
     x5, y5 = PLACE["J5"][:2]
+    _NH = DATUM["nose_holder"]
     cons = [
         {
             "ref": "J1", "kind": "usbc", "edge": "tail",
@@ -915,10 +916,15 @@ def features(board: pcbnew.BOARD) -> dict:
             "plug_envelope": [round(L, 3), -5.0, -0.5, round(L + 16.0, 3), 5.0, 5.0],
         },
         {
-            "ref": "J5", "kind": "wago_2060_3p_combo", "edge": "nose",
+            "ref": "J5", "kind": "pogo_probe_holders", "edge": "nose",
             "x": to_features(x5, y5)[0], "y": to_features(x5, y5)[1],
-            "w": 13.1, "h": 11.9, "z_max": 4.5,
-            "plug_envelope": [-15.0, -6.2, -2.5, 16.0, 6.2, 5.0],
+            "w": round(_NH["length"], 3), "h": round(2 * _NH["pitch"] + _NH["collar_d"], 3), "z_max": _NH["collar_d"],
+            # the sleeves and the probes in them, from the probe tips (~7 mm out) to the sleeves' rear ends
+            "plug_envelope": [round(x5 + _NH["rear_dx"] - _NH["length"] - 8.0, 3), round(-_NH["pitch"] - 1.2, 3), -0.1,
+                              round(x5 + _NH["rear_dx"], 3), round(_NH["pitch"] + 1.2, 3), round(_NH["collar_d"] + 0.1, 3)],
+            "holders": {"y": [-_NH["pitch"], 0.0, _NH["pitch"]], "od": _NH["od"], "collar_d": _NH["collar_d"],
+                        "collar_l": _NH["collar_l"], "mouth_x": round(x5 + _NH["rear_dx"] - _NH["length"], 3),
+                        "rear_x": round(x5 + _NH["rear_dx"], 3)},
         },
         {
             "ref": "J3", "kind": "jst_sh6", "edge": "+y",

@@ -60,20 +60,21 @@ def test_pcb_zero_collision_and_component_clearances(built_case):
 
     shells = top + bot
 
-    # WAGO wire entries: a 1.8 mm wire reaches each pole from in front of the nose
-    for py in case.WAGO_POLE_Y:
-        wire = Location((-3.0, py, case.WIRE_ENTRY_Z)) * Cylinder(radius=0.9, height=7.0).rotate(Axis.Y, 90)
-        assert (shells & wire).volume < 1e-3, f"WAGO wire entry at y={py} obstructed"
+    # Pogo-probe holders on the nose: each sleeve, and the probe or lead plugged into it, clear of the case, with
+    # nothing over the sleeves (the top shell stops behind them)
+    cons = {c["ref"]: c for c in feat["connectors"]}
+    h = cons["J5"]["holders"]
+    thk = feat["thickness"]
+    for py in h["y"]:
+        x0, x1 = h["mouth_x"] - 12.0, h["rear_x"]
+        sleeve = Location(((x0 + x1) / 2, py, thk + h["od"] / 2)) * Cylinder(h["collar_d"] / 2 + 0.2, x1 - x0).rotate(Axis.Y, 90)
+        assert (shells & sleeve).volume < 1e-3, f"probe holder at y={py} obstructed"
+        above = Location(((h["mouth_x"] + h["rear_x"]) / 2, py, thk + 6.0)) * Box(h["rear_x"] - h["mouth_x"], 2.0, 8.0)
+        assert (top & above).volume < 1e-3, f"top shell over the holder at y={py}"
 
-    # WAGO release push-buttons reachable from above
-    jx = feat["part_centres"]["J5"][0]
-    for py in case.WAGO_POLE_Y:
-        push = Location((jx + 3.0, py, 7.0)) * Box(4.0, 2.0, 4.0)
-        assert (top & push).volume < 1e-3, f"WAGO push-button at y={py} covered"
-
-    # Front work-light LEDs (B side, fire -X) see out of the nose
+    # Front work-light LEDs (B side, fire -X) see out of the nose, from their front faces forward
     for dx, dy in feat["leds"]:
-        beam = Location((dx - 4.0, dy, -0.6)) * Cylinder(radius=0.6, height=8.0).rotate(Axis.Y, 90)
+        beam = Location((dx - case.LED_HALF_DEPTH - 4.0, dy, -0.3)) * Cylinder(radius=0.3, height=8.0).rotate(Axis.Y, 90)
         assert (shells & beam).volume < 1e-3, f"LED at {(dx, dy)} blocked"
 
     # LCD on B.Cu: window through the bottom floor, glass not touching the shell

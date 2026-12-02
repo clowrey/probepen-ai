@@ -49,9 +49,10 @@ def test_netlist_matches_design(netlist):
 
 
 def test_lcsc_field_on_every_symbol():
+    """Every symbol carries its LCSC number (hand-fitted parts that LCSC doesn't stock have none)."""
     text = SCH.read_text(encoding="utf8")
     for c in design.COMPONENTS:
-        if c.part:
+        if c.part and c.lcsc:
             assert re.search(rf'\(property "Reference" "{c.ref}".*?\(property "LCSC" "{c.lcsc}"', text, re.S), c.ref
 
 

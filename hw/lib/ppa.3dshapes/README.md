@@ -25,7 +25,7 @@ list names it.
 | `gen/SW_Push_Side_SKRTLAE010.step` | SW1–SW4 | `hw/gen_3d.py` (build123d, from the ALPS drawing) |
 | `gen/LED_Side_XL3806_3.8x1.0mm.step` | LED1, LED2 | `hw/gen_3d.py` |
 | `gen/C_Trimmer_Knowles_JZ100_4.5x3.2mm.step` | trimmers | `hw/gen_3d.py` |
-| `gen/Nose_WAGO2060_KF381_ProbePads.step` | J5 (nose terminal) | `hw/gen_3d.py` |
+| `gen/Nose_ProbeHolders_R100x3.step` | J5 (three pogo-probe holders) | `hw/gen_3d.py` |
 | `gen/LCD_FPC_13P_P0.70mm_Solder.step` | J4 (LCD and flex) | `hw/gen_3d.py` |
 | `gen/USB_C_Receptacle_HRO_TYPE-C-31-M-12.step` | J1 | `hw/gen_3d.py` (build123d, from the HRO drawing; KiCad's library has no model for this part) |
 

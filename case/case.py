@@ -6,8 +6,9 @@ The PCB spans Z = 0 (B.Cu) .. 1.6 (F.Cu); the shells split at the PCB top face.
 
 What the case does, part by part:
   - Outline follows the board: 14 mm nose, S-curve taper (taper_x), 17.6 mm body, rounded corners.
-  - Nose: a front window over the WAGO 2060 wire entries and the two B-side work-light LEDs, and a window in
-    the top over the terminal's release push-buttons.
+  - Nose: as little case as possible round the three pogo-probe holders. The top shell stops behind them (closed
+    by a front wall); in front of that the bottom shell is only a thin plate under the board, ending at the front
+    faces of the two B-side work-light LEDs.
   - LCD: mounted on B.Cu, so the viewing window is in the bottom shell floor, with a ledge under the glass rim.
   - Buttons: four ALPS SKRTLAE010 side-push switches whose plungers stick out of the -Y board edge. Each gets a
     flexure tab in the top shell's -Y wall (two vertical slots, thinned outside, a pocket inside over the plunger).
@@ -53,7 +54,7 @@ CASE_OUT = ROOT / "case" / "out"
 PCB_CLR_XY = 0.35
 WALL_THICK = 1.60
 CAVITY_BOT = 2.60       # clearance below PCB bottom (Z = 0): LCD glass reaches Z = -1.8
-CAVITY_TOP = 4.80       # clearance above PCB top (Z = 1.6): the WAGO 2060 is 4.5 mm tall
+CAVITY_TOP = 4.80       # clearance above PCB top (Z = 1.6)
 Z_SPLIT = 1.60          # clamshell split at PCB top surface
 EDGE_ROUND = 1.10       # outer edge fillet
 
@@ -65,11 +66,13 @@ M2_SCREW_LEN_MM = 8.0    # pan head, from the counterbore floor down into the bo
 M2_CBORE_FLOOR_Z = 4.50  # screw head seat in the top boss (head ~1.6 mm, stays below the surface)
 M2_PILOT_BOTTOM_Z = -3.75
 
-# WAGO 2060-453 on the nose (footprint frame = CAD frame, origin at the J5 position)
-WAGO_POLE_Y = (-4.0, 0.0, 4.0)
-WAGO_PUSHER_X = (0.0, 6.1)     # top release push-buttons, relative to J5 x
-WAGO_PUSHER_HALF_Y = 5.5
-WIRE_ENTRY_Z = Z_SPLIT + 2.0   # wire entry height (centre) above the board
+# Nose round the pogo-probe holders (J5): the top shell's front wall stands this far behind the sleeves' rear ends;
+# in front of it the bottom shell is a plate NOSE_PLATE_THICK thick, NOSE_PLATE_GAP under the B side (the work-light
+# LEDs are 0.6 mm tall), ending at the LEDs' front faces (LED_HALF_DEPTH in front of their centres)
+NOSE_WALL_GAP = 0.6
+NOSE_PLATE_GAP = 0.9
+NOSE_PLATE_THICK = 1.2
+LED_HALF_DEPTH = 0.5
 
 # SKRTLAE010 side buttons (round 2.0 mm plunger, tip 2.04 mm from the footprint origin, body 3.3 mm tall)
 BTN_PLUNGER_HALF_X = 1.0
@@ -198,16 +201,20 @@ def build_parts(feat: dict | None = None) -> dict[str, Part]:
 
     cons = {c["ref"]: c for c in feat["connectors"]}
 
-    # Nose: front window over the WAGO wire entries and the B-side work-light LEDs
-    j5 = cons["J5"]
-    env = j5["plug_envelope"]
-    nose_cut = _slot_box(out_x0 - 2.0, env[1], env[2], in_x0 + 0.5, env[4], env[5])
-    bot_shell -= nose_cut
-    top_shell -= nose_cut
-    # ... and a top window over the terminal's release push-buttons
-    jx = feat["part_centres"]["J5"][0]
-    top_shell -= _slot_box(jx + WAGO_PUSHER_X[0] - 0.4, -WAGO_PUSHER_HALF_Y, z_top_in - 1.0,
-                           jx + WAGO_PUSHER_X[1] + 0.4, WAGO_PUSHER_HALF_Y, z_top_out + 1.0)
+    # Nose: the top shell stops behind the probe holders, closed by a front wall; in front of that the bottom shell
+    # is only a thin plate under the board, reaching the front faces of the work-light LEDs
+    x_wall = cons["J5"]["holders"]["rear_x"] + NOSE_WALL_GAP
+    big = 2.0 * out_hy + 10.0
+    front_wall = top_blank & _slot_box(x_wall, -big, Z_SPLIT, x_wall + WALL_THICK, big, z_top_out + 1.0)
+    top_shell = (top_shell - _slot_box(out_x0 - 5.0, -big, Z_SPLIT - 1.0, x_wall + 0.01, big, z_top_out + 1.0)
+                 + front_wall)
+    x_plate = min(lx for lx, _ in feat["leds"]) - LED_HALF_DEPTH
+    z_plate = -NOSE_PLATE_GAP
+    bot_wall = bot_blank & _slot_box(x_wall, -big, z_bot_out - 1.0, x_wall + WALL_THICK, big, 0.0)
+    bot_shell = bot_shell - _slot_box(out_x0 - 5.0, -big, z_bot_out - 1.0, x_wall, big, Z_SPLIT + 1.0) + bot_wall
+    plate = _pen_prism(feat, g_out, z_plate - NOSE_PLATE_THICK, z_plate)
+    plate &= _slot_box(x_plate, -big, z_plate - NOSE_PLATE_THICK - 1.0, x_wall + 0.01, big, z_plate + 1.0)
+    bot_shell = bot_shell + plate
 
     # LCD on B.Cu: viewing window in the bottom floor with an outer chamfer, ledge under the glass rim
     lx0, ly0, lx1, ly1 = feat["lcd_window"]

@@ -51,9 +51,12 @@ def _symbol_pin_numbers(sym_id: str) -> set[str]:
 
 
 def test_every_placed_part_has_lcsc():
+    """Every part has an LCSC number, except hand-fitted ones LCSC doesn't stock (they say where they come from)."""
     for k, p in PARTS.items():
-        if p.footprint:
+        if p.footprint and not p.extra.get("hand_fitted"):
             assert p.lcsc.startswith("C") and p.lcsc[1:].isdigit(), k
+        if p.extra.get("hand_fitted"):
+            assert not any(c.part == k and not c.dnp for c in design.COMPONENTS), f"{k} is hand-fitted but placed"
 
 
 @pytest.mark.parametrize("key", [k for k, p in PARTS.items() if p.footprint])
@@ -77,7 +80,7 @@ def test_all_component_pin_numbers_match_kicad_symbols():
 
 
 @pytest.mark.net
-@pytest.mark.parametrize("key", list(PARTS))
+@pytest.mark.parametrize("key", [k for k, p in PARTS.items() if p.lcsc])
 def test_all_parts_in_stock_for_prototype(key):
     from hw.tools import jlc
 

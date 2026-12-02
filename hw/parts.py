@@ -159,12 +159,15 @@ _LIST = [
                          "the edge, the plunger stands 0.25 mm proud"},
     ),
     Part(
-        "wago_2060_3p", "C2765056", "Connector_Generic:Conn_01x03",
-        "ppa:Nose_WAGO2060_KF381_ProbePads",
-        "2060-453/998-404", mpn="2060-453/998-404", basic=False, per_board=1, rotation=0,
+        "probe_holders_r100", "", "Connector_Generic:Conn_01x03",
+        "ppa:Nose_ProbeHolders_R100x3",
+        "3x R100-2S", mpn="R100-2S", basic=False, per_board=1, rotation=0,
         extra={
-            "datasheet": "https://www.lcsc.com/datasheet/lcsc_datasheet_2106061734_WAGO-2060-453-998-404_C2765056.pdf",
-            "notes": "WAGO 2060 3P 4.0 mm SMD spring terminal (320 V / 9 A, 18-24 AWG, 4.5 mm H); footprint also has DNP 3.81 mm KF250NH THT + 14x2.8 mm via-stitched F/B probe pads",
+            "hand_fitted": "R100-2S gold-plated brass pogo-probe sleeve, 3 per board; not stocked by LCSC/JLC "
+                           "(sold with P100 test probes by probe suppliers and on AliExpress)",
+            "notes": "R100-2S solder sleeve, 1.67 mm OD (1.85 x 2.5 mm collar), 23.7 mm long, for P100 test probes "
+                     "(1.36 mm); soldered along the 14x2.8 mm via-stitched F/B nose pads, mouth 8.7 mm in front of "
+                     "the board",
         },
     ),
     Part(

@@ -11,7 +11,7 @@ Datasheet sources:
   BAV199              Nexperia BAV199 (2020-09-01), SOT-23
   LCD_FPC_13P_Solder  1.14" 135x240 ST7789 / 0.96" 80x160 ST7735S 13P 0.70 mm solder FPC
   SW_Side_SKRT        ALPS SKRTLAE010 (C110293) 4.5x3.4x3.3 mm side-push SMD tactile switch (0.50x1.00 mm plated mounting slots, trimmed pads)
-  Nose_WAGO2060_KF381 WAGO 2060-453/998-404 3P 4.0 mm SMD + DNP KF250NH-3.81-3P THT + 14x2.8 mm F/B via-stitched probe pads
+  Nose_ProbeHolders   3x R100-2S pogo-probe sleeve (1.67 mm OD, 23.7 mm, P100 probes) on 14x2.8 mm F/B via-stitched pads
   JZ100               Knowles Voltronics JZ100 trimmer capacitor (5.5 mm span, 2.0 mm gap, 4.0 mm pad height)
   LED_Side_XL3806     XINGLIGHT XL-3806UWC (C2843778) 3.8x1.0x0.6 mm side-emitting white LED (1=K, 2=A)
 """
@@ -21,7 +21,12 @@ import os
 import shutil
 from pathlib import Path
 
+import sys
+
 import pcbnew
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from hardware.pcb_datum import PCB as _DATUM  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 LIB = HERE / "lib"
@@ -367,11 +372,24 @@ def fp_lcd_fpc_13p():
     return fp
 
 
-def fp_nose_wago2060_kf381_probe():
-    """3-in-1 nose combo: WAGO 2060-453 SMD (4.0 mm) + DNP KF250NH-3.81-3P THT + 14x2.8 mm F/B via-stitched probe pads."""
+# Pogo-probe holders on the nose: R100-2S solder sleeves (1.67 mm OD, 1.85 x 2.5 mm collar at the mouth, 23.7 mm long)
+# for P100 test probes (1.36 mm), lying along the F.Cu pads with the rear end at the back of the pad and the mouth
+# 8.7 mm in front of the board.
+_H = _DATUM["nose_holder"]
+HOLDER_OD, HOLDER_COLLAR_D, HOLDER_COLLAR_L, HOLDER_LEN = _H["od"], _H["collar_d"], _H["collar_l"], _H["length"]
+HOLDER_REAR_X = _H["rear_dx"]                 # footprint x of each sleeve's rear end (the back of the F.Cu pad)
+
+
+def fp_nose_probe_holders_r100():
+    """Nose: three R100-2S pogo-probe sleeves (CH1, AGND, CH2 at 4.0 mm) soldered along 14x2.8 mm via-stitched pads.
+
+    The copper is the earlier nose footprint's, unchanged, so the routed board needs no change: per pole a 14x2.8 F.Cu
+    pad, a 10.8x2.8 B.Cu pad (clear of the B-side work-light LEDs at the tip), two inner lands that pre-tin the pad
+    under the sleeve, two 1.5 mm plated solder wells and ten stitching vias.
+    """
     fp = _new_fp(
-        "Nose_WAGO2060_KF381_ProbePads",
-        "WAGO 2060-453/998-404 3P 4.0 mm SMD spring terminal + DNP KF250NH-3.81-3P THT + 14x2.8 mm F/B via-stitched probe pads",
+        "Nose_ProbeHolders_R100x3",
+        "3x R100-2S pogo-probe sleeve (1.67 mm OD, 23.7 mm, P100 probes) soldered along 14x2.8 mm F/B via-stitched pads, 4.0 mm pitch",
         attr=pcbnew.FP_SMD,
     )
     f_cu_mask = pcbnew.LSET()
@@ -384,34 +402,34 @@ def fp_nose_wago2060_kf381_probe():
     poles = ((1, -4.00, -3.81), (2, 0.00, 0.00), (3, 4.00, 3.81))
     via_xs = (-3.20, -1.30, 2.30, 4.20, 5.90)
 
-    for num, y_wago, y_kf in poles:
+    for num, y_pole, y_kf in poles:
         # 1. Heavy-duty flat solder pads: 14.0 x 2.80 mm on F.Cu, shortened 10.8 x 2.80 mm on B.Cu
         # (leaves x = 0..4.2 mm at nose tip clear on B.Cu for always-on front worklight LEDs)
-        pt = _smd(fp, num, -0.50, y_wago, 14.00, 2.80, ratio=0.06)
+        pt = _smd(fp, num, -0.50, y_pole, 14.00, 2.80, ratio=0.06)
         pt.SetLayerSet(f_cu_mask)
-        pb = _smd(fp, num, 1.10, y_wago, 10.80, 2.80, ratio=0.06)
+        pb = _smd(fp, num, 1.10, y_pole, 10.80, 2.80, ratio=0.06)
         pb.SetLayerSet(b_cu_mask)
 
-        # 2. WAGO 2060-453/998-404 SMD solder paste zones (C2765056: 6.0x2.0 front, 3.5x2.0 rear)
-        _smd(fp, num, -4.625, y_wago, 6.00, 2.00, ratio=0.10)
-        _smd(fp, num, 4.625, y_wago, 3.50, 2.00, ratio=0.10)
+        # 2. Inner lands (paste) that pre-tin the pad under the sleeve
+        _smd(fp, num, -4.625, y_pole, 6.00, 2.00, ratio=0.10)
+        _smd(fp, num, 4.625, y_pole, 3.50, 2.00, ratio=0.10)
 
-        # 3. DNP KF250NH-3.81-3P (C976577) THT holes: front row in gap between WAGO paste pads, rear row behind
+        # 3. 1.5 mm plated solder wells under the sleeve (also take a bare probe lead)
         _pth(fp, num, 0.50, y_kf, 2.30, 1.50, "circle")
         _pth(fp, num, 7.50, y_kf, 2.30, 1.50, "circle")
 
         # 4. 10 through-board stitching vias per pole (30 total) mechanically locking F.Cu and B.Cu pads
         for vx in via_xs:
-            for vy in (y_wago - 1.00, y_wago + 1.00):
+            for vy in (y_pole - 1.00, y_pole + 1.00):
                 _pth(fp, num, vx, vy, 0.55, 0.30, "circle")
 
-    # WAGO 2060-453 body & top push-buttons on F.Fab; probe solder zones on B.Fab
-    _rect(fp, pcbnew.F_Fab, -7.62, -5.95, 6.38, 5.95, 0.12)
-    for _, y_wago, _ in poles:
-        _rect(fp, pcbnew.F_Fab, 0.00, y_wago - 1.10, 6.10, y_wago + 1.10, 0.10)
-        _rect(fp, pcbnew.B_Fab, -4.30, y_wago - 1.40, 6.50, y_wago + 1.40, 0.10)
-    # Optional KF250NH-3.81-3P body outline on F.Fab (x = -2.0 .. +10.0, y = -6.0 .. +6.0)
-    _rect(fp, pcbnew.F_Fab, -2.00, -6.00, 10.00, 6.00, 0.08)
+    # The sleeves (mouth and collar in front of the board) on F.Fab; B-side pad zones on B.Fab
+    x_mouth = HOLDER_REAR_X - HOLDER_LEN
+    for _, y_pole, _ in poles:
+        r, rc = HOLDER_OD / 2, HOLDER_COLLAR_D / 2
+        _rect(fp, pcbnew.F_Fab, x_mouth + HOLDER_COLLAR_L, y_pole - r, HOLDER_REAR_X, y_pole + r, 0.10)
+        _rect(fp, pcbnew.F_Fab, x_mouth, y_pole - rc, x_mouth + HOLDER_COLLAR_L, y_pole + rc, 0.10)
+        _rect(fp, pcbnew.B_Fab, -4.30, y_pole - 1.40, 6.50, y_pole + 1.40, 0.10)
 
     # Silkscreen outline outside exposed copper pads (y = +-5.95 clear of y = +-5.40 pads)
     _line(fp, pcbnew.F_SilkS, -7.62, -6.05, 6.38, -6.05, 0.12)
@@ -532,7 +550,7 @@ def main():
         shutil.rmtree(PRETTY)
     PRETTY.mkdir()
     io = pcbnew.PCB_IO_KICAD_SEXPR()
-    for f in (fp_lcd_fpc_13p(), fp_sw_skrt(), fp_nose_wago2060_kf381_probe(), fp_jz100(), fp_led_xl3806(), fp_net_tie_2_tht()):
+    for f in (fp_lcd_fpc_13p(), fp_sw_skrt(), fp_nose_probe_holders_r100(), fp_jz100(), fp_led_xl3806(), fp_net_tie_2_tht()):
         io.FootprintSave(str(PRETTY), f)
     print("wrote", SYM, "and", sorted(os.listdir(PRETTY)))
 

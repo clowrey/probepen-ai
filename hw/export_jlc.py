@@ -131,10 +131,13 @@ def accessories() -> None:
                     "solder FPC (LCSC/JLC C2890618)", 1,
                     "Glass out, flex flat onto the B.Cu J4 pads: its pin table and pin-1 side match J4; checked "
                     "against the datasheet drawing and the LCSC photos (contacts exposed on the back of the flex)"])
-        w.writerow(["Nose Terminal", "WAGO 2060-453/998-404 3-pole SMD (LCSC C2765056)", 1,
-                    "DNP J5 on F.Cu; hand-soldered by user (JLC places it only with Standard assembly)"])
-        w.writerow(["Probe Leads", "18-24 AWG test leads into the WAGO 2060 nose terminal, or probes soldered to the J5 pads", 1,
-                    ""])
+        w.writerow(["Probe Holders", "R100-2S pogo-probe sleeve, gold-plated brass, 1.67 mm OD x 23.7 mm (P100 probes)", 3,
+                    "DNP J5: soldered along the CH1 / GND / CH2 nose pads, mouth 8.7 mm in front of the board; "
+                    "not stocked by LCSC/JLC"])
+        w.writerow(["Probe Tips", "P100-series test probe, 1.36 mm (pointed, crown or other tip)", 2,
+                    "Plug into the CH1 and CH2 holders"])
+        w.writerow(["Ground Lead", "P100 probe on a flexible lead to a mini hook clip", 1,
+                    "Plugs into the centre (GND) holder"])
         w.writerow(["Logic Pod Cable", "JST-SH 6P SHR-06V-S-B + micro-grabber harness", 1, "Plugs into J3 (HC-SH1.0-6PWT)"])
         w.writerow(["Dual 8-bit ADC", "AD9288BSTZ-80 / MXT2088 LQFP-48", 1, "DNP on F.Cu U2; hand-soldered by user"])
         w.writerow(["Front Worklight LEDs", "XINGLIGHT XL-3806UWC side-view white LED", 2, "DNP on B.Cu nose tip LED1/LED2; hand-soldered by user"])

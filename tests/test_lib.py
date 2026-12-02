@@ -22,7 +22,7 @@ CUSTOM_SYMBOLS = {  # symbol -> footprint (ppa: or standard KiCad)
 CUSTOM_FOOTPRINTS = [
     "LCD_FPC_13P_P0.70mm_Solder",
     "SW_Push_Side_SKRTLAE010",
-    "Nose_WAGO2060_KF381_ProbePads",
+    "Nose_ProbeHolders_R100x3",
     "C_Trimmer_Knowles_JZ100_4.5x3.2mm",
     "LED_Side_XL3806_3.8x1.0mm",
     "NetTie_2_THT_P1.27mm",

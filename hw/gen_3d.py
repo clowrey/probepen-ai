@@ -298,20 +298,26 @@ def jz100():
     return parts
 
 
-def wago_2060_3p():
-    """WAGO 2060-453/998-404: 3 poles 4.0 mm pitch, 4.5 mm tall, wire entry at -x, release buttons on top."""
-    from build123d import Axis
-    body = fbox(-7.62, -5.95, 6.38, 5.95, 0.0, 4.5, (0.86, 0.87, 0.89))
-    for py in (-4.0, 0.0, 4.0):
-        hole = Location((-7.62, -py, 2.1)) * Cylinder(0.9, 8.0).rotate(Axis.Y, 90)
-        body = body - hole
-    body.color = Color(0.86, 0.87, 0.89)
-    body.label = "housing"
-    parts = [body]
-    for py in (-4.0, 0.0, 4.0):
-        parts.append(fbox(0.3, py - 1.0, 5.8, py + 1.0, 4.3, 4.65, ORANGE, "pusher"))
-        parts.append(fbox(-7.2, py - 0.9, -2.0, py + 0.9, 0.0, 0.1, TIN, "contact"))
-        parts.append(fcyl(-7.0, py, 1.3, 2.9, 1.5, (0.15, 0.15, 0.17), "entry"))  # dark hole bottom
+def probe_holders_r100():
+    """Three R100-2S pogo-probe sleeves (gold-plated brass: 1.67 OD, 1.85 x 2.5 collar at the mouth, 23.7 long) lying
+    on the nose pads at 4.0 mm pitch, the rear end at the back of each pad, the mouth out in front of the board."""
+    import sys
+    sys.path.insert(0, str(ROOT))
+    from hardware.pcb_datum import PCB
+    h = PCB["nose_holder"]
+    gold = (0.88, 0.70, 0.30)
+    x_rear = h["rear_dx"]
+    x_mouth = x_rear - h["length"]
+    parts = []
+    for y in (-h["pitch"], 0.0, h["pitch"]):
+        sleeve = Location(((x_mouth + x_rear) / 2, -y, h["od"] / 2)) * Cylinder(h["od"] / 2, h["length"]).rotate(Axis.Y, 90)
+        collar = (Location((x_mouth + h["collar_l"] / 2, -y, h["od"] / 2))
+                  * Cylinder(h["collar_d"] / 2, h["collar_l"]).rotate(Axis.Y, 90))
+        bore = Location((x_mouth, -y, h["od"] / 2)) * Cylinder(0.70, 6.0).rotate(Axis.Y, 90)   # 1.4 mm bore
+        body = (sleeve + collar) - bore
+        body.color = Color(*gold)
+        body.label = "sleeve"
+        parts.append(body)
     return parts
 
 
@@ -353,7 +359,7 @@ def model_for(name: str, pads: list):
         "USB_C_Receptacle_HRO_TYPE-C-31-M-12": lambda: usb_c_hro(pads),
         "LED_Side_XL3806_3.8x1.0mm": lambda: led_xl3806(pads),
         "C_Trimmer_Knowles_JZ100_4.5x3.2mm": jz100,
-        "Nose_WAGO2060_KF381_ProbePads": wago_2060_3p,
+        "Nose_ProbeHolders_R100x3": probe_holders_r100,
         "LCD_FPC_13P_P0.70mm_Solder": lcd_114,
     }
     f = table.get(name)

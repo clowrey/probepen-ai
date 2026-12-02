@@ -20,9 +20,12 @@ PCB = {
     "taper_x": (18.0, 28.0),             # C1 S-curve transition from 14.0 mm nose to 17.6 mm body
     "width": 17.60,                      # 17.60 mm across main body (exact 1.14" LCD glass width)
     "thickness": 1.6,
-    "nose_radius": 2.0,                  # 2.0 mm corner radius clears 11.9 mm WAGO 2060-453 body
+    "nose_radius": 2.0,                  # 2.0 mm nose corner radius
     "tail_radius": 2.0,
-    "nose_term_xy": (8.5, 0.0),          # 3-in-1 nose terminal (WAGO 2060-453 + DNP 3.81 THT + F/B probe pads)
+    "nose_term_xy": (8.5, 0.0),          # J5: three pogo-probe sleeves on 14x2.8 mm F/B nose pads (CH1, AGND, CH2)
+    # R100-2S sleeves for P100 probes: OD, collar at the mouth, length; rear end x relative to nose_term_xy
+    "nose_holder": {"od": 1.67, "collar_d": 1.85, "collar_l": 2.5, "length": 23.7, "rear_dx": 6.5,
+                    "pitch": 4.0},
     "led_top_xy": (2.2, -2.8),           # XL-3806UWC #1 front worklight (B.Cu nose tip, fires -X)
     "led_bot_xy": (2.2, 2.8),            # XL-3806UWC #2 front worklight (B.Cu nose tip, fires -X)
     "afe_cutout_x": (1.0, 26.2),         # Layer-2/3 pour keepout under nose & 1 MOhm HV dividers

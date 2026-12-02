@@ -261,9 +261,9 @@ COMPONENTS: list[Comp] = [
     _tp("TP_GND1", "GND", "mcu"),
 
     # ---- Analog Front End: Dual-Channel Single-Supply 2-Gain (CH1 & CH2) + 1.000 V Ref (afe) -
-    # Nose 3-in-1 connector: WAGO 2060-453 SMD (default) + DNP KF250NH-3.81-3P + 14x2.8 mm F/B pads
-    # DNP: JLC places the WAGO only with Standard assembly; it is hand-soldered (accessories.csv)
-    C("J5", "wago_2060_3p", {"1": "CH1_TIP", "2": "AGND", "3": "CH2_TIP"}, dnp=True, block="afe"),
+    # Nose: three R100-2S pogo-probe sleeves (CH1, ground, CH2) soldered along 14x2.8 mm F/B pads; P100 probes and a
+    # ground lead plug into them. DNP: hand-soldered (accessories.csv), not stocked by LCSC/JLC
+    C("J5", "probe_holders_r100", {"1": "CH1_TIP", "2": "AGND", "3": "CH2_TIP"}, dnp=True, block="afe"),
 
     # Shared mid-scale reference. REF_SET = 3.000 * 1k / (2k + 33R + 33R + 1k) = 0.9785 V, filtered by C36.
     # U7A buffers it: REF_MID_DRV takes the milliamp loads (U3's gain resistors through U8 / U11), and 22R
