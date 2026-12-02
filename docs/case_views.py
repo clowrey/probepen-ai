@@ -273,7 +273,7 @@ def case_views(img_dir: Path) -> None:
         sim_assets(lambda png: render(closed(png), (0, 0, -1), up=(0, -1, 0), parallel=True, size=(3000, 600)),
                    feat, Path(tmp))
 
-        # assembled: from above (WAGO, buttons, USB) and from below (LCD through its window)
+        # assembled: from above (probe holders, buttons, USB) and from below (LCD through its window)
         a1 = label(render(closed(), (-0.45, -0.80, 0.60), zoom=1.25), "Closed case, from above")
         a2 = label(render(closed(), (-0.40, 0.75, -0.65), up=(0, 0, -1), zoom=1.25), "From below: the LCD window")
         stack([a1, a2], gap=10).convert("RGB").save(img_dir / "case_assembled.png", optimize=True)

@@ -55,7 +55,7 @@ def main() -> None:
     parts.append(f'<text x="{BARRIER - 8}" y="{H - 16}" text-anchor="end" font-size="11.5" fill="#a3261b">NT1 THT AGND–GND net tie at the ADC</text>')
 
     # Probe front end, one chain per channel (both drawn as one)
-    box(16, 48, 108, 66, ["J5 WAGO 2060", "CH1 · AGND · CH2", "push-in nose"], AFE_BOX)
+    box(16, 48, 108, 66, ["J5 3x R100 sleeve", "CH1 · AGND · CH2", "P100 pogo tips"], AFE_BOX)
     box(144, 48, 114, 66, ["940k / 1M divider", "BAV199 clamp", "CT1/CT2 comp."], AFE_BOX)
     box(276, 48, 106, 66, ["U3 RS8752", "follower ×2", "rest = REF_MID"], AFE_BOX)
     arrow([(124, 81), (144, 81)])
