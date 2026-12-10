@@ -450,12 +450,16 @@ def write_dru():
   (constraint clearance (min 0.092mm))
   (constraint track_width (min 0.092mm))
   (constraint via_diameter (min 0.45mm))
-  (constraint via_drill (min 0.25mm))
   # JLC: no via surcharge for a 0.2 or 0.25 mm hole once the pad is 0.45 mm or more: 0.10 mm ring
   (constraint annular_width (min 0.1mm))
   (constraint hole_clearance (min 0.25mm))
   (constraint edge_clearance (min 0.30mm))
   (constraint silk_clearance (min 0.15mm))
+)
+(rule "JLC via drill"
+  # KiCad has no `via_drill` constraint (an unknown name makes KiCad ignore this whole file): hole_size on vias
+  (condition "A.Type == 'Via'")
+  (constraint hole_size (min 0.25mm))
 )
 (rule "MCU core"
   # Inside the RP2354B pad ring: the +1V1 pour on top (CellKeeper layout), the exposed pad and its ground vias,
