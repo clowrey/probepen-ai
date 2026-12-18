@@ -1082,7 +1082,7 @@ static void fmt_timebase(uint32_t ns, char *out, size_t len) {
 
 static float volts_per_div(const app_t *app, int ch) {
     float gain = (app->range[ch] == AFE_RANGE_10X) ? app->cal[ch & 1].gain_10x : app->cal[ch & 1].gain_1x;
-    return gain * 1.024f / 10.0f;   /* 1.024 V ADC span over 10 divisions: 1.0 V/div or 5.5 V/div */
+    return gain * 1.024f / 10.0f;   /* 1.024 V ADC span over 10 divisions: 1.06 V/div or 5.8 V/div */
 }
 
 static const char *mode_name(app_mode_t m) {
@@ -1237,7 +1237,7 @@ static void render_meter(const app_t *app, uint16_t *fb, const palette_t *p) {
         int y = HDR_H + 2 + c * row;
         snprintf(v, sizeof v, "CH%d", c + 1);
         lcd_fb_draw_text_scaled(fb, 2, y, v, 1, p->ch[c]);
-        lcd_fb_draw_text_scaled(fb, 2, y + LCD_GLYPH_H + 1, app->range[c] == AFE_RANGE_10X ? "+-29V" : "+-5.5V", 1, p->dim);
+        lcd_fb_draw_text_scaled(fb, 2, y + LCD_GLYPH_H + 1, app->range[c] == AFE_RANGE_10X ? "+-29V" : "+-5.3V", 1, p->dim);
         if (volts) {
             if (isfinite(m->dc)) {
                 snprintf(v, sizeof v, fabsf(m->dc) < 9.995f ? "%+.3fV" : "%+.2fV", (double)m->dc);
@@ -1382,7 +1382,7 @@ static void render_stream(const app_t *app, uint16_t *fb, const palette_t *p) {
         if (!(s->chmask & (1u << c))) {
             continue;
         }
-        snprintf(buf, sizeof buf, "CH%d %s", c + 1, app->range[c] == AFE_RANGE_10X ? "+-29V" : "+-5.5V");
+        snprintf(buf, sizeof buf, "CH%d %s", c + 1, app->range[c] == AFE_RANGE_10X ? "+-29V" : "+-5.3V");
         lcd_fb_draw_text_scaled(fb, 2 + c * ((int)LCD_WIDTH / 2), FOOT_Y, buf, 1, p->ch[c]);
     }
     lcd_fb_draw_text_scaled(fb, 2, FOOT_Y + LCD_GLYPH_H + 1, "any button: stop", 1, p->dim);

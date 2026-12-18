@@ -582,10 +582,6 @@
         "pattern": "/CH1_GAIN_LO"
       },
       {
-        "netclass": "LV",
-        "pattern": "/CH1_GSW"
-      },
-      {
         "netclass": "ANALOG",
         "pattern": "/CH1_HV_MID"
       },
@@ -619,7 +615,7 @@
       },
       {
         "netclass": "LV",
-        "pattern": "/CH1_RNG_X3"
+        "pattern": "/CH1_RNG_X1"
       },
       {
         "netclass": "ANALOG",
@@ -648,10 +644,6 @@
       {
         "netclass": "LV",
         "pattern": "/CH2_GAIN_LO"
-      },
-      {
-        "netclass": "LV",
-        "pattern": "/CH2_GSW"
       },
       {
         "netclass": "ANALOG",
@@ -687,7 +679,7 @@
       },
       {
         "netclass": "LV",
-        "pattern": "/CH2_RNG_X3"
+        "pattern": "/CH2_RNG_X1"
       },
       {
         "netclass": "ANALOG",

@@ -454,19 +454,14 @@ def write_dru():
   (constraint annular_width (min 0.1mm))
   (constraint hole_clearance (min 0.25mm))
   (constraint edge_clearance (min 0.30mm))
-  (constraint silk_clearance (min 0.15mm))
+  # No silk_clearance here: the board setup's 0.0 mm applies (what was in force until 2026-12-10, while KiCad ignored
+  # this file). At 0.15 mm the library 0402 outlines (0.10 mm from their pads) and ~200 reference labels fail;
+  # JLC clips silk off pads. Tidying the silkscreen is a separate job.
 )
 (rule "JLC via drill"
   # KiCad has no `via_drill` constraint (an unknown name makes KiCad ignore this whole file): hole_size on vias
   (condition "A.Type == 'Via'")
   (constraint hole_size (min 0.25mm))
-)
-(rule "MCU core"
-  # Inside the RP2354B pad ring: the +1V1 pour on top (CellKeeper layout), the exposed pad and its ground vias,
-  # ground on In1.Cu and the +3V3_DIG pour on In2.Cu under the IC that feeds the IOVDD pins. Only supply and
-  # ground tracks there, on any layer; other nets may pass by via.
-  (constraint disallow track)
-  (condition "A.intersectsArea('mcu_core_b') && A.NetName != '/+3V3_DIG' && A.NetName != '/+1V1_CORE' && A.NetName != '/GND'")
 )
 (rule "POWER netclass"
   (condition "A.NetClass == 'POWER'")
@@ -780,7 +775,9 @@ def build() -> pcbnew.BOARD:
         rule_area=True, name="AFE high-Z keepout",
     )
     afe_ko.SetDoNotAllowTracks(True)                 # no inner-layer jumpers under the probe pads and dividers
-    # named area for the "MCU core: bottom layer" rule (hw/probepen_ai.kicad_dru); it bans nothing by itself
+    # named area inside the RP2354B pad ring. KiCad bans nothing there: signal tracks may pass under the chip
+    # (the exposed pad is F.Cu copper, so ordinary clearance keeps them off it). The routers (hw/tools/rroute,
+    # hw/tools/tidy_routes.py) still use it to prefer keeping the core pours whole.
     ux, uy = DATUM["rp2354b_xy"]
     core = zone(board, None, [pcbnew.F_Cu, pcbnew.In1_Cu, pcbnew.In2_Cu, pcbnew.B_Cu],
                 [(ux - 4.4, uy - 4.4), (ux + 4.4, uy - 4.4), (ux + 4.4, uy + 4.4), (ux - 4.4, uy + 4.4)],

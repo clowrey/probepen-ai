@@ -198,11 +198,11 @@ static void hal_init(void) {
     gpio_out(PIN_CH1_GAIN_LO, 1);      /* high = +-29 V range, the safe default */
     gpio_out(PIN_CH2_GAIN_LO, 1);
     /* Divider leg A on (/31.5) and U3 at x1: the two ranges the firmware drives today. The /3 tap and U3's
-     * x3.25 step (six more ranges) are wired but not used yet. */
+     * x3.32 step (six more ranges) are wired but not used yet. */
     gpio_out(PIN_CH1_RNG_DIV, 1);
     gpio_out(PIN_CH2_RNG_DIV, 1);
-    gpio_out(PIN_CH1_RNG_X3, 0);
-    gpio_out(PIN_CH2_RNG_X3, 0);
+    gpio_out(PIN_CH1_RNG_X1, 1);      /* high = U3 at x1 (its switch shorts R28) */
+    gpio_out(PIN_CH2_RNG_X1, 1);
     ofs_pwm_init(PIN_CH1_OFS_PWM);
     ofs_pwm_init(PIN_CH2_OFS_PWM);
     gpio_out(PIN_LCD_BLK_GATE_N, 1);   /* backlight off until the panel is initialised */

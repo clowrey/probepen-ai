@@ -61,11 +61,11 @@ GPIO = {
     "POD_CH3": 3,
     "BTN_ASK_AI_N": 41,    # north pin 2: a plain input, so it leaves the ADC pins to the sense lines
     "LCD_BLK_GATE_N": 6,
-    "CH2_RNG_X3": 13,      # range switches U8 / U11 and the offset PWMs (GPIO6/7: PWM slice 3 A/B)
+    "CH2_RNG_X1": 13,      # range switches U8 / U11 and the offset PWMs (GPIO5: PWM slice 2 B, GPIO11: slice 5 B)
     "CH1_OFS_PWM": 5,
     "CH2_OFS_PWM": 11,
     "CH1_RNG_DIV": 7,
-    "CH1_RNG_X3": 15,
+    "CH1_RNG_X1": 15,
     "CH2_RNG_DIV": 12,
     "CH1_GAIN_LO": 10,    # north side, beside CH2_GAIN_LO: both go to the gain switch U6
     "CH2_GAIN_LO": 14,
@@ -266,7 +266,7 @@ COMPONENTS: list[Comp] = [
     C("J5", "probe_holders_r100", {"1": "CH1_TIP", "2": "AGND", "3": "CH2_TIP"}, dnp=True, block="afe"),
 
     # Shared mid-scale reference. REF_SET = 3.000 * 1k / (2k + 33R + 33R + 1k) = 0.9785 V, filtered by C36.
-    # U7A buffers it: REF_MID_DRV takes the milliamp loads (U3's gain resistors through U8 / U11), and 22R
+    # U7A buffers it: REF_MID_DRV takes the milliamp loads (CH2's U3 gain resistor R29B), and 22R
     # into the decoupled REF_MID node feeds everything that only needs microamps (the divider legs, the ADC
     # ~AINx pins). The divider legs return to REF_MID, so 0 V at the tip rests at mid-scale by construction,
     # and a DC input on one channel no longer moves the other channel's reference.
@@ -277,7 +277,7 @@ COMPONENTS: list[Comp] = [
     C("C36", "c_1u_0402", {"1": "REF_SET", "2": "AGND"}, block="afe"),
     C("U7", "rs8752", {
         "1": "REF_MID_DRV", "2": "REF_MID_DRV", "3": "REF_SET", "4": "AGND",
-        "5": "REF_MID", "6": "REFBUF_B", "7": "REFBUF_B", "8": "+3V3_ANA",   # B half: spare, tied as a follower
+        "5": "REF_MID", "6": "REFBUF_B", "7": "REFBUF_B", "8": "+3V3_ANA",   # B half: CH1's own gain-resistor return
     }, block="afe"),
     C("C38", "c_100n_0402", {"1": "+3V3_ANA", "2": "AGND"}, block="afe"),
     C("R33", "r_22r_0402", {"1": "REF_MID_DRV", "2": "REF_MID"}, block="afe"),   # isolates U7A from the 200 nF
@@ -286,7 +286,7 @@ COMPONENTS: list[Comp] = [
 
     # CH1: 940k top (2 x 470k, compensated by 2 x 12 pF in series = 6 pF) over two bottom legs to REF_MID:
     #   leg C, always on:            470k || 2.2 pF                -> /3.00
-    #   leg A, switched in by U8:    33k  || 2 x 100 pF (+ DNP pad) -> /31.5 with leg C
+    #   leg A, switched in by U8:    33k  || 100 + 68 pF (+ DNP pad) -> /31.5 with leg C
     C("R1", "r_470k_0805", {"1": "CH1_TIP", "2": "CH1_HV_MID"}, block="afe"),
     C("R2", "r_470k_0805", {"1": "CH1_HV_MID", "2": "CH1_VDIV"}, block="afe"),
     C("C32", "c_12p_0402", {"1": "CH1_TIP", "2": "CH1_HV_MID"}, block="afe"),
@@ -298,12 +298,17 @@ COMPONENTS: list[Comp] = [
       dnp=True, block="afe"),
     C("R27", "r_33k_0402", {"1": "CH1_VDIV", "2": "CH1_LEGA"}, block="afe"),
     C("C45", "c_100p_0402", {"1": "CH1_VDIV", "2": "CH1_LEGA"}, block="afe"),
-    C("C48", "c_100p_0402", {"1": "CH1_VDIV", "2": "CH1_LEGA"}, block="afe"),
+    # Leg A needs 6 pF x 940k / 30.8k = 183 pF in all; 100 + 68 pF plus ~8 pF of node strays (C43, BAV199, U3 input,
+    # pads) is ~176 pF, 4 % under, so the DNP pad trims it up on the bench (2 x 100 pF over-compensated by 12 %).
+    C("C48", "c_68p_0402", {"1": "CH1_VDIV", "2": "CH1_LEGA"}, block="afe"),
     C("C50", "c_22p_0402", {"1": "CH1_VDIV", "2": "CH1_LEGA"}, dnp=True, block="afe"),  # bench tuning pad
     C("D4", "bav199", {"1": "AGND", "2": "+3V3_ANA", "3": "CH1_VDIV"}, block="afe"),
-    # U3 gain: follower with Rf in the loop; U8 grounds Rg's far end on REF_MID_DRV for 1 + 510/(220 + Ron) = 3.25
+    # U3 gain: Rf R28 over Rg R29 (to REFBUF_B, U7B) = 1 + 510/220 = x3.32 with U8's switch 2 open. With it closed
+    # (CH1_RNG_X1 high) the switch shorts R28: Rf = Ron (6..15R) || 510R, x1.04, and U3 runs as a follower with a
+    # few ohms of feedback, as RS8752 is characterised at G = +1 (RF = 24R). A 510R follower feedback resistor with the
+    # ~5 pF on -IN peaked by 4 to 15 dB at 40-90 MHz.
     C("R28", "r_510r_0402", {"1": "CH1_VBUF", "2": "CH1_FB"}, block="afe"),
-    C("R29", "r_220r_0402", {"1": "CH1_FB", "2": "CH1_GSW"}, block="afe"),
+    C("R29", "r_220r_0402", {"1": "CH1_FB", "2": "REFBUF_B"}, block="afe"),
     # offset: CH1_OFS_PWM (12-bit PWM at 36.6 kHz) -> 10k / 100n -> 1k -> pivot (20k to AGND, 100n): U4's
     # non-inverting pivot runs 0..2.1 V (REF_MID at ~46 % duty), so a DC level can be centred on any range
     C("R30", "r_10k_0402", {"1": "CH1_OFS_PWM", "2": "CH1_OFS1"}, block="afe"),
@@ -311,16 +316,16 @@ COMPONENTS: list[Comp] = [
     C("R31", "r_1k_0402", {"1": "CH1_OFS1", "2": "CH1_PIVOT"}, block="afe"),
     C("R32", "r_20k_0402", {"1": "CH1_PIVOT", "2": "AGND"}, block="afe"),
     C("C53", "c_100n_0402", {"1": "CH1_PIVOT", "2": "AGND"}, block="afe"),
-    # U8: range switches (74LVC2G66): switch 1 puts leg A on REF_MID, switch 2 Rg on REF_MID_DRV
+    # U8: range switches (74LVC2G66): switch 1 puts leg A on REF_MID, switch 2 shorts R28 (U3 at x1)
     C("U8", "lvc2g66", {
-        "1": "CH1_LEGA", "2": "REF_MID", "3": "CH1_RNG_X3", "4": "AGND",
-        "5": "REF_MID_DRV", "6": "CH1_GSW", "7": "CH1_RNG_DIV", "8": "+3V3_ANA",
+        "1": "CH1_LEGA", "2": "REF_MID", "3": "CH1_RNG_X1", "4": "AGND",
+        "5": "CH1_VBUF", "6": "CH1_FB", "7": "CH1_RNG_DIV", "8": "+3V3_ANA",
     }, block="afe"),
     C("C54", "c_100n_0402", {"1": "+3V3_ANA", "2": "AGND"}, block="afe"),
 
     # CH2: 940k top (2 x 470k, compensated by 2 x 12 pF in series = 6 pF) over two bottom legs to REF_MID:
     #   leg C, always on:            470k || 2.2 pF                -> /3.00
-    #   leg A, switched in by U11:    33k  || 2 x 100 pF (+ DNP pad) -> /31.5 with leg C
+    #   leg A, switched in by U11:    33k  || 100 + 68 pF (+ DNP pad) -> /31.5 with leg C
     C("R1B", "r_470k_0805", {"1": "CH2_TIP", "2": "CH2_HV_MID"}, block="afe"),
     C("R2B", "r_470k_0805", {"1": "CH2_HV_MID", "2": "CH2_VDIV"}, block="afe"),
     C("C32B", "c_12p_0402", {"1": "CH2_TIP", "2": "CH2_HV_MID"}, block="afe"),
@@ -332,12 +337,17 @@ COMPONENTS: list[Comp] = [
       dnp=True, block="afe"),
     C("R27B", "r_33k_0402", {"1": "CH2_VDIV", "2": "CH2_LEGA"}, block="afe"),
     C("C45B", "c_100p_0402", {"1": "CH2_VDIV", "2": "CH2_LEGA"}, block="afe"),
-    C("C48B", "c_100p_0402", {"1": "CH2_VDIV", "2": "CH2_LEGA"}, block="afe"),
+    # Leg A needs 6 pF x 940k / 30.8k = 183 pF in all; 100 + 68 pF plus ~8 pF of node strays (C43, BAV199, U3 input,
+    # pads) is ~176 pF, 4 % under, so the DNP pad trims it up on the bench (2 x 100 pF over-compensated by 12 %).
+    C("C48B", "c_68p_0402", {"1": "CH2_VDIV", "2": "CH2_LEGA"}, block="afe"),
     C("C50B", "c_22p_0402", {"1": "CH2_VDIV", "2": "CH2_LEGA"}, dnp=True, block="afe"),  # bench tuning pad
     C("D4B", "bav199", {"1": "AGND", "2": "+3V3_ANA", "3": "CH2_VDIV"}, block="afe"),
-    # U3 gain: follower with Rf in the loop; U11 grounds Rg's far end on REF_MID_DRV for 1 + 510/(220 + Ron) = 3.25
+    # U3 gain: Rf R28B over Rg R29B (to REF_MID_DRV, U7A) = 1 + 510/220 = x3.32 with U11's switch 2 open. With it closed
+    # (CH2_RNG_X1 high) the switch shorts R28B: Rf = Ron (6..15R) || 510R, x1.04, and U3 runs as a follower with a
+    # few ohms of feedback, as RS8752 is characterised at G = +1 (RF = 24R). A 510R follower feedback resistor with the
+    # ~5 pF on -IN peaked by 4 to 15 dB at 40-90 MHz.
     C("R28B", "r_510r_0402", {"1": "CH2_VBUF", "2": "CH2_FB"}, block="afe"),
-    C("R29B", "r_220r_0402", {"1": "CH2_FB", "2": "CH2_GSW"}, block="afe"),
+    C("R29B", "r_220r_0402", {"1": "CH2_FB", "2": "REF_MID_DRV"}, block="afe"),
     # offset: CH2_OFS_PWM (12-bit PWM at 36.6 kHz) -> 10k / 100n -> 1k -> pivot (20k to AGND, 100n): U4's
     # non-inverting pivot runs 0..2.1 V (REF_MID at ~46 % duty), so a DC level can be centred on any range
     C("R30B", "r_10k_0402", {"1": "CH2_OFS_PWM", "2": "CH2_OFS1"}, block="afe"),
@@ -345,14 +355,14 @@ COMPONENTS: list[Comp] = [
     C("R31B", "r_1k_0402", {"1": "CH2_OFS1", "2": "CH2_PIVOT"}, block="afe"),
     C("R32B", "r_20k_0402", {"1": "CH2_PIVOT", "2": "AGND"}, block="afe"),
     C("C53B", "c_100n_0402", {"1": "CH2_PIVOT", "2": "AGND"}, block="afe"),
-    # U11: range switches (74LVC2G66): switch 1 puts leg A on REF_MID, switch 2 Rg on REF_MID_DRV
+    # U11: range switches (74LVC2G66): switch 1 puts leg A on REF_MID, switch 2 shorts R28B (U3 at x1)
     C("U11", "lvc2g66", {
-        "1": "CH2_LEGA", "2": "REF_MID", "3": "CH2_RNG_X3", "4": "AGND",
-        "5": "REF_MID_DRV", "6": "CH2_GSW", "7": "CH2_RNG_DIV", "8": "+3V3_ANA",
+        "1": "CH2_LEGA", "2": "REF_MID", "3": "CH2_RNG_X1", "4": "AGND",
+        "5": "CH2_VBUF", "6": "CH2_FB", "7": "CH2_RNG_DIV", "8": "+3V3_ANA",
     }, block="afe"),
     C("C54B", "c_100n_0402", {"1": "+3V3_ANA", "2": "AGND"}, block="afe"),
 
-    # U3: Shared Dual RS8752XM 250 MHz input buffer, x1 or x3.25 (A=CH1, B=CH2)
+    # U3: Shared Dual RS8752XM 250 MHz input buffer, x1.04 or x3.32 (A=CH1, B=CH2)
     C("U3", "rs8752", {
         "1": "CH1_VBUF", "2": "CH1_FB", "3": "CH1_VDIV", "4": "AGND",
         "5": "CH2_VDIV", "6": "CH2_FB", "7": "CH2_VBUF", "8": "+3V3_ANA",
@@ -363,8 +373,8 @@ COMPONENTS: list[Comp] = [
     # High gain (switch off): Rf = 1.5k / Rg = 510R = 2.941x          -> +/-5.0 V at the tip
     # Low gain  (switch on):  Rf = 1.5k || (330R + 6R) = 274R, 0.538x -> +/-27 V at the tip
     # Its non-inverting input is the channel's offset pivot (CHx_PIVOT), REF_MID when the offset is zero.
-    # Eight ranges: divider /3.00 or /31.5, U3 x1 or x3.25, U4 x2.94 or x0.538 (see RANGES in
-    # firmware/include/probepen_ranges.h).
+    # Eight ranges: divider /3.00 or /31.5, U3 x1.04 or x3.32, U4 x2.94 or x0.538 (the firmware uses /31.5, x1.04
+    # and both U4 gains so far: firmware/src/afe_cal.c).
     C("U4", "rs8752", {
         "1": "CH1_OUT", "2": "CH1_INV", "3": "CH1_PIVOT", "4": "AGND",
         "5": "CH2_PIVOT", "6": "CH2_INV", "7": "CH2_OUT", "8": "+3V3_ANA",
@@ -373,7 +383,7 @@ COMPONENTS: list[Comp] = [
 
     C("R4A", "r_510r_0402", {"1": "CH1_VBUF", "2": "CH1_INV"}, block="afe"),
     C("R5A", "r_1k5_0402", {"1": "CH1_INV", "2": "CH1_OUT"}, block="afe"),
-    C("C40A", "c_2p2_0402", {"1": "CH1_INV", "2": "CH1_OUT"}, dnp=True, block="afe"),  # fit if U4 peaks
+    C("C40A", "c_1p_0402", {"1": "CH1_INV", "2": "CH1_OUT"}, block="afe"),   # 1 pF: removes U4's +1 dB at 30 MHz
     C("R6A", "r_330r_0402", {"1": "CH1_INV", "2": "CH1_SW_LO"}, block="afe"),
     C("R24", "r_10k_0402", {"1": "CH1_OUT", "2": "CH1_DC_SENSE"}, block="afe"),
     C("C41", "c_10n_0402", {"1": "CH1_DC_SENSE", "2": "AGND"}, block="afe"),  # beside R24, on the analog ground island
@@ -381,7 +391,7 @@ COMPONENTS: list[Comp] = [
 
     C("R4B", "r_510r_0402", {"1": "CH2_VBUF", "2": "CH2_INV"}, block="afe"),
     C("R5B", "r_1k5_0402", {"1": "CH2_INV", "2": "CH2_OUT"}, block="afe"),
-    C("C40B", "c_2p2_0402", {"1": "CH2_INV", "2": "CH2_OUT"}, dnp=True, block="afe"),
+    C("C40B", "c_1p_0402", {"1": "CH2_INV", "2": "CH2_OUT"}, block="afe"),   # 1 pF: removes U4's +1 dB at 30 MHz
     C("R6B", "r_330r_0402", {"1": "CH2_INV", "2": "CH2_SW_LO"}, block="afe"),
     C("R24B", "r_10k_0402", {"1": "CH2_OUT", "2": "CH2_DC_SENSE"}, block="afe"),
     C("C41B", "c_10n_0402", {"1": "CH2_DC_SENSE", "2": "GND"}, block="afe"),   # beside R24B

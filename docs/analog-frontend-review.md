@@ -261,6 +261,52 @@ The same tests run on the Hantek (scripts drive the SDG2042X over LAN):
 5. Compensation: 1 kHz square per tap; overshoot <2 %.
 6. Interleave mismatch: even/odd offset and fs/2 spur before and after calibration.
 
+
+## 7. Review 2026-12-18: stability, compensation, crosstalk
+
+A second pass over the front end as built in `hw/design.py` (the switched divider leg, the ×1/×3 input
+buffer, the PWM offset and the buffered REF_MID that came out of section 5). Numbers come from
+`docs/afe_model.py`: a nodal model of one channel with the RS8752 fitted to its datasheet (Runic RS875X,
+table 7.4: 250 / 130 / 33 / 15 MHz at G = +1 / 2 / 5 / 10, so about 160 MHz effective gain-bandwidth,
+62° phase margin) and estimated strays, run with a low, a nominal and a high stray set. Nothing here is
+measured; the 74LVC2G66 and BAV199 capacitances are the section 5.3 figures (3.5 pF off, 6 pF on), as the
+Nexperia datasheets could not be fetched this time.
+
+### Found and fixed
+
+| # | Problem | Evidence | Change |
+|---|---|---|---|
+| 1 | **U3 rang on every ×1 range**, including the two the firmware uses (±5.5 V, ±29 V): +4 to +15 dB at 40–90 MHz | As a follower U3 had R28 (510 Ω) in its feedback with about 5 pF on −IN (its own input, and R29 hanging on the open switch): a 60–70 MHz pole inside the loop. The datasheet characterises G = +1 with RF = 24 Ω. Modelled peaking: ±5.5 V +4.6 dB, ±29 V +14.4 dB; no stray set brings it under +3 dB | U8/U11 switch 2 now sits **across R28** (closed = ×1, Rf ≈ Ron ∥ 510 Ω ≈ 8 Ω); R29 (220 Ω) stays connected to the reference, so ×3.32 is the switch open. ×1 becomes ×1.036. Peaking now 0–2.4 dB, the 2.4 dB above 75 MHz on ±29 V |
+| 2 | **÷31.5 divider over-compensated by 12 %** (the ±5.5 V and ±29 V ranges): a step comes up 12 % short and creeps the rest of the way over ~6 µs | Leg A needs 6 pF × 940 k / 30.8 k = 183 pF; it had 2 × 100 pF + ~7.5 pF node strays = 207 pF. The trimmer and the DNP pad can only add capacitance, so it could not be tuned out. The test allowed ±25 % | C48/C48B 100 pF → **68 pF** (C190580): 176 pF, 4 % under, so the DNP pad C50 trims it up. The test now requires −8 % … +1 % |
+| 3 | U4 peaked +1 dB at 30 MHz on the high-gain ranges, just under the 37.5 MHz Nyquist frequency at 75 MS/s | Rf ∥ Rg = 380 Ω with ~2 pF on the summing node | C40A/C40B fitted, **1 pF** (C1550, JLC preferred) instead of DNP 2.2 pF: flat, 42–45 MHz −3 dB |
+| 4 | Fix 1 would have pushed both channels' signal current into one buffer output: up to 11 LSB of CH1 → CH2 crosstalk at 10 MHz, 23 LSB at 30 MHz (CH1 at full scale on ±29 V, CH2 on 40 mV/div) | U7A's closed-loop output impedance rises with frequency (about 1.6 Ω at 10 MHz) | The spare half **U7B (follower of REF_MID) now returns CH1's R29**; U7A (REF_MID_DRV) returns CH2's R29B. Modelled crosstalk 0.06 LSB. The old circuit had about 3 LSB at 10 MHz when both channels sat on ×3.25 |
+
+Layout: R29/R29B, U8/U11 pins 5 and 6 and the two returns were re-routed (`hw/routes.py`); DRC is clean with
+schematic parity. CH1's feedback node gained about 8 mm and two vias to reach U8 (about 1 pF; the model
+includes it). The control nets are renamed `CHx_RNG_X1` (high = ×1, the switch closed) and the firmware
+drives them high at start.
+
+Also changed: the "MCU core" board rule (only supply and ground tracks inside the RP2354B pad ring) is gone;
+signal tracks may pass under the chip. KiCad 10 had ignored the whole rule file until 2026-12-10 (an unknown
+`via_drill` constraint), so this rule and the 0.15 mm silk clearance were never in force; the silk clearance
+is back to the board setup's 0.0 mm until the silkscreen is tidied.
+
+### Not changed: check on the first board
+
+- **÷3 tap compensation** depends on strays the model cannot pin down: −11 % (over) to +26 % (under) across
+  the stray sets. Tune it before the ÷31.5 leg: fit `CT1`/`CT2` (2–10 pF) if a 1 kHz square wave
+  overshoots on ÷3; if it rounds (over-compensated), remove C43 (2.2 pF). Then switch leg A in and fit C50
+  (start at 6.8 pF) until the ÷31.5 step is square.
+- **Offset**: the RS8752 is ±7.5 mV maximum. On the 40 mV/div range that is up to about ±25 codes at the ADC
+  (U3's offset × 3.32 × 2.94 plus U4's × 3.94): calibration hides it but the screen loses up to a fifth of
+  its range on one side. Null it with the PWM pivot per range rather than only subtracting it digitally.
+- **Leakage into the ÷3 tap**: the open leg-A switch can leak up to 0.1 µA (datasheet maximum at 25 °C,
+  typically pA) into a 313 kΩ node: worst case 31 mV at the node, a large offset on 40 mV/div. Measure the
+  offset warm and cold with the tip grounded (section 5.3 has the fallback).
+- **PWM pivot** is a fraction of +3V3_DIG, so a 2 % LDO shift moves zero by about 19 codes on high gain until
+  CAL is re-run; watch for drift with load and temperature.
+- The ×3.32 ranges and the ÷3 tap (six of the eight ranges) are wired but not used by the firmware yet.
+
 ## Sources
 
 - Kerry Wong teardowns: [Hantek 2D72](http://www.kerrywong.com/2021/06/26/teardown-of-an-hantek-2d72-3-in-1-handheld-oscilloscope-dmm-awg/), [OWON HDS272S](http://www.kerrywong.com/2021/09/18/teardown-of-an-owon-hds272s-3-in-1-handheld-oscilloscope-dmm-awg-compared-with-hantek-2d72/), [ToolTop ET829](http://www.kerrywong.com/2023/01/15/teardown-of-a-tooltop-et829-handheld-oscilloscope-dmm-awg/), [Miniware DS213](http://www.kerrywong.com/2023/10/27/miniware-ds213-mini-oscilloscope-teardown/)

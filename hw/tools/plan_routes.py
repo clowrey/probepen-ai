@@ -78,7 +78,7 @@ ANALOG = {
     "CH2_TIP", "CH2_HV_MID", "CH2_VDIV", "CH2_VBUF", "CH2_INV", "CH2_OUT", "CH2_SW_LO",
     "ADCA_INP", "ADCB_INP", "REF_MID", "REF_T1", "REF_T2", "ADC_VREF", "+3V0_REF",
     "+5V_ANA_IN", "LED1_A", "LED2_A",
-    "CH1_FB", "CH2_FB", "CH1_GSW", "CH2_GSW", "CH1_LEGA", "CH2_LEGA", "REF_SET", "REF_MID_DRV", "REFBUF_B", "CH1_PIVOT", "CH2_PIVOT", "CH1_OFS1", "CH2_OFS1",
+    "CH1_FB", "CH2_FB", "CH1_LEGA", "CH2_LEGA", "REF_SET", "REF_MID_DRV", "REFBUF_B", "CH1_PIVOT", "CH2_PIVOT", "CH1_OFS1", "CH2_OFS1",
 }
 NOSE_NETS = {"CH1_TIP", "CH1_HV_MID", "CH1_VDIV", "CH2_TIP", "CH2_HV_MID", "CH2_VDIV", "REF_MID", "CH1_LEGA", "CH2_LEGA",
              "LED1_A", "LED2_A", "+3V0_REF", "AGND", "+3V3_ANA"}
@@ -110,7 +110,7 @@ PLAN: list[tuple] = [
     (["CH1_VDIV", "CH2_VDIV"], dict(w=0.15, clr=0.20, layers="FB", via=6.0)),
     # switched divider leg A and U3's x3.25 feedback: the summing node first, kept short
     (["CH1_FB", "CH2_FB"], dict(w=0.15, clr=0.14, layers="F")),
-    (["CH1_LEGA", "CH2_LEGA", "CH1_GSW", "CH2_GSW"], dict(w=0.15, clr=0.14, layers="FB", via=4.0)),
+    (["CH1_LEGA", "CH2_LEGA"], dict(w=0.15, clr=0.14, layers="FB", via=4.0)),
     # Gain stage: summing nodes first, then their neighbours
     (["CH1_INV", "CH2_INV"], dict(w=0.15, clr=0.14, layers="F")),
     (["CH1_SW_LO", "CH2_SW_LO"], dict(w=0.15, clr=0.14, layers="F")),

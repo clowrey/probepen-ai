@@ -99,11 +99,11 @@ for _net, _pin_y, _via, _j4_y in (
 # and the offset filters.
 _N_PAD_IN = -4.8965 + 0.39        # inner end of the north pads
 for _net, _dx, _via in (
-        ("CH2_RNG_X3", 3.8, (3.80, -3.95)),        # pin 1, GPIO4
+        ("CH2_RNG_X1", 3.8, (3.80, -3.95)),        # pin 1, GPIO4
         ("CH1_OFS_PWM", 3.0, (3.05, -3.95)),       # pin 3, GPIO6
         ("CH2_OFS_PWM", 2.6, (2.60, -3.35)),       # pin 4, GPIO7
         ("CH1_RNG_DIV", 1.8, (1.80, -3.95)),       # pin 6, GPIO8
-        ("CH1_RNG_X3", 0.6, (0.75, -3.95)),        # pin 9, GPIO11
+        ("CH1_RNG_X1", 0.6, (0.75, -3.95)),        # pin 9, GPIO11
         ("CH2_RNG_DIV", -0.2, (-0.35, -3.95))):    # pin 11, GPIO12
     _px = _U1[0] + _dx
     _vx, _vy = _U1[0] + _via[0], _via[1]

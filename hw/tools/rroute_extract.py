@@ -32,7 +32,7 @@ LAYERS = {
 }
 
 EXTRA_ANALOG_NETS = {
-    "CH1_FB", "CH2_FB", "CH1_GSW", "CH2_GSW", "CH1_LEGA", "CH2_LEGA",
+    "CH1_FB", "CH2_FB", "CH1_LEGA", "CH2_LEGA",
     "REF_SET", "REF_MID_DRV", "REFBUF_B", "CH1_PIVOT", "CH2_PIVOT",
     "CH1_OFS1", "CH2_OFS1",
 }

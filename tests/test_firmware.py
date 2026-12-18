@@ -175,15 +175,16 @@ def test_afe_scale_matches_front_end_resistors(core_lib):
     """Full scale from the divider and gain-stage resistor values in hw/design.py (as in test_design)."""
     r_leg = 470.0 * 33.0 / 503.0            # leg C (470k) || leg A (33k, switched in): the /31.5 tap
     div = r_leg / (940.0 + r_leg)
-    g_hi = 1500.0 / 510.0
-    g_lo = (1500.0 * 336.0 / 1836.0) / 510.0
+    g3 = 1.0 + (510.0 * 8.0 / 518.0) / 220.0  # U3 at x1: its switch (~8R) shorts R28, R29 220R stays to the reference
+    g_hi = 1500.0 / 510.0 * g3
+    g_lo = (1500.0 * 336.0 / 1836.0) / 510.0 * g3
     cal = (ctypes.c_float * 7)()
     core_lib.afe_cal_init_default(cal)
     fs_hi = core_lib.afe_code_to_volts(cal, 0, 255) - core_lib.afe_code_to_volts(cal, 0, 128)
     fs_lo = core_lib.afe_code_to_volts(cal, 1, 255) - core_lib.afe_code_to_volts(cal, 1, 128)
     assert abs(fs_hi - 127 / 256 * 1.024 / (g_hi * div)) < 0.01
     assert abs(fs_lo - 127 / 256 * 1.024 / (g_lo * div)) < 0.05
-    assert 5.3 < 0.512 / (g_hi * div) < 5.7
+    assert 5.1 < 0.512 / (g_hi * div) < 5.5
 
     # DC sense reads the inverting gain stage's output: below REF_MID means a positive tip
     core_lib.afe_dc_sense_to_volts.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint16]

@@ -5,16 +5,17 @@
  * Codes here are already flipped back (scope_invert_codes): the gain stage is inverting.
  *
  * Tip volts per ADC volt, from hw/design.py: divider 940k over 470k || 33k (leg A switched in by U8 / U11,
- * CHx_RNG_DIV high) to REF_MID, ratio 1 / 31.49; U3 at x1 (CHx_RNG_X3 low); gain stage Rf / Rg =
- * 1.5k / 510R = 2.941 (high gain, GAIN_LO low), or (1.5k || (330R + 6R switch)) / 510R = 0.538 (low gain).
- *   1X  (high gain): 31.49 / 2.941 = 10.71 -> +-5.5 V full scale
- *   10X (low gain):  31.49 / 0.538 = 58.50 -> +-30 V at the ADC (the input buffer limits it to about +-29 V) */
+ * CHx_RNG_DIV high) to REF_MID, ratio 1 / 31.49; U3 at x1.036 (CHx_RNG_X1 high: its switch shorts R28, leaving
+ * 1 + (8R || 510R) / 220R); gain stage Rf / Rg = 1.5k / 510R = 2.941 (high gain, GAIN_LO low), or
+ * (1.5k || (330R + 6R switch)) / 510R = 0.538 (low gain).
+ *   1X  (high gain): 31.49 / (1.036 x 2.941) = 10.33 -> +-5.3 V full scale
+ *   10X (low gain):  31.49 / (1.036 x 0.538) = 56.47 -> +-28.9 V at the ADC */
 #define ADC_COUNTS   256.0f
 #define ADC_MID_CODE 128.0f
 #define ADC_MAX_CODE 255u
 #define ADC_SPAN_V   1.024f
 
-#define FS_1X_V      (10.71f * 0.512f)
+#define FS_1X_V      (10.33f * 0.512f)
 
 void afe_cal_init_default(afe_cal_t *cal) {
     if (!cal) {
@@ -23,9 +24,9 @@ void afe_cal_init_default(afe_cal_t *cal) {
     cal->vref_v = 3.000f;
     cal->mid_bias_1x_v = 0.978f;
     cal->mid_bias_10x_v = 0.978f;
-    cal->gain_1x = 10.71f;
+    cal->gain_1x = 10.33f;
     cal->offset_1x_v = 0.0f;
-    cal->gain_10x = 58.50f;
+    cal->gain_10x = 56.47f;
     cal->offset_10x_v = 0.0f;
 }
 

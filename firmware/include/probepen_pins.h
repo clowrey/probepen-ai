@@ -19,9 +19,9 @@
 #define PIN_CH1_GAIN_LO     10u
 #define PIN_CH2_OFS_PWM     11u
 #define PIN_CH2_RNG_DIV     12u
-#define PIN_CH2_RNG_X3      13u
+#define PIN_CH2_RNG_X1      13u
 #define PIN_CH2_GAIN_LO     14u
-#define PIN_CH1_RNG_X3      15u
+#define PIN_CH1_RNG_X1      15u
 #define PIN_ADC_CLK         16u
 #define PIN_ADCA_D7         17u
 #define PIN_ADCA_D6         18u
