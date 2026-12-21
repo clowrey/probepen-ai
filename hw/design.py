@@ -285,28 +285,30 @@ COMPONENTS: list[Comp] = [
     C("C37B", "c_100n_0402", {"1": "REF_MID", "2": "AGND"}, block="adc"),
 
     # CH1: 940k top (2 x 470k, compensated by 2 x 12 pF in series = 6 pF) over two bottom legs to REF_MID:
-    #   leg C, always on:            470k || 2.2 pF                -> /3.00
+    #   leg C, always on:            470k || node strays (~12 pF)  -> /3.00
     #   leg A, switched in by U8:    33k  || 100 + 68 pF (+ DNP pad) -> /31.5 with leg C
     C("R1", "r_470k_0805", {"1": "CH1_TIP", "2": "CH1_HV_MID"}, block="afe"),
     C("R2", "r_470k_0805", {"1": "CH1_HV_MID", "2": "CH1_VDIV"}, block="afe"),
     C("C32", "c_12p_0402", {"1": "CH1_TIP", "2": "CH1_HV_MID"}, block="afe"),
     C("C35", "c_12p_0402", {"1": "CH1_HV_MID", "2": "CH1_VDIV"}, block="afe"),
     C("R26", "r_470k_0805", {"1": "CH1_VDIV", "2": "REF_MID"}, block="afe"),
-    C("C43", "c_2p2_0402", {"1": "CH1_VDIV", "2": "AGND"}, block="afe"),
+    # The /3.00 tap needs 12 pF at this node and the strays alone give it (open-switch leg A ~5.8 pF, BAV199 ~2.8, copper
+    # ~2.7, U3 ~1): C43 stays empty, or it is over-compensated and the trimmer, which only adds, cannot correct it.
+    C("C43", "c_2p2_0402", {"1": "CH1_VDIV", "2": "AGND"}, dnp=True, block="afe"),
     C("CT1", None, {"1": "CH1_VDIV", "2": "AGND"}, value="2-10pF DNP",
       symbol="Device:C_Trim", footprint="ppa:C_Trimmer_Knowles_JZ100_4.5x3.2mm",
       dnp=True, block="afe"),
     C("R27", "r_33k_0402", {"1": "CH1_VDIV", "2": "CH1_LEGA"}, block="afe"),
     C("C45", "c_100p_0402", {"1": "CH1_VDIV", "2": "CH1_LEGA"}, block="afe"),
-    # Leg A needs 6 pF x 940k / 30.8k = 183 pF in all; 100 + 68 pF plus ~8 pF of node strays (C43, BAV199, U3 input,
-    # pads) is ~176 pF, 4 % under, so the DNP pad trims it up on the bench (2 x 100 pF over-compensated by 12 %).
+    # Leg A needs 6 pF x 940k / 30.8k = 183 pF in all; 100 + 68 pF plus ~6.5 pF of node strays (BAV199, U3 input,
+    # copper) is ~175 pF, 4 to 5 % under, so the DNP pad trims it up on the bench (2 x 100 pF over-compensated by 12 %).
     C("C48", "c_68p_0402", {"1": "CH1_VDIV", "2": "CH1_LEGA"}, block="afe"),
     C("C50", "c_22p_0402", {"1": "CH1_VDIV", "2": "CH1_LEGA"}, dnp=True, block="afe"),  # bench tuning pad
     C("D4", "bav199", {"1": "AGND", "2": "+3V3_ANA", "3": "CH1_VDIV"}, block="afe"),
     # U3 gain: Rf R28 over Rg R29 (to REFBUF_B, U7B) = 1 + 510/220 = x3.32 with U8's switch 2 open. With it closed
     # (CH1_RNG_X1 high) the switch shorts R28: Rf = Ron (6..15R) || 510R, x1.04, and U3 runs as a follower with a
     # few ohms of feedback, as RS8752 is characterised at G = +1 (RF = 24R). A 510R follower feedback resistor with the
-    # ~5 pF on -IN peaked by 4 to 15 dB at 40-90 MHz.
+    # several pF on -IN peaked by 5 to 13 dB at 30-70 MHz.
     C("R28", "r_510r_0402", {"1": "CH1_VBUF", "2": "CH1_FB"}, block="afe"),
     C("R29", "r_220r_0402", {"1": "CH1_FB", "2": "REFBUF_B"}, block="afe"),
     # offset: CH1_OFS_PWM (12-bit PWM at 36.6 kHz) -> 10k / 100n -> 1k -> pivot (20k to AGND, 100n): U4's
@@ -322,30 +324,35 @@ COMPONENTS: list[Comp] = [
         "5": "CH1_VBUF", "6": "CH1_FB", "7": "CH1_RNG_DIV", "8": "+3V3_ANA",
     }, block="afe"),
     C("C54", "c_100n_0402", {"1": "+3V3_ANA", "2": "AGND"}, block="afe"),
+    # REF_MID decoupling at leg A's foot: the 6 pF top capacitor drives up to tens of mA into it on a fast edge. With only
+    # the ADC's capacitors, 30-40 mm of shared track away, that reached the other channel (modelled 35 LSB at 30 MHz).
+    C("C55", "c_100n_0402", {"1": "REF_MID", "2": "AGND"}, block="afe"),
 
     # CH2: 940k top (2 x 470k, compensated by 2 x 12 pF in series = 6 pF) over two bottom legs to REF_MID:
-    #   leg C, always on:            470k || 2.2 pF                -> /3.00
+    #   leg C, always on:            470k || node strays (~12 pF)  -> /3.00
     #   leg A, switched in by U11:    33k  || 100 + 68 pF (+ DNP pad) -> /31.5 with leg C
     C("R1B", "r_470k_0805", {"1": "CH2_TIP", "2": "CH2_HV_MID"}, block="afe"),
     C("R2B", "r_470k_0805", {"1": "CH2_HV_MID", "2": "CH2_VDIV"}, block="afe"),
     C("C32B", "c_12p_0402", {"1": "CH2_TIP", "2": "CH2_HV_MID"}, block="afe"),
     C("C35B", "c_12p_0402", {"1": "CH2_HV_MID", "2": "CH2_VDIV"}, block="afe"),
     C("R26B", "r_470k_0805", {"1": "CH2_VDIV", "2": "REF_MID"}, block="afe"),
-    C("C43B", "c_2p2_0402", {"1": "CH2_VDIV", "2": "AGND"}, block="afe"),
+    # The /3.00 tap needs 12 pF at this node and the strays alone give it (open-switch leg A ~5.8 pF, BAV199 ~2.8, copper
+    # ~2.7, U3 ~1): C43B stays empty, or it is over-compensated and the trimmer, which only adds, cannot correct it.
+    C("C43B", "c_2p2_0402", {"1": "CH2_VDIV", "2": "AGND"}, dnp=True, block="afe"),
     C("CT2", None, {"1": "CH2_VDIV", "2": "AGND"}, value="2-10pF DNP",
       symbol="Device:C_Trim", footprint="ppa:C_Trimmer_Knowles_JZ100_4.5x3.2mm",
       dnp=True, block="afe"),
     C("R27B", "r_33k_0402", {"1": "CH2_VDIV", "2": "CH2_LEGA"}, block="afe"),
     C("C45B", "c_100p_0402", {"1": "CH2_VDIV", "2": "CH2_LEGA"}, block="afe"),
-    # Leg A needs 6 pF x 940k / 30.8k = 183 pF in all; 100 + 68 pF plus ~8 pF of node strays (C43, BAV199, U3 input,
-    # pads) is ~176 pF, 4 % under, so the DNP pad trims it up on the bench (2 x 100 pF over-compensated by 12 %).
+    # Leg A needs 6 pF x 940k / 30.8k = 183 pF in all; 100 + 68 pF plus ~6.5 pF of node strays (BAV199, U3 input,
+    # copper) is ~175 pF, 4 to 5 % under, so the DNP pad trims it up on the bench (2 x 100 pF over-compensated by 12 %).
     C("C48B", "c_68p_0402", {"1": "CH2_VDIV", "2": "CH2_LEGA"}, block="afe"),
     C("C50B", "c_22p_0402", {"1": "CH2_VDIV", "2": "CH2_LEGA"}, dnp=True, block="afe"),  # bench tuning pad
     C("D4B", "bav199", {"1": "AGND", "2": "+3V3_ANA", "3": "CH2_VDIV"}, block="afe"),
     # U3 gain: Rf R28B over Rg R29B (to REF_MID_DRV, U7A) = 1 + 510/220 = x3.32 with U11's switch 2 open. With it closed
     # (CH2_RNG_X1 high) the switch shorts R28B: Rf = Ron (6..15R) || 510R, x1.04, and U3 runs as a follower with a
     # few ohms of feedback, as RS8752 is characterised at G = +1 (RF = 24R). A 510R follower feedback resistor with the
-    # ~5 pF on -IN peaked by 4 to 15 dB at 40-90 MHz.
+    # several pF on -IN peaked by 5 to 13 dB at 30-70 MHz.
     C("R28B", "r_510r_0402", {"1": "CH2_VBUF", "2": "CH2_FB"}, block="afe"),
     C("R29B", "r_220r_0402", {"1": "CH2_FB", "2": "REF_MID_DRV"}, block="afe"),
     # offset: CH2_OFS_PWM (12-bit PWM at 36.6 kHz) -> 10k / 100n -> 1k -> pivot (20k to AGND, 100n): U4's
@@ -361,6 +368,9 @@ COMPONENTS: list[Comp] = [
         "5": "CH2_VBUF", "6": "CH2_FB", "7": "CH2_RNG_DIV", "8": "+3V3_ANA",
     }, block="afe"),
     C("C54B", "c_100n_0402", {"1": "+3V3_ANA", "2": "AGND"}, block="afe"),
+    # REF_MID decoupling at leg A's foot: the 6 pF top capacitor drives up to tens of mA into it on a fast edge. With only
+    # the ADC's capacitors, 30-40 mm of shared track away, that reached the other channel (modelled 35 LSB at 30 MHz).
+    C("C55B", "c_100n_0402", {"1": "REF_MID", "2": "AGND"}, block="afe"),
 
     # U3: Shared Dual RS8752XM 250 MHz input buffer, x1.04 or x3.32 (A=CH1, B=CH2)
     C("U3", "rs8752", {
@@ -383,7 +393,7 @@ COMPONENTS: list[Comp] = [
 
     C("R4A", "r_510r_0402", {"1": "CH1_VBUF", "2": "CH1_INV"}, block="afe"),
     C("R5A", "r_1k5_0402", {"1": "CH1_INV", "2": "CH1_OUT"}, block="afe"),
-    C("C40A", "c_1p_0402", {"1": "CH1_INV", "2": "CH1_OUT"}, block="afe"),   # 1 pF: removes U4's +1 dB at 30 MHz
+    C("C40A", "c_1p_0402", {"1": "CH1_INV", "2": "CH1_OUT"}, block="afe"),   # 1 pF: flattens the high-gain ranges
     C("R6A", "r_330r_0402", {"1": "CH1_INV", "2": "CH1_SW_LO"}, block="afe"),
     C("R24", "r_10k_0402", {"1": "CH1_OUT", "2": "CH1_DC_SENSE"}, block="afe"),
     C("C41", "c_10n_0402", {"1": "CH1_DC_SENSE", "2": "AGND"}, block="afe"),  # beside R24, on the analog ground island
@@ -391,7 +401,7 @@ COMPONENTS: list[Comp] = [
 
     C("R4B", "r_510r_0402", {"1": "CH2_VBUF", "2": "CH2_INV"}, block="afe"),
     C("R5B", "r_1k5_0402", {"1": "CH2_INV", "2": "CH2_OUT"}, block="afe"),
-    C("C40B", "c_1p_0402", {"1": "CH2_INV", "2": "CH2_OUT"}, block="afe"),   # 1 pF: removes U4's +1 dB at 30 MHz
+    C("C40B", "c_1p_0402", {"1": "CH2_INV", "2": "CH2_OUT"}, block="afe"),   # 1 pF: flattens the high-gain ranges
     C("R6B", "r_330r_0402", {"1": "CH2_INV", "2": "CH2_SW_LO"}, block="afe"),
     C("R24B", "r_10k_0402", {"1": "CH2_OUT", "2": "CH2_DC_SENSE"}, block="afe"),
     C("C41B", "c_10n_0402", {"1": "CH2_DC_SENSE", "2": "GND"}, block="afe"),   # beside R24B

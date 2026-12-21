@@ -98,7 +98,7 @@ def test_reference_string_math():
     # nothing that draws more than microamps hangs on REF_MID: only the divider legs, the leg-A switches and
     # the ADC's ~AINx pins (high impedance); U3's gain resistors return to REFBUF_B (CH1) and REF_MID_DRV (CH2)
     loads = {(r, p) for r, p in design.NETS["REF_MID"]}
-    allowed = {"R26", "R26B", "R33", "C37A", "C37B", "U2", "U7", "U8", "U11", "TP_REFM"}
+    allowed = {"R26", "R26B", "R33", "C37A", "C37B", "C55", "C55B", "U2", "U7", "U8", "U11", "TP_REFM"}
     assert {r for r, _ in loads} <= allowed, {r for r, _ in loads} - allowed
     assert design.pin_net("R29", "2") == "REFBUF_B" and design.pin_net("R29B", "2") == "REF_MID_DRV"
     assert {r for r, _ in design.NETS["REFBUF_B"]} == {"U7", "R29"}
@@ -158,12 +158,19 @@ def test_afe_compensation_and_parts():
         assert PARTS[design.comp(f"C35{sfx}").part].value.startswith("12pF")
         c_top = 1 / (1 / _val(f"C32{sfx}") + 1 / _val(f"C35{sfx}"))
         r_top = _val(f"R1{sfx}") + _val(f"R2{sfx}")
-        # leg A's capacitors set the /31.5 state's compensation. With ~5.3 pF of node stray (BAV199 ~2 pF, U3 input
-        # ~1.5 pF, pads and track ~1.8 pF) the fitted parts must land just under the ideal, never over: the DNP pad
+        # REF_MID is decoupled where leg A returns to it (else the top capacitor's current couples the channels)
+        assert design.comp(f"C55{sfx}").pins == {"1": "REF_MID", "2": "AGND"} and not design.comp(f"C55{sfx}").dnp
+        # leg A's capacitors set the /31.5 state's compensation. With ~6.5 pF of node stray (BAV199 ~2.8 pF, U3 input
+        # ~1 pF, copper ~2.7 pF) the fitted parts must land just under the ideal, never over: the DNP pad
         # C50 can only add capacitance on the bench (2 x 100 pF was 12 % over, a slow-rising edge on +-5 V and +-29 V)
         leg = 1 / (1 / _val(f"R26{sfx}") + 1 / _val(f"R27{sfx}"))
         c_need = c_top * r_top / leg
-        c_have = _val(f"C45{sfx}") + _val(f"C48{sfx}") + _val(f"C43{sfx}") + 5.3e-12
+        c_a = _val(f"C45{sfx}") + _val(f"C48{sfx}")
+        c43 = 0.0 if design.comp(f"C43{sfx}").dnp else _val(f"C43{sfx}")
+        c_have = c_a + c43 + 6.5e-12
+        # /3 tap: leg A hangs on its open switch (5 pF off + ~1 pF copper); the trimmer can only add from there
+        c_need3, c_open = c_top * r_top / _val(f"R26{sfx}"), 1 / (1 / c_a + 1 / 6.05e-12)
+        assert -0.15 < (c_open + c43 + 6.5e-12) / c_need3 - 1 < 0.05, (c_open, c_need3)
         assert -0.08 < c_have / c_need - 1 <= 0.01, (c_have, c_need)
         assert design.comp(f"C50{sfx}").dnp, "tuning pad beside leg A stays DNP"
         # offset pivot: PWM x R32 / (R30 + R31 + R32) covers REF_MID with room either side

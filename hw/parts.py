@@ -204,10 +204,10 @@ _LIST = [
     Part("r_100k_0402", "C25741", "Device:R", _R0402, "100k", per_board=2, mpn="0402WGF1003TCE", basic=True),
     # --- Capacitors (Basic or Preferred $0 fee) -----------------------------------------------
     Part("c_2p2_0402", "C1559", "Device:C", _C0402, "2.2pF C0G", per_board=2, mpn="0402CG2R2C500NT", basic=False,
-         extra={"preferred": True, "notes": "JLC preferred ($0 fee): C43/C43B, the divider node's fixed bottom capacitance"}),
+         extra={"preferred": True, "notes": "C43/C43B, DNP: bench pads on the divider node"}),
     Part("c_1p_0402", "C1550", "Device:C", _C0402, "1pF C0G", per_board=2, mpn="0402CG1R0C500NT", basic=False,
-         extra={"preferred": True, "notes": "JLC preferred ($0 fee): U4 feedback C40A/C40B across 1.5k (106 MHz zero); "
-                                            "flattens the +1 dB peak at 30 MHz on the high-gain ranges"}),
+         extra={"preferred": True, "notes": "JLC preferred ($0 fee): U4 feedback C40A/C40B across 1.5k (106 MHz pole); "
+                                            "flattens the high-gain ranges"}),
     Part("c_68p_0402", "C190580", "Device:C", _C0402, "68pF C0G", per_board=2, mpn="0402CG680J500NT", basic=False,
          extra={"notes": "divider leg A compensation with a 100 pF: 168 pF + node strays against 183 pF needed"}),
     Part("c_12p_0402", "C1547", "Device:C", _C0402, "12pF C0G", per_board=4, mpn="0402CG120J500NT", basic=True,
@@ -216,7 +216,7 @@ _LIST = [
     Part("c_15p_0402", "C1548", "Device:C", _C0402, "15pF C0G", per_board=2, mpn="0402CG150J500NT", basic=True),
     Part("c_100p_0402", "C1546", "Device:C", _C0402, "100pF C0G", per_board=2, mpn="0402CG101J500NT", basic=True),
     Part("c_10n_0402", "C15195", "Device:C", _C0402, "10nF", per_board=2, mpn="CL05B103KB5NNNC", basic=True),
-    Part("c_100n_0402", "C1525", "Device:C", _C0402, "100nF", per_board=27, mpn="CL05B104KO5NNNC", basic=True),
+    Part("c_100n_0402", "C1525", "Device:C", _C0402, "100nF", per_board=29, mpn="CL05B104KO5NNNC", basic=True),
     Part("c_1u_0402", "C52923", "Device:C", _C0402, "1uF", per_board=5, mpn="CL05A105KA5NQNC", basic=True),
     Part("c_4u7_0402", "C23733", "Device:C", _C0402, "4.7uF", per_board=3, mpn="CL05A475MP5NRNC", basic=True,
          extra={"notes": "Samsung 4.7uF 10V X5R 0402 Basic (compact RP2354B buck decoupling)"}),
