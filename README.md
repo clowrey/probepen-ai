@@ -502,10 +502,10 @@ uploaded and taken through to the quote, but not ordered. The board was 138 mm l
   - SOT-23-6 (SRV05-4): 270°
   - MSOP-8 (RS8752): 270°
   - TSSOP-8 (74LVC2G66): 180°
+  - L1 (AOTA-B201610S3R3, polarised): 180°, as on CellKeeper; the RP2350's core regulator misbehaves with it reversed
 
-  The RP2354B, the crystal, the SOD-323 diode, USB-C and side switches were already right. The crystal
-  (now the 3225 ABM8-272-T3) and the diode (now a 1N4148WS) changed after that check and have not been
-  looked at in the viewer yet. JLC has no 3D
+  The RP2354B, the crystal, the SOD-323 diode, USB-C and side switches were already right. All of them were
+  compared again on 2026-12-21, with the current crystal (ABM8-272-T3) and diode (1N4148WS). JLC has no 3D
   model for the logic pod's JST connector (J3). Choose "Confirm Parts Placement: Yes" when ordering,
   so JLC's engineers check it.
 - **JLC's matcher** leaves BOM lines with letter-suffixed designators (C32B, R25A, …) unticked
@@ -548,8 +548,16 @@ pin-compatible with the 10-bit AD9218.
 
 AliExpress listings at $1–4 are well under ADI's own price and are likely remarked or pulled parts.
 No Chinese pin-compatible equivalent turned up; the -40 grade is too slow for 75 MS/s. The cheapest
-reliable route is to let JLC place C514284: drop the DNP on U2 and add it to the BOM, for about
-$10.53 a board plus one Extended-part fee.
+reliable route is to let JLC place C514284, for about $9 a board at 10 plus one Extended-part fee. Add
+one line to each uploaded file:
+
+```
+bom.csv:  AD9288BSTZ-80,U2,LQFP-48_7x7mm_P0.5mm,C514284
+cpl.csv:  U2,AD9288BSTZ-80,LQFP-48_7x7mm_P0.5mm,71.000mm,8.800mm,270,Top
+```
+
+The rotation is **270°**, not KiCad's 0: in JLC's viewer (2026-12-21) 0 puts pin 1 at the bottom left, a quarter
+turn from the footprint's pin 1 at the top left.
 
 ## Building it from source
 

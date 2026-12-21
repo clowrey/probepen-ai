@@ -115,10 +115,11 @@ _LIST = [
     Part(
         "l_3u3", "C42411119", "Device:L",
         "rpi:RP2350_80QFN_minimal__L_pol_2016",
-        "3.3uH", mpn="AOTA-B201610S3R3-101-T", basic=False, per_board=1,
+        "3.3uH", mpn="AOTA-B201610S3R3-101-T", basic=False, per_board=1, rotation=180,
         extra={
             "datasheet": "https://abracon.com/datasheets/AOTA-B201610S.pdf",
-            "notes": "Abracon 2016 (2.0x1.6x1.0 mm) molded inductor, 115 mOhm, 2.1 A Irms / 2.4 A Isat (RP2350 official)",
+            "notes": "Abracon 2016 (2.0x1.6x1.0 mm) molded inductor, 115 mOhm, 2.1 A Irms / 2.4 A Isat (RP2350 official). "
+                     "Polarised: the RP2350 regulator needs its dot at pad 1; JLC offset as on CellKeeper",
         },
     ),
     Part(
